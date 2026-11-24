@@ -1,0 +1,29 @@
+# Agent notes – never commit
+CLAUDE.md
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.ruff_cache/
+
+# Local settings of the legacy app (tool paths of this computer)
+legacy/trackforge_config.json
+legacy/mkv_master_config.json
+*.local.json
+
+# Media and test output
+*.mkv
+*.mka
+*.mks
+*.ac3
+*.eac3
+*.dts
+*.wav
+*.sup
+synthetic_media/
+*.log
+
+# Reports with film names (local only)
+reports/
