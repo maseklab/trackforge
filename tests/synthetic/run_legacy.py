@@ -36,6 +36,7 @@ def load_suite(path):
     for name in ["tkinter", "tkinter.filedialog", "tkinter.ttk", "tkinter.messagebox", "tkinter.scrolledtext"]:
         m = types.ModuleType(name)
         m.ScrolledText = object
+        m.LabelFrame = object  # MuxPlanView
         sys.modules[name] = m
     for sub in ["filedialog", "ttk", "messagebox"]:
         setattr(sys.modules["tkinter"], sub, sys.modules["tkinter." + sub])
@@ -62,6 +63,7 @@ def make_app(suite):
     for n in ["post_forced_pgs", "post_ass_to_srt", "post_dedup_subs", "post_clean_empty", "post_clean_junk", "post_ac3_fallback"]:
         setattr(app, n, Var(False))
     app.post_verify_integrity = Var(True)
+    app.style_enabled = Var(False)  # "Moje zvyklosti" se v testu nepoužívají
     app.ass_remove_fonts = Var(True)
     app.ac3_fallback_mode = Var("640k (AC3)")
     app.progress_var = Var(0)

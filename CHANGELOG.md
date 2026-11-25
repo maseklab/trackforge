@@ -7,8 +7,19 @@ project uses Semantic Versioning.
 ### Added
 - Project skeleton: README (English and Czech), roadmap, MIT license.
 - `legacy/TrackForge.py`: the desktop app (Tkinter), built from MKV Master Suite v35. The original v35 is kept for comparison.
-- `tools/check_dub_sync.py`: checks the dub sync in finished MKV files (read only) and lists suspicious ones.
+- `tools/check_dub_sync.py`: checks the dub sync in finished MKV files (read only). Dialogue is left out of the measurement (centre channel / L−R), the result is a constant delay or a drift with a confidence level.
+- `tools/check_dub_sync.py --deep` / `--recheck`: second pass for films that could not be verified: five measurements (no centre, L−R, full mix, bass, speech timing) over longer windows; a point counts only where methods agree. Long runs save progress and can `--resume`.
+- `tools/fix_dub_sync.py`: fixes the delay (lossless) or drift (re-encoded with the same codec) into a copy, removes extra tracks and measures the copy again.
 - `tests/synthetic`: generator of test media with a known correct answer and a headless runner for the legacy app.
+
+- Desktop app: new tab "Fallback tracks": convert selected audio tracks (DTS, DTS-HD MA, TrueHD, FLAC, PCM…) to AC3 or E-AC3 with a chosen bitrate, optional stereo downmix and track name; each new track is placed right after its source, into a copy or in place.
+
+- Desktop app: "My conventions" settings applied after every mux, after fallback tracks and in the junk cleaner (also as a separate button): Default flag off on all tracks, track names removed (optionally kept only where a language has several tracks and the name tells them apart, e.g. dubbing actors), audio order original → Czech → others, within a language from the highest bitrate. Forced / hearing impaired / commentary flags are never changed.
+
+- Desktop app: new tab "Commentary and AD": finds commentary and audio description tracks among the audio tracks of a file or a whole folder. Besides the track name and flags, every other track of a language is compared by ear with the main track (same mix / audio description = same film plus extra speech in pauses / commentary = film turned down with someone talking over it). Tracks whose name does not match the sound are reported. Proposals are pre-checked; checked tracks can be removed losslessly (into a copy `.bez_komentaru.mkv` or in place) or only get the right flags.
+- `tools/track_roles.py`: the same detection from the command line, read only, optional CSV report.
+
+- Desktop app, tabs 1 and 2: new panel "Resulting MKV" – a preview of the output tracks in their final order. Order is changed by dragging, each track can be left out, renamed, and get the Default / Forced / Commentary / Visual impaired / Hearing impaired flags; "Back to my conventions" restores the default. The mux uses exactly what the preview shows. A "listen" button checks commentary and audio description tracks by ear and leaves them out of the output (can be put back). In the batch tab the preview replaces the track summary and is applied to every episode by track signature; it is saved with the queue.
 
 ### Fixed (compared to MKV Master Suite v35)
 - PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
@@ -21,3 +32,6 @@ project uses Semantic Versioning.
   tracks are removed by the junk cleaner.
 - The junk cleaner no longer fails completely when a track has the Default flag set.
 - A track name containing "ma" is no longer taken as lossless audio.
+- Commentary, visual impaired and hearing impaired flags are read from mkvmerge correctly (they were looked up under wrong keys).
+- Commentary tracks are no longer pre-selected for the output and can never be chosen as the reference track for the sync (audio description had too small a penalty: a 6-channel AD track could still win).
+- "My conventions" keep the name of commentary and audio description tracks and put them after the other tracks of the language.
