@@ -25,6 +25,9 @@ project uses Semantic Versioning.
 - Forced PGS extraction without Java: own PGS filter (`tools/sub_roles.py`, also used by the post-processing and the Auto Forced PGS tab); BDSup2Sub is only a fallback. Checked against official forced tracks (same captions and timing).
 - Quick forced guess straight after loading, from the caption counts stored in the MKV header.
 
+- Desktop app, tab 1: the second (dub) file is now optional. Without it the tab remuxes the good file by the preview (order, names, flags, analysis, extracted forced subtitles) and runs the usual post-processing. "Add file" in the preview adds external subtitles (SRT, ASS, SUP) or audio, in both modes: language guessed from the file name, manual delay in ms, non-UTF-8 subtitles read as Windows-1250; external subtitles are analysed together with the others (forced / SDH, forced extraction from SUP).
+- Analysis shows progress (percent per file, elapsed time) and can be cancelled while a file is being read.
+
 ### Fixed (compared to MKV Master Suite v35)
 - PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
   reliably instead of by chance.

@@ -579,19 +579,22 @@ def subs_label_role(t):
 
 
 def subs_analyze(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_dir=None, creationflags=0, workers=None,
-                 progress=None, cancel=None):
+                 progress=None, cancel=None, pre_files=None):
     """tracks: dicty idx, mkv_id, lang, codec, title, forced, sdh, comment.
+    pre_files: {idx: soubor} pro stopy, které už jsou venku (externí titulky) – ty se z MKV nevytahují.
     Vrací {idx: výsledek} (role, label, confidence, reason, mismatch, n, n_forced, extractable, sup)."""
-    usable = [t for t in tracks if subs_group(t["codec"]) in ("pgs", "text")]
+    pre_files = dict(pre_files or {})
+    usable = [t for t in tracks if subs_group(t["codec"]) in ("pgs", "text") and t["idx"] not in pre_files]
     tmp = keep_dir or tempfile.mkdtemp(prefix="tf_subs_")
     files = subs_extract(path, usable, tmp, ffmpeg, mkvextract, creationflags, progress, cancel, duration) if usable else {}
+    files.update(pre_files)
     if cancel and cancel():
         raise KeyboardInterrupt
 
     def _parse(item):
         idx, f = item
         try:
-            return idx, (subs_pgs_events(subs_pgs_read(f)) if f.endswith(".sup") else subs_text_events(f))
+            return idx, (subs_pgs_events(subs_pgs_read(f)) if f.lower().endswith(".sup") else subs_text_events(f))
         except Exception:
             return idx, None
 
@@ -677,6 +680,7 @@ class MuxPlanView(tk.LabelFrame):
     def __init__(self, parent, title, on_include=None, on_reset=None, on_listen=None, extra_buttons=(), height=7):
         super().__init__(parent, text=title, font=("Arial", 10, "bold"), padx=6, pady=3)
         self.on_include, self.on_reset, self.on_listen = on_include, on_reset, on_listen
+        self.on_external_edit = None  # dvojklik na zdroj / stopu externího souboru
         self.entries = {}
         self.modified = False
         self._drag = None
@@ -739,6 +743,12 @@ class MuxPlanView(tk.LabelFrame):
     def get_entries(self):
         return [self.entries[i] for i in self.tv.get_children() if i in self.entries]
 
+    def remove_entry(self, e):
+        for iid, x in list(self.entries.items()):
+            if x is e:
+                self.tv.delete(iid)
+                del self.entries[iid]
+
     def add_entry(self, e, after=None):
         """Vloží položku (např. vytažené forced titulky) hned za položku after."""
         pos = "end"
@@ -764,8 +774,11 @@ class MuxPlanView(tk.LabelFrame):
         flags = ["✔" if e.get(c) else "" for c, _, _ in self.FLAG_COLS]
         if e["kind"] != "subs":
             flags[1] = "·" if not e.get("forced") else "✔"
+        src_text = e["src_text"]
+        if e.get("external") and e["external"].get("delay_ms"):
+            src_text += f" {e['external']['delay_ms']:+d} ms"
         self.tv.item(iid, text="☑" if e["include"] else "☐",
-                     values=(e["src_text"], e["desc"], e["name"], *flags, e.get("role", "")),
+                     values=(src_text, e["desc"], e["name"], *flags, e.get("role", "")),
                      tags=tuple(t for t, on in (("off", not e["include"]), ("warn", e.get("role_warn"))) if on))
 
     # --- myš ---
@@ -834,6 +847,10 @@ class MuxPlanView(tk.LabelFrame):
     # --- úprava názvu ---
     def _dbl(self, event):
         iid = self.tv.identify_row(event.y)
+        if iid in self.entries and self.entries[iid].get("external") and self._col(event.x) in ("src", "track") \
+                and self.on_external_edit:
+            self.on_external_edit(self.entries[iid])
+            return "break"
         if iid not in self.entries or self._col(event.x) != "name":
             return
         box = self.tv.bbox(iid, "name")
@@ -2136,8 +2153,11 @@ class TrackForgeApp:
         """Položka „vytažené forced titulky“ z PGS stopy src_entry (vytáhnou se při muxu)."""
         t = dict(src_entry["t"])
         t.update(idx=f"v{src_entry['t']['idx']}", forced=1, is_sdh=0, is_comm=0, title_raw="", is_default=0)
+        virt = {"source": src_entry["t"], "n": n_forced}
+        if src_entry.get("external"):
+            virt.update(ext_path=src_entry["external"]["path"], delay_ms=src_entry["external"].get("delay_ms", 0))
         return {"key": f"forced:{src_entry['key']}", "src": src_entry["src"], "kind": "subs", "t": t,
-                "virtual": {"source": src_entry["t"], "n": n_forced}, "include": include, "src_text": "Vytaženo",
+                "virtual": virt, "include": include, "src_text": "Vytaženo",
                 "desc": f"➕ {t.get('lang_raw', 'und').upper()} forced z [{src_entry['t']['idx']}] ({n_forced} titulků)",
                 "name": "", "default": False, "forced": True, "comment": False, "vi": False, "hi": False,
                 "role": "vytáhne se při muxu", "role_warn": False,
@@ -2244,7 +2264,7 @@ class TrackForgeApp:
         """Analýza stop na pozadí. jobs: [(soubor, výsledek get_tracks, funkce (druh, stopa) -> klíč položky)].
         Na každém souboru běží souběžně poslech zvuku (úseky paralelně na všech jádrech) a rozbor titulků
         (jedno čtení celého souboru); soubory se zpracovávají také souběžně."""
-        jobs = [j for j in jobs if j[0] and os.path.exists(j[0])]
+        jobs = [(tuple(j) + ([],))[:4] for j in jobs if j[0] and os.path.exists(j[0])]
         if not jobs:
             messagebox.showinfo("Analýza", "Nejdřív načtěte soubory.", parent=self.root)
             return
@@ -2255,7 +2275,7 @@ class TrackForgeApp:
         mkvextract = self.find_mkvextract()
 
         state = {f: {"audio": 0.0 if len(tt.get("audio", [])) >= 2 else 1.0,
-                     "subs": 0.0 if tt.get("subs") else 1.0, "phase": "čeká"} for f, tt, _k in jobs}
+                     "subs": 0.0 if tt.get("subs") else 1.0, "phase": "čeká"} for f, tt, _k, _x in jobs}
         t_start = time.time()
         running = [True]
 
@@ -2291,33 +2311,36 @@ class TrackForgeApp:
                                  f"{a.get('codec', '')}: {ROLES_TEXT[r['role']]} – {r['reason']}")
             return found
 
-        def _subs(f, tt, key_fn):
+        def _subs(f, tt, key_fn, ext=()):
             subs = tt.get("subs", [])
-            if not subs:
+            ext_t = [e["t"] for e in ext]
+            if not subs and not ext_t:
                 return {}, {}
             d = os.path.join(cache_dir, uuid.uuid4().hex[:8])
             os.makedirs(d, exist_ok=True)
             conv = [{"idx": x["idx"], "mkv_id": x["mkv_id"], "lang": x["lang_raw"], "codec": x.get("codec", ""),
                      "title": x.get("title_raw", ""), "forced": bool(x.get("forced")), "sdh": bool(x.get("is_sdh")),
-                     "comment": bool(x.get("is_comm"))} for x in subs]
+                     "comment": bool(x.get("is_comm"))} for x in subs + ext_t]
+            pre = {e["t"]["idx"]: e["external"]["path"] for e in ext if e["external"]["path"].lower().endswith(self.EXT_SUBS)}
             state[f]["phase"] = "čtu celý soubor"
 
             def _p(x, f=f):
                 state[f]["subs"] = x * 0.95
             try:
                 res = subs_analyze(f, conv, self.get_duration(f), self.ffmpeg_var.get(), mkvextract, keep_dir=d,
-                                   creationflags=CREATE_NO_WINDOW, progress=_p, cancel=lambda: self.cancel_flag)
+                                   creationflags=CREATE_NO_WINDOW, progress=_p, cancel=lambda: self.cancel_flag, pre_files=pre)
             except KeyboardInterrupt:
                 raise CancelException()
             state[f]["subs"], state[f]["phase"] = 1.0, ""
             found, virt = {}, {}
-            for x in subs:
+            ext_key = {e["t"]["idx"]: e["key"] for e in ext}
+            for x in subs + ext_t:
                 r = res.get(x["idx"])
                 if not r:
                     continue
-                k = key_fn("subs", x)
+                k = ext_key.get(x["idx"]) or key_fn("subs", x)
                 found[k] = r
-                if r.get("sup"):
+                if r.get("sup") and x["idx"] not in ext_key:
                     self.sub_cache[(os.path.normcase(os.path.abspath(f)), x["idx"])] = r["sup"]
                 if r.get("extractable"):
                     virt[k] = r["n_forced"]
@@ -2333,7 +2356,7 @@ class TrackForgeApp:
                          "Titulky vyžadují přečíst celý soubor, průběh je vidět nad náhledem a v liště dole.")
                 self.root.after(0, _tick)
                 with ThreadPoolExecutor(max_workers=2 * len(jobs)) as ex:
-                    futs = [(ex.submit(_audio, f, tt, k), ex.submit(_subs, f, tt, k)) for f, tt, k in jobs]
+                    futs = [(ex.submit(_audio, f, tt, k), ex.submit(_subs, f, tt, k, x)) for f, tt, k, x in jobs]
                     for fa, fs in futs:
                         found.update(fa.result())
                         fnd, vv = fs.result()
@@ -2366,7 +2389,10 @@ class TrackForgeApp:
     def plan_prepare_forced(self, e, path, temp_dir):
         """Pro vytaženou položku plánu připraví .sup jen s forced titulky. Vrací cestu, nebo None."""
         src_t = e["virtual"]["source"]
-        sup = getattr(self, "sub_cache", {}).get((os.path.normcase(os.path.abspath(path)), src_t["idx"]))
+        if e["virtual"].get("ext_path"):
+            path = e["virtual"]["ext_path"]
+        sup = path if path.lower().endswith(".sup") else \
+            getattr(self, "sub_cache", {}).get((os.path.normcase(os.path.abspath(path)), src_t["idx"]))
         if not sup or not os.path.exists(sup):
             mkvextract = self.find_mkvextract()
             if not mkvextract:
@@ -2387,28 +2413,238 @@ class TrackForgeApp:
         self.log(f"   -> ✨ Vytaženo {n} forced titulků ze stopy [{src_t['idx']}] ({src_t.get('lang_raw', '').upper()}).")
         return out
 
-    def plan_inject_virtual(self, cmd, track_order, plan, plan_map, n_in, delay_ms, scale, temp_dir, file_good, file_bad, n_real_subs):
-        """Doplní do příkazu mkvmerge vytažené forced titulky a zařadí je v pořadí podle náhledu."""
-        subs_plan = [e for e in plan if e["kind"] == "subs"]
-        if not any(e.get("virtual") for e in subs_plan):
+    @staticmethod
+    def _sub_charset_opts(path):
+        """Textové titulky, které nejsou v UTF-8 (typicky starší české SRT), načte mkvmerge jako Windows-1250."""
+        if not path.lower().endswith((".srt", ".ass", ".ssa")):
+            return []
+        try:
+            with open(path, "rb") as f:
+                f.read().decode("utf-8")
+            return []
+        except UnicodeDecodeError:
+            return ["--sub-charset", "0:cp1250"]
+        except OSError:
+            return []
+
+    def plan_inject_virtual(self, cmd, track_order, plan, plan_map, n_in, delay_ms, scale, temp_dir, file_good, file_bad,
+                            n_real_subs, n_real_audio=0):
+        """Doplní do příkazu mkvmerge vytažené forced titulky a externí soubory a zařadí je v pořadí podle náhledu.
+        track_order musí končit tokeny běžných stop: n_real_audio zvuků a za nimi n_real_subs titulků."""
+        extra = [e for e in plan if e.get("virtual") or e.get("external")]
+        if not extra:
             return track_order
-        cut = len(track_order) - n_real_subs
-        head, real = track_order[:cut], iter(track_order[cut:])
-        new_subs = []
-        for e in subs_plan:
-            if not e.get("virtual"):
-                new_subs.append(next(real))
+        cut = len(track_order) - n_real_subs - n_real_audio
+        head = track_order[:cut]
+        aud_tok = iter(track_order[cut:cut + n_real_audio])
+        sub_tok = iter(track_order[cut + n_real_audio:])
+        order = []
+        for kind, real in (("audio", aud_tok), ("subs", sub_tok)):
+            for e in [x for x in plan if x["kind"] == kind]:
+                if not e.get("virtual") and not e.get("external"):
+                    order.append(next(real))
+                    continue
+                if e.get("virtual"):
+                    path = self.plan_prepare_forced(e, file_good if e["src"] == 0 else file_bad, temp_dir)
+                    sync = e["virtual"].get("delay_ms", 0) if e["virtual"].get("ext_path") else None
+                else:
+                    path = e["external"]["path"]
+                    sync = e["external"].get("delay_ms", 0)
+                    if not os.path.exists(path):
+                        self.log(f"   ⚠️ Externí soubor nenalezen, vynechávám: {path}")
+                        continue
+                if not path:
+                    continue
+                cmd += self.mux_flag_opts("0", e["src"], kind, e["t"], None, None, plan_map) + ["--language", f"0:{e['t']['lang_raw']}"]
+                if sync is None and e["src"] == 1:
+                    cmd += ["--sync", f"0:{delay_ms}" + (f",{scale:.6f}" if abs(scale - 1.0) > 1e-9 else "")]
+                elif sync:
+                    cmd += ["--sync", f"0:{int(sync)}"]
+                if kind == "subs" and e.get("external"):
+                    cmd += self._sub_charset_opts(path)
+                cmd.append(path)
+                order.append(f"{n_in}:0")
+                if e.get("external"):
+                    self.log(f"   -> ➕ Přidávám externí soubor: {os.path.basename(path)} ({e['t']['lang_raw']}"
+                             + (f", posun {int(sync):+d} ms" if sync else "") + ")")
+                n_in += 1
+        return head + order
+
+    # --- externí soubory (záložka 1) ---
+    EXT_SUBS = (".srt", ".ass", ".ssa", ".sup")
+    EXT_AUDIO = (".ac3", ".eac3", ".ec3", ".dts", ".dtshd", ".thd", ".truehd", ".flac", ".wav", ".mka", ".aac", ".m4a", ".mp3", ".opus")
+
+    @staticmethod
+    def guess_lang_from_name(name):
+        """Jazyk z názvu souboru: Film.cze.srt, Film.cs.forced.srt, Film [Czech].ass … (jinak und)."""
+        toks = [x for x in re.split(r"[._\-\s\[\]()]+", os.path.splitext(os.path.basename(name))[0].lower()) if x]
+        for tok in reversed(toks):
+            n = normalize_lang(tok) if len(tok) >= 2 else "und"
+            if n != "und" and (len(tok) > 3 or tok in ("cs", "cz", "cze", "ces", "sk", "slo", "slk", "en", "eng", "de", "ger", "deu",
+                                                         "fr", "fre", "fra", "es", "spa", "it", "ita", "ru", "rus", "pl", "pol",
+                                                         "hu", "hun", "ja", "jpn")):
+                return n
+        return "und"
+
+    def s_add_external(self):
+        if not self.s_file_good:
+            messagebox.showinfo("Přidat soubor", "Nejdřív načtěte kvalitní film.", parent=self.root)
+            return
+        paths = filedialog.askopenfilenames(title="Přidat externí titulky nebo zvuk", parent=self.root, filetypes=[
+            ("Titulky a zvuk", " ".join("*" + x for x in self.EXT_SUBS + self.EXT_AUDIO)),
+            ("Titulky", " ".join("*" + x for x in self.EXT_SUBS)), ("Zvuk", " ".join("*" + x for x in self.EXT_AUDIO)),
+            ("Všechny soubory", "*.*")])
+        for p in paths:
+            try:
+                e = self.make_external_entry(p)
+            except Exception as ex:
+                messagebox.showerror("Přidat soubor", f"{os.path.basename(p)}: {ex}", parent=self.root)
                 continue
-            sup = self.plan_prepare_forced(e, file_good if e["src"] == 0 else file_bad, temp_dir)
-            if not sup:
-                continue
-            cmd += self.mux_flag_opts("0", e["src"], "subs", e["t"], None, None, plan_map) + ["--language", f"0:{e['t']['lang_raw']}"]
-            if e["src"] == 1:
-                cmd += ["--sync", f"0:{delay_ms}" + (f",{scale:.6f}" if abs(scale - 1.0) > 1e-9 else "")]
-            cmd.append(sup)
-            new_subs.append(f"{n_in}:0")
-            n_in += 1
-        return head + new_subs
+            self.s_externals.append(e)
+            last = [x for x in self.s_plan.get_entries() if x["kind"] == e["kind"]]
+            self.s_plan.add_entry(e, after=last[-1] if last else None)
+            self.s_plan.modified = True
+            self.log(f"➕ Externí soubor: {os.path.basename(p)} → {e['t']['lang_raw']} "
+                     f"({'titulky' if e['kind'] == 'subs' else 'zvuk'}). Dvojklik na Zdroj/Stopa = jazyk, posun, odebrání.")
+
+    def make_external_entry(self, path):
+        ext = os.path.splitext(path)[1].lower()
+        name = os.path.basename(path)
+        low = name.lower()
+        self._ext_n = getattr(self, "_ext_n", 0) + 1
+        n = self._ext_n
+        if ext in self.EXT_SUBS:
+            kind = "subs"
+            codec = {".srt": "subrip", ".ass": "ass", ".ssa": "ssa", ".sup": "hdmv_pgs_subtitle"}[ext]
+            ch, br = 0, 0
+        else:
+            info = self.ffprobe_json(path) if hasattr(self, "ffprobe_json") else None
+            if info is None:
+                r = subprocess.run([self.ffprobe_var.get(), "-v", "quiet", "-print_format", "json", "-show_streams", path],
+                                   capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=CREATE_NO_WINDOW)
+                info = json.loads(r.stdout or "{}")
+            st = next((x for x in info.get("streams", []) if x.get("codec_type") == "audio"), None)
+            if not st:
+                raise Exception("soubor neobsahuje zvukovou stopu")
+            kind, codec = "audio", st.get("codec_name", ext.strip("."))
+            ch, br = int(st.get("channels") or 0), int(safe_float(st.get("bit_rate"), 0))
+        lang = self.guess_lang_from_name(name)
+        forced = 1 if re.search(r"(?i)(forced|vynucen)", low) else 0
+        sdh = 1 if re.search(r"(?i)(\bsdh\b|\bcc\b|\bhi\b|neslys)", strip_diacritics(low)) else 0
+        t = {"idx": f"x{n}", "mkv_id": 0, "lang_raw": lang, "codec": codec, "channels": ch, "bit_rate": br, "title_raw": "",
+             "forced": forced, "is_sdh": sdh, "is_comm": 0, "is_ad": 0, "is_default": 0, "frames": 0, "label": name}
+        return {"key": f"2:{kind}:x{n}", "src": 2, "kind": kind, "t": t, "include": True, "src_text": "Externí",
+                "external": {"path": path, "delay_ms": 0},
+                "desc": f"{self.plan_track_desc(kind, t)}  ← {name}", "name": "", "default": False,
+                "forced": bool(forced), "comment": False, "vi": False, "hi": bool(sdh),
+                "role": "externí soubor" + (" · forced podle názvu" if forced else "") + (" · SDH podle názvu" if sdh else ""),
+                "role_warn": False, "role_tip": f"{path} – dvojklik na Zdroj nebo Stopa: jazyk, posun, odebrání."}
+
+    def s_edit_external(self, e):
+        """Malé okno: jazyk, posun v ms, odebrání externího souboru."""
+        win = tk.Toplevel(self.root)
+        win.title("Externí soubor")
+        win.transient(self.root)
+        win.grab_set()
+        tk.Label(win, text=os.path.basename(e["external"]["path"]), font=("Arial", 9, "bold")).grid(row=0, column=0, columnspan=3, padx=10, pady=6, sticky="w")
+        tk.Label(win, text="Jazyk (např. cze, eng, slo):").grid(row=1, column=0, padx=10, sticky="w")
+        v_lang = tk.StringVar(value=e["t"]["lang_raw"])
+        tk.Entry(win, textvariable=v_lang, width=8).grid(row=1, column=1, sticky="w")
+        tk.Label(win, text="Posun v ms (kladný = později):").grid(row=2, column=0, padx=10, sticky="w")
+        v_delay = tk.StringVar(value=str(e["external"].get("delay_ms", 0)))
+        tk.Entry(win, textvariable=v_delay, width=8).grid(row=2, column=1, sticky="w")
+
+        def _ok():
+            try:
+                d = int(float(v_delay.get().replace(",", ".") or 0))
+            except ValueError:
+                messagebox.showerror("Posun", "Posun musí být číslo v milisekundách.", parent=win)
+                return
+            e["t"]["lang_raw"] = normalize_lang(v_lang.get()) if v_lang.get().strip() else "und"
+            e["external"]["delay_ms"] = d
+            e["desc"] = f"{self.plan_track_desc(e['kind'], e['t'])}  ← {os.path.basename(e['external']['path'])}"
+            self.s_plan.modified = True
+            self.s_plan.refresh_all()
+            win.destroy()
+
+        def _remove():
+            self.s_plan.remove_entry(e)
+            for v in [x for x in self.s_plan.get_entries() if x.get("virtual") and x["key"] == f"forced:{e['key']}"]:
+                self.s_plan.remove_entry(v)
+            if e in self.s_externals:
+                self.s_externals.remove(e)
+            win.destroy()
+
+        bf = tk.Frame(win)
+        bf.grid(row=3, column=0, columnspan=3, pady=8)
+        tk.Button(bf, text="OK", width=10, command=_ok).pack(side="left", padx=4)
+        tk.Button(bf, text="Odebrat soubor", width=14, command=_remove, bg="#f2dede").pack(side="left", padx=4)
+        tk.Button(bf, text="Zrušit", width=10, command=win.destroy).pack(side="left", padx=4)
+
+    def single_remux_plan(self, file_good, file_out, plan, keep_chapters):
+        """Remux jednoho souboru bez synchronizace: výběr, pořadí, názvy a příznaky podle náhledu, externí soubory,
+        vytažené forced titulky. Výsledek vždy do nového souboru, pak post-processing."""
+        temp_dir = tempfile.mkdtemp(prefix="tf_remux_", dir=self.temp_dir_var.get() if os.path.isdir(self.temp_dir_var.get()) else None)
+        try:
+            real = [e for e in plan if e["src"] == 0 and not e.get("virtual") and not e.get("external")]
+            a_ids = [e["t"]["mkv_id"] for e in real if e["kind"] == "audio"]
+            s_ids = [e["t"]["mkv_id"] for e in real if e["kind"] == "subs"]
+            v_ids = self.s_t_good.get("mkv_v", [0])
+            plan_map = {(e["src"], e["kind"], e["t"]["idx"]): e for e in plan}
+            cmd = [self.mkvmerge_var.get(), "-o", file_out, "--video-tracks", ",".join(str(v) for v in v_ids)]
+            cmd += ["--audio-tracks", ",".join(str(i) for i in a_ids)] if a_ids else ["--no-audio"]
+            cmd += ["--subtitle-tracks", ",".join(str(i) for i in s_ids)] if s_ids else ["--no-subtitles"]
+            if not keep_chapters:
+                cmd.append("--no-chapters")
+            for e in real:
+                tid = e["t"]["mkv_id"]
+                cmd += self.mux_flag_opts(tid, 0, e["kind"], e["t"], None, None, plan_map) + ["--language", f"{tid}:{e['t']['lang_raw']}"]
+            cmd.append(file_good)
+            order = [f"0:{v}" for v in v_ids] + [f"0:{e['t']['mkv_id']}" for e in real if e["kind"] == "audio"] + \
+                    [f"0:{e['t']['mkv_id']}" for e in real if e["kind"] == "subs"]
+            order = self.plan_inject_virtual(cmd, order, plan, plan_map, 1, 0, 1.0, temp_dir, file_good, None,
+                                             len(s_ids), len(a_ids))
+            cmd += ["--track-order", ",".join(order)]
+            self.log(f"\n📦 Remux bez synchronizace: {os.path.basename(file_good)} → {os.path.basename(file_out)}")
+            self.run_cancellable(cmd)
+            if not os.path.exists(file_out) or os.path.getsize(file_out) < 10240:
+                raise Exception("mkvmerge nevytvořil výstupní soubor.")
+            self.log(f"🎉 HOTOVO: Uloženo do {os.path.basename(file_out)}")
+            self.run_postprocessing_pipeline(file_out, expected_dur=self.get_duration(file_good), plan_locked=True)
+            return True
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def s_update_mode(self):
+        """Bez horšího souboru: motor analýzy zešedne a tlačítko spustí jen remux podle náhledu."""
+        single = not self.s_file_bad
+
+        def _walk(w):
+            for c in w.winfo_children():
+                try:
+                    if isinstance(c, ttk.Combobox):
+                        c.config(state="disabled" if single else "readonly")
+                    elif not isinstance(c, (tk.Frame, tk.LabelFrame)):
+                        c.config(state="disabled" if single else "normal")
+                except tk.TclError:
+                    pass
+                _walk(c)
+        _walk(self.s_motor_frame)
+        self.btn_s_start.config(text="📦 REMUX BEZ SYNCHRONIZACE (jen kvalitní soubor + externí)" if single
+                                else "🚀 SPUSTIT INTELIGENTNÍ REMUX (1:1)")
+        self.btn_s_bad_clear.config(state="disabled" if single else "normal")
+
+    def clear_single_bad(self):
+        self.s_file_bad = ""
+        self.s_t_bad = {"audio": [], "subs": [], "mkv_v": [0]}
+        self.s_analysis, self.s_virtual = {}, {}
+        self.btn_s_bad.config(text="2. Vybrat HORŠÍ film (Dabing) – nepovinné")
+        self.lb_s_bad_aud.delete(0, tk.END)
+        self.lb_s_bad_sub.delete(0, tk.END)
+        self.cb_s_bad_ref.set("")
+        self.cb_s_bad_ref["values"] = []
+        self.s_plan_rebuild()
+        self.s_update_mode()
 
     # --- záložka 1 ---
     def _s_lists(self):
@@ -2428,6 +2664,9 @@ class TrackForgeApp:
         entries = self.plan_build_entries(self.s_t_good, self.s_t_bad, self.s_plan_is_selected)
         video = [f"video z kvalitního souboru ({len(self.s_t_good.get('mkv_v', []))}×, beze změny)"] if self.s_file_good else []
         self.s_plan.set_entries(entries, video)
+        for x in getattr(self, "s_externals", []):
+            last = [y for y in self.s_plan.get_entries() if y["kind"] == x["kind"]]
+            self.s_plan.add_entry(x, after=last[-1] if last else None)
         if getattr(self, "s_virtual", None):
             self.plan_add_virtuals(self.s_plan, self.s_virtual)
         if getattr(self, "s_analysis", None):
@@ -2436,11 +2675,13 @@ class TrackForgeApp:
 
     def s_plan_sync_from_lists(self, _event=None):
         for e in self.s_plan.get_entries():
-            if e.get("virtual"):
+            if e.get("virtual") or e.get("external"):
                 continue
             self.s_plan.set_include(e, self.s_plan_is_selected(e["src"], e["kind"], e["t"]))
 
     def s_plan_include_changed(self, e):
+        if e.get("virtual") or e.get("external"):
+            return
         lb, i = self._s_pos(e["src"], e["kind"], e["t"])
         if i is None:
             return
@@ -2452,9 +2693,10 @@ class TrackForgeApp:
     def s_plan_listen(self):
         def _done(found, virt):
             self.s_analysis, self.s_virtual = found, virt
+        ext = [e for e in self.s_externals if e["kind"] == "subs"]
         self.plan_listen(self.s_plan, [
-            (self.s_file_good, self.s_t_good, lambda kind, t: f"0:{kind}:{t['idx']}"),
-            (self.s_file_bad, self.s_t_bad, lambda kind, t: f"1:{kind}:{t['idx']}")],
+            (self.s_file_good, self.s_t_good, lambda kind, t: f"0:{kind}:{t['idx']}", ext),
+            (self.s_file_bad, self.s_t_bad, lambda kind, t: f"1:{kind}:{t['idx']}", [])],
             on_include=self.s_plan_include_changed, on_done=_done)
 
     # --- záložka 2 ---
@@ -2545,8 +2787,12 @@ class TrackForgeApp:
         fb = tk.LabelFrame(frame_files, text="HORŠÍ ZDROJ (Zdroj dabingu / titulků)", font=("Arial", 10, "bold"), padx=10, pady=4)
         fb.pack(side="right", fill="both", expand=True, padx=5)
 
-        self.btn_s_bad = tk.Button(fb, text="2. Vybrat HORŠÍ film (Dabing)", command=self.load_single_bad, bg="#f2dede", font=("Arial", 9, "bold"))
-        self.btn_s_bad.pack(fill="x", pady=2)
+        fb_row = tk.Frame(fb)
+        fb_row.pack(fill="x", pady=2)
+        self.btn_s_bad_clear = tk.Button(fb_row, text="✖", width=3, command=self.clear_single_bad, state="disabled")
+        self.btn_s_bad_clear.pack(side="right", padx=(3, 0))
+        self.btn_s_bad = tk.Button(fb_row, text="2. Vybrat HORŠÍ film (Dabing) – nepovinné", command=self.load_single_bad, bg="#f2dede", font=("Arial", 9, "bold"))
+        self.btn_s_bad.pack(side="left", fill="x", expand=True)
 
         self.var_s_chap_bad = tk.BooleanVar(value=False)
         tk.Checkbutton(fb, text="Ponechat KAPITOLY z tohoto souboru", variable=self.var_s_chap_bad).pack(anchor="w")
@@ -2562,12 +2808,16 @@ class TrackForgeApp:
         for lb in (self.lb_s_good_aud, self.lb_s_good_sub, self.lb_s_bad_aud, self.lb_s_bad_sub):
             lb.bind("<<ListboxSelect>>", self.s_plan_sync_from_lists)
 
+        self.s_externals = []
         self.s_plan = MuxPlanView(self.tab_single, "🧩 VÝSLEDNÝ MKV (náhled: pořadí, názvy a příznaky stop)",
-                                  on_include=self.s_plan_include_changed, on_reset=self.s_plan_rebuild, on_listen=self.s_plan_listen, height=9)
+                                  on_include=self.s_plan_include_changed, on_reset=self.s_plan_rebuild, on_listen=self.s_plan_listen,
+                                  extra_buttons=(("➕ Přidat soubor", self.s_add_external),), height=9)
+        self.s_plan.on_external_edit = self.s_edit_external
         self.s_plan.pack(fill="both", expand=True, padx=15, pady=2)
 
         fs = tk.LabelFrame(self.tab_single, text="MOTOR ANALÝZY (Automatický výběr nejlepší společné stopy bez AD)", font=("Arial", 10, "bold"), padx=10, pady=6)
         fs.pack(fill="x", padx=15, pady=4)
+        self.s_motor_frame = fs
 
         grid_f = tk.Frame(fs)
         grid_f.pack(fill="x")
@@ -2605,12 +2855,14 @@ class TrackForgeApp:
 
         self.btn_s_start = tk.Button(self.tab_single, text="🚀 SPUSTIT INTELIGENTNÍ REMUX (1:1)", command=self.start_single_sync, bg="green", fg="white", font=("Arial", 11, "bold"), cursor="hand2", height=2)
         self.btn_s_start.pack(pady=6, ipadx=20)
+        self.s_update_mode()
 
     def load_single_good(self):
         path = filedialog.askopenfilename(title="Vyberte KVALITNÍ film", filetypes=[("MKV Video", "*.mkv"), ("Všechny soubory", "*.*")], parent=self.root)
         if path:
             self.s_file_good = path
             self.s_analysis, self.s_virtual = {}, {}
+            self.s_externals = []
             self.btn_s_good.config(text=f"Kvalitní: {os.path.basename(path)}")
             self.s_t_good = self.get_tracks(path)
             self.lb_s_good_aud.delete(0, tk.END)
@@ -2647,6 +2899,7 @@ class TrackForgeApp:
                     self.lb_s_bad_sub.select_set(i)
             self.auto_select_single_refs()
             self.s_plan_rebuild()
+            self.s_update_mode()
 
     def auto_select_single_refs(self):
         g_aud = self.s_t_good.get('audio', [])
@@ -4848,8 +5101,8 @@ class TrackForgeApp:
             plan_map = {}
             if plan:
                 # Pořadí, názvy a příznaky z náhledu výsledného MKV
-                all_audios = [(e["src"], e["t"]) for e in plan if e["kind"] == "audio"]
-                all_subs = [(e["src"], e["t"]) for e in plan if e["kind"] == "subs" and not e.get("virtual")]
+                all_audios = [(e["src"], e["t"]) for e in plan if e["kind"] == "audio" and not e.get("external")]
+                all_subs = [(e["src"], e["t"]) for e in plan if e["kind"] == "subs" and not e.get("virtual") and not e.get("external")]
                 plan_map = {(e["src"], e["kind"], e["t"]["idx"]): e for e in plan}
             else:
                 all_audios = [(0, t) for t in sel_good_aud] + [(1, t) for t in sel_bad_aud]
@@ -4950,7 +5203,7 @@ class TrackForgeApp:
                     track_order.append(f"{src}:{t['mkv_id']}")
                 if plan:
                     track_order = self.plan_inject_virtual(cmd, track_order, plan, plan_map, 1 + (1 if file_bad in cmd else 0),
-                                                           delay_ms, 1.0, temp_dir, file_good, file_bad, len(all_subs))
+                                                           delay_ms, 1.0, temp_dir, file_good, file_bad, len(all_subs), len(all_audios))
                 if track_order:
                     cmd.extend(["--track-order", ",".join(track_order)])
 
@@ -5048,7 +5301,7 @@ class TrackForgeApp:
                 if plan:
                     n_in = (bad_input_idx + 1) if bad_input_idx is not None else current_input_idx
                     track_order = self.plan_inject_virtual(cmd, track_order, plan, plan_map, n_in, delay_ms, sync_scale,
-                                                           temp_dir, file_good, file_bad, len(all_subs))
+                                                           temp_dir, file_good, file_bad, len(all_subs), len(all_audios))
 
                 if track_order:
                     cmd.extend(["--track-order", ",".join(track_order)])
@@ -5077,9 +5330,43 @@ class TrackForgeApp:
     # =========================================================================
     # SPOUŠTĚČE PRO ZÁLOŽKU 1 (1:1), ZÁLOŽKU 2 (DÁVKA) A ZÁLOŽKU 3 (CHIRURG)
     # =========================================================================
+    def start_single_remux(self):
+        """Režim bez horšího souboru: remux podle náhledu + externí soubory + post-processing."""
+        plan = [e for e in self.s_plan.get_entries() if e["include"]]
+        base, _ext = os.path.splitext(os.path.basename(self.s_file_good))
+        file_out = filedialog.asksaveasfilename(title="Kam uložit výsledek?", defaultextension=".mkv",
+                                                initialdir=os.path.dirname(self.s_file_good), initialfile=f"{base}.trackforge.mkv", parent=self.root)
+        if not file_out:
+            return
+        if os.path.normcase(os.path.abspath(file_out)) == os.path.normcase(os.path.abspath(self.s_file_good)):
+            messagebox.showerror("Chyba", "Výsledek nejde uložit přes zdrojový soubor. Zvolte jiný název.", parent=self.root)
+            return
+        self.save_config()
+        self.cancel_flag = False
+        self.btn_global_cancel.config(state="normal")
+        self.btn_s_start.config(state="disabled")
+
+        def _worker():
+            try:
+                if self.single_remux_plan(self.s_file_good, file_out, plan, self.var_s_chap_good.get()):
+                    messagebox.showinfo("Hotovo", "Remux a post-processing úspěšně dokončeny!", parent=self.root)
+            except CancelException:
+                self.log("🛑 Proces byl přerušen uživatelem.")
+            except Exception as e:
+                self.log(f"❌ Chyba: {e}")
+                messagebox.showerror("Chyba", str(e), parent=self.root)
+            finally:
+                self.root.after(0, lambda: self.btn_global_cancel.config(state="disabled"))
+                self.root.after(0, lambda: self.btn_s_start.config(state="normal"))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def start_single_sync(self):
-        if not self.s_file_good or not self.s_file_bad:
-            messagebox.showwarning("Chyba", "Nejprve vyberte oba filmy!", parent=self.root)
+        if not self.s_file_good:
+            messagebox.showwarning("Chyba", "Nejprve vyberte kvalitní film!", parent=self.root)
+            return
+        if not self.s_file_bad:
+            self.start_single_remux()
             return
         file_out = filedialog.asksaveasfilename(title="Kam uložit výsledek?", defaultextension=".mkv", initialfile=os.path.basename(self.s_file_good), parent=self.root)
         if not file_out:

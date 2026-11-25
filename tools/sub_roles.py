@@ -295,19 +295,22 @@ def label_role(t):
 
 
 def analyze_subs(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_dir=None, creationflags=0, workers=None,
-                 progress=None, cancel=None):
+                 progress=None, cancel=None, pre_files=None):
     """tracks: dicty idx, mkv_id, lang, codec, title, forced, sdh, comment.
+    pre_files: {idx: soubor} pro stopy, které už jsou venku (externí titulky) – ty se z MKV nevytahují.
     Vrací {idx: výsledek} (role, label, confidence, reason, mismatch, n, n_forced, extractable, sup)."""
-    usable = [t for t in tracks if sub_group(t["codec"]) in ("pgs", "text")]
+    pre_files = dict(pre_files or {})
+    usable = [t for t in tracks if sub_group(t["codec"]) in ("pgs", "text") and t["idx"] not in pre_files]
     tmp = keep_dir or tempfile.mkdtemp(prefix="tf_subs_")
     files = extract_subs(path, usable, tmp, ffmpeg, mkvextract, creationflags, progress, cancel, duration) if usable else {}
+    files.update(pre_files)
     if cancel and cancel():
         raise KeyboardInterrupt
 
     def _parse(item):
         idx, f = item
         try:
-            return idx, (pgs_events(pgs_read(f)) if f.endswith(".sup") else text_events(f))
+            return idx, (pgs_events(pgs_read(f)) if f.lower().endswith(".sup") else text_events(f))
         except Exception:
             return idx, None
 
