@@ -10,6 +10,7 @@ import threading
 import subprocess
 import unicodedata
 import atexit
+import time
 import bisect
 import struct
 from concurrent.futures import ThreadPoolExecutor
@@ -508,9 +509,32 @@ def subs_overlap(a, b, tol=0.5):
     return hit / len(a)
 
 
-def subs_extract(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationflags=0):
+def _subs_run_progress(cmd, parse, progress=None, cancel=None, creationflags=0):
+    """Spustí nástroj a průběžně hlásí postup: parse(řádek) -> podíl 0..1 nebo None."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         creationflags=creationflags)
+    buf = b""
+    while True:
+        ch = p.stdout.read(1)
+        if not ch:
+            break
+        if ch in (b"\r", b"\n"):
+            frac = parse(buf.decode("utf-8", "ignore")) if buf else None
+            if frac is not None and progress:
+                progress(min(1.0, max(0.0, frac)))
+            buf = b""
+            if cancel and cancel():
+                p.kill()
+                break
+        else:
+            buf += ch
+    p.wait()
+    return p.returncode
+
+
+def subs_extract(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationflags=0, progress=None, cancel=None, duration=None):
     """Jedním čtením souboru vytáhne všechny zadané titulkové stopy. Vrací {idx: soubor}.
-    S mkvextract (Windows aplikace) podle mkv_id, jinak FFmpegem podle idx."""
+    S mkvextract (Windows aplikace) podle mkv_id, jinak FFmpegem podle idx. progress(podíl) hlásí postup čtení."""
     outs = {}
     if mkvextract:
         args = []
@@ -520,9 +544,13 @@ def subs_extract(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationfl
             o = os.path.join(tmp, f"s{t['idx']}{ext}")
             args.append(f"{t['mkv_id']}:{o}")
             outs[t["idx"]] = o
-        subprocess.run([mkvextract, path, "tracks"] + args, capture_output=True, creationflags=creationflags)
+
+        def _p(line):
+            m = re.search(r"(\d+)\s*%", line)
+            return int(m.group(1)) / 100 if m else None
+        _subs_run_progress([mkvextract, "--gui-mode", path, "tracks"] + args, _p, progress, cancel, creationflags)
     else:
-        cmd = [ffmpeg, "-v", "error", "-y", "-i", path]
+        cmd = [ffmpeg, "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", path]
         for t in tracks:
             if subs_group(t["codec"]) == "pgs":
                 o = os.path.join(tmp, f"s{t['idx']}.sup")
@@ -531,7 +559,11 @@ def subs_extract(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationfl
                 o = os.path.join(tmp, f"s{t['idx']}.srt")
                 cmd += ["-map", f"0:{t['idx']}", "-c:s", "srt", "-f", "srt", o]
             outs[t["idx"]] = o
-        subprocess.run(cmd, capture_output=True, creationflags=creationflags)
+
+        def _p(line):
+            m = re.match(r"out_time_(?:ms|us)=(\d+)", line)
+            return int(m.group(1)) / 1e6 / duration if m and duration else None
+        _subs_run_progress(cmd, _p, progress, cancel, creationflags)
     return {i: o for i, o in outs.items() if os.path.exists(o) and os.path.getsize(o) > 0}
 
 
@@ -546,12 +578,15 @@ def subs_label_role(t):
     return None
 
 
-def subs_analyze(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_dir=None, creationflags=0, workers=None):
+def subs_analyze(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_dir=None, creationflags=0, workers=None,
+                 progress=None, cancel=None):
     """tracks: dicty idx, mkv_id, lang, codec, title, forced, sdh, comment.
     Vrací {idx: výsledek} (role, label, confidence, reason, mismatch, n, n_forced, extractable, sup)."""
     usable = [t for t in tracks if subs_group(t["codec"]) in ("pgs", "text")]
     tmp = keep_dir or tempfile.mkdtemp(prefix="tf_subs_")
-    files = subs_extract(path, usable, tmp, ffmpeg, mkvextract, creationflags) if usable else {}
+    files = subs_extract(path, usable, tmp, ffmpeg, mkvextract, creationflags, progress, cancel, duration) if usable else {}
+    if cancel and cancel():
+        raise KeyboardInterrupt
 
     def _parse(item):
         idx, f = item
@@ -791,8 +826,10 @@ class MuxPlanView(tk.LabelFrame):
             self.modified = True
 
     def _selected(self, _event):
+        if str(self.btn_listen.cget("state")) == "disabled":
+            return  # během analýzy řádek ukazuje průběh
         e = self.entries.get(self.tv.focus())
-        self.lbl_info.config(text=(e.get("role_tip") or self.HINT) if e else self.HINT)
+        self.lbl_info.config(text=(e.get("role_tip") or self.HINT) if e else self.HINT, fg="#555555")
 
     # --- úprava názvu ---
     def _dbl(self, event):
@@ -2217,10 +2254,33 @@ class TrackForgeApp:
         cache_dir = self.analysis_dir()
         mkvextract = self.find_mkvextract()
 
+        state = {f: {"audio": 0.0 if len(tt.get("audio", [])) >= 2 else 1.0,
+                     "subs": 0.0 if tt.get("subs") else 1.0, "phase": "čeká"} for f, tt, _k in jobs}
+        t_start = time.time()
+        running = [True]
+
+        def _tick():
+            if not running[0]:
+                return
+            parts, total = [], 0.0
+            for f, st in state.items():
+                total += (st["audio"] + st["subs"]) / 2
+                parts.append(f"{os.path.basename(f)[:38]}: zvuk {st['audio'] * 100:.0f} %, titulky {st['subs'] * 100:.0f} %"
+                             + (f" ({st['phase']})" if st["phase"] else ""))
+            pct = total / max(1, len(state)) * 100
+            el = int(time.time() - t_start)
+            self.progress_var.set(pct)
+            view.lbl_info.config(text=f"⏳ Analýza {pct:.0f} % · {el // 60}:{el % 60:02d} · " + " · ".join(parts), fg="#0055aa")
+            self.root.after(500, _tick)
+
         def _audio(f, tt, key_fn):
             if len(tt.get("audio", [])) < 2:
                 return {}
-            _, res = self.roles_analyze_file(f, True)
+
+            def _p(x, f=f):
+                state[f]["audio"] = x
+            _, res = self.roles_analyze_file(f, True, progress=_p)
+            state[f]["audio"] = 1.0
             found = {}
             for a in tt["audio"]:
                 r = res.get(a["idx"])
@@ -2240,8 +2300,16 @@ class TrackForgeApp:
             conv = [{"idx": x["idx"], "mkv_id": x["mkv_id"], "lang": x["lang_raw"], "codec": x.get("codec", ""),
                      "title": x.get("title_raw", ""), "forced": bool(x.get("forced")), "sdh": bool(x.get("is_sdh")),
                      "comment": bool(x.get("is_comm"))} for x in subs]
-            res = subs_analyze(f, conv, self.get_duration(f), self.ffmpeg_var.get(), mkvextract, keep_dir=d,
-                               creationflags=CREATE_NO_WINDOW)
+            state[f]["phase"] = "čtu celý soubor"
+
+            def _p(x, f=f):
+                state[f]["subs"] = x * 0.95
+            try:
+                res = subs_analyze(f, conv, self.get_duration(f), self.ffmpeg_var.get(), mkvextract, keep_dir=d,
+                                   creationflags=CREATE_NO_WINDOW, progress=_p, cancel=lambda: self.cancel_flag)
+            except KeyboardInterrupt:
+                raise CancelException()
+            state[f]["subs"], state[f]["phase"] = 1.0, ""
             found, virt = {}, {}
             for x in subs:
                 r = res.get(x["idx"])
@@ -2261,7 +2329,9 @@ class TrackForgeApp:
         def _worker():
             found, virt = {}, {}
             try:
-                self.log(f"\n🔎 Analýza stop ({len(jobs)} soubor(y), souběžně na {os.cpu_count() or 2} vláknech)…")
+                self.log(f"\n🔎 Analýza stop ({len(jobs)} soubor(y), souběžně na {os.cpu_count() or 2} vláknech). "
+                         "Titulky vyžadují přečíst celý soubor, průběh je vidět nad náhledem a v liště dole.")
+                self.root.after(0, _tick)
                 with ThreadPoolExecutor(max_workers=2 * len(jobs)) as ex:
                     futs = [(ex.submit(_audio, f, tt, k), ex.submit(_subs, f, tt, k)) for f, tt, k in jobs]
                     for fa, fs in futs:
@@ -2284,8 +2354,12 @@ class TrackForgeApp:
             except Exception as e:
                 self.log(f"❌ Analýza selhala: {e}")
             finally:
+                running[0] = False
+                el = int(time.time() - t_start)
                 self.root.after(0, lambda: view.btn_listen.config(state="normal"))
                 self.root.after(0, lambda: self.btn_global_cancel.config(state="disabled"))
+                self.root.after(0, lambda: view.lbl_info.config(text=f"Analýza skončila za {el // 60}:{el % 60:02d}. " + view.HINT, fg="#555555"))
+                self.root.after(0, lambda: self.progress_var.set(100))
 
         threading.Thread(target=_worker, daemon=True).start()
 

@@ -225,9 +225,32 @@ def overlap(a, b, tol=0.5):
     return hit / len(a)
 
 
-def extract_subs(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationflags=0):
+def _run_progress(cmd, parse, progress=None, cancel=None, creationflags=0):
+    """Spustí nástroj a průběžně hlásí postup: parse(řádek) -> podíl 0..1 nebo None."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         creationflags=creationflags)
+    buf = b""
+    while True:
+        ch = p.stdout.read(1)
+        if not ch:
+            break
+        if ch in (b"\r", b"\n"):
+            frac = parse(buf.decode("utf-8", "ignore")) if buf else None
+            if frac is not None and progress:
+                progress(min(1.0, max(0.0, frac)))
+            buf = b""
+            if cancel and cancel():
+                p.kill()
+                break
+        else:
+            buf += ch
+    p.wait()
+    return p.returncode
+
+
+def extract_subs(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationflags=0, progress=None, cancel=None, duration=None):
     """Jedním čtením souboru vytáhne všechny zadané titulkové stopy. Vrací {idx: soubor}.
-    S mkvextract (Windows aplikace) podle mkv_id, jinak FFmpegem podle idx."""
+    S mkvextract (Windows aplikace) podle mkv_id, jinak FFmpegem podle idx. progress(podíl) hlásí postup čtení."""
     outs = {}
     if mkvextract:
         args = []
@@ -237,9 +260,13 @@ def extract_subs(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationfl
             o = os.path.join(tmp, f"s{t['idx']}{ext}")
             args.append(f"{t['mkv_id']}:{o}")
             outs[t["idx"]] = o
-        subprocess.run([mkvextract, path, "tracks"] + args, capture_output=True, creationflags=creationflags)
+
+        def _p(line):
+            m = re.search(r"(\d+)\s*%", line)
+            return int(m.group(1)) / 100 if m else None
+        _run_progress([mkvextract, "--gui-mode", path, "tracks"] + args, _p, progress, cancel, creationflags)
     else:
-        cmd = [ffmpeg, "-v", "error", "-y", "-i", path]
+        cmd = [ffmpeg, "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", path]
         for t in tracks:
             if sub_group(t["codec"]) == "pgs":
                 o = os.path.join(tmp, f"s{t['idx']}.sup")
@@ -248,7 +275,11 @@ def extract_subs(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationfl
                 o = os.path.join(tmp, f"s{t['idx']}.srt")
                 cmd += ["-map", f"0:{t['idx']}", "-c:s", "srt", "-f", "srt", o]
             outs[t["idx"]] = o
-        subprocess.run(cmd, capture_output=True, creationflags=creationflags)
+
+        def _p(line):
+            m = re.match(r"out_time_(?:ms|us)=(\d+)", line)
+            return int(m.group(1)) / 1e6 / duration if m and duration else None
+        _run_progress(cmd, _p, progress, cancel, creationflags)
     return {i: o for i, o in outs.items() if os.path.exists(o) and os.path.getsize(o) > 0}
 
 
@@ -263,12 +294,15 @@ def label_role(t):
     return None
 
 
-def analyze_subs(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_dir=None, creationflags=0, workers=None):
+def analyze_subs(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_dir=None, creationflags=0, workers=None,
+                 progress=None, cancel=None):
     """tracks: dicty idx, mkv_id, lang, codec, title, forced, sdh, comment.
     Vrací {idx: výsledek} (role, label, confidence, reason, mismatch, n, n_forced, extractable, sup)."""
     usable = [t for t in tracks if sub_group(t["codec"]) in ("pgs", "text")]
     tmp = keep_dir or tempfile.mkdtemp(prefix="tf_subs_")
-    files = extract_subs(path, usable, tmp, ffmpeg, mkvextract, creationflags) if usable else {}
+    files = extract_subs(path, usable, tmp, ffmpeg, mkvextract, creationflags, progress, cancel, duration) if usable else {}
+    if cancel and cancel():
+        raise KeyboardInterrupt
 
     def _parse(item):
         idx, f = item
