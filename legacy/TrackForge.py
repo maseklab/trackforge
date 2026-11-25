@@ -9,6 +9,10 @@ import tempfile
 import threading
 import subprocess
 import unicodedata
+import atexit
+import bisect
+import struct
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fractions import Fraction
 import numpy as np
@@ -229,19 +233,32 @@ def roles_analyze_tracks(ffmpeg, path, tracks, duration, use_audio=True, creatio
 
     if jobs:
         tmp = tempfile.mkdtemp(prefix="tf_roles_")
+        workers = max(1, min(ROLES_POINTS, os.cpu_count() or 2))
         try:
+            points = list(enumerate(np.linspace(0.10, 0.90, ROLES_POINTS)))
             for jn, (main, others) in enumerate(jobs):
-                acc = {t["idx"]: [] for t in others}
-                for pn, p in enumerate(np.linspace(0.10, 0.90, ROLES_POINTS)):
+                idxs = [main["idx"]] + [t["idx"] for t in others]
+
+                def _one(pn_p, jn=jn, idxs=idxs):
+                    """Jeden úsek ve vlastním FFmpegu – úseky běží souběžně na všech jádrech."""
+                    pn, p = pn_p
                     if cancel and cancel():
-                        raise KeyboardInterrupt
-                    data = _roles_extract(ffmpeg, path, p * duration, [main["idx"]] + [t["idx"] for t in others], tmp, creationflags)
-                    for t, d in zip(others, data[1:]):
-                        r = roles_compare(data[0], d)
-                        if r:
-                            acc[t["idx"]].append(r)
-                    if progress:
-                        progress((jn * ROLES_POINTS + pn + 1) / (len(jobs) * ROLES_POINTS))
+                        return None
+                    d = os.path.join(tmp, f"j{jn}p{pn}")
+                    os.makedirs(d, exist_ok=True)
+                    return _roles_extract(ffmpeg, path, p * duration, idxs, d, creationflags)
+
+                acc = {t["idx"]: [] for t in others}
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    for pn, data in enumerate(ex.map(_one, points)):
+                        if cancel and cancel():
+                            raise KeyboardInterrupt
+                        for t, d in zip(others, data[1:]):
+                            r = roles_compare(data[0], d)
+                            if r:
+                                acc[t["idx"]].append(r)
+                        if progress:
+                            progress((jn * ROLES_POINTS + pn + 1) / (len(jobs) * ROLES_POINTS))
                 for t in others:
                     rs = acc[t["idx"]]
                     if len(rs) < 3:
@@ -287,6 +304,332 @@ def roles_analyze_tracks(ffmpeg, path, tracks, duration, use_audio=True, creatio
 
 
 # =========================================================================
+# ROZBOR TITULKŮ (forced / SDH / komentář) A VYTAŽENÍ FORCED Z PGS BEZ JAVY
+# Stejné jádro jako tools/sub_roles.py (při změně upravit obojí).
+# =========================================================================
+SUBS_PGS_CODECS = ("hdmv_pgs_subtitle", "pgs", "s_hdmv/pgs")
+SUBS_TEXT_CODECS = ("subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "s_text/utf8", "s_text/ass", "s_text/ssa")
+SUBS_RE_COMMENT = re.compile(r"(?i)(commentary|koment[aá][rř])")
+SUBS_RE_SDH = re.compile(r"(?i)(\bsdh\b|\bcc\b|hearing|neslyš|\bhi\b)")
+SUBS_RE_FORCED = re.compile(r"(?i)(forced|vynucen)")
+SUBS_RE_SDH_CUE = re.compile(r"\[[^\]]{2,}\]|\([^)]{3,}\)|[♪♫]|^\s*-?\s*[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ][A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ0-9 .'\-]{1,25}:", re.M)
+SUBS_RE_TAGS = re.compile(r"\{[^}]*\}|<[^>]+>")
+SUBS_TEXT = {"forced": "forced", "sdh": "pro neslyšící (SDH)", "commentary": "komentář", "full": "plné titulky",
+            "unknown": "nelze určit"}
+
+
+def subs_group(codec):
+    c = (codec or "").lower()
+    if c in SUBS_PGS_CODECS:
+        return "pgs"
+    if c in SUBS_TEXT_CODECS:
+        return "text"
+    return "other"
+
+
+# ---------------------------------------------------------------------------
+# PGS (Blu-ray obrázkové titulky)
+# ---------------------------------------------------------------------------
+def _subs_pcs_parse(p):
+    w, h, fr, num, state, pal_upd, pal_id, nobj = struct.unpack_from(">HHBHBBBB", p, 0)
+    objs, o = [], 11
+    for _ in range(nobj):
+        oid, win, flags, x, y = struct.unpack_from(">HBBHH", p, o)
+        o += 8
+        crop = bytes(p[o:o + 8]) if flags & 0x80 else b""
+        o += len(crop)
+        objs.append({"id": oid, "win": win, "flags": flags, "x": x, "y": y, "crop": crop})
+    return {"w": w, "h": h, "fr": fr, "num": num, "state": state, "pal_upd": pal_upd, "pal_id": pal_id, "objs": objs}
+
+
+def _subs_pcs_build(pcs, objs, state):
+    b = struct.pack(">HHBHBBBB", pcs["w"], pcs["h"], pcs["fr"], pcs["num"], state, 0, pcs["pal_id"], len(objs))
+    for ob in objs:
+        b += struct.pack(">HBBHH", ob["id"], ob["win"], ob["flags"], ob["x"], ob["y"]) + ob["crop"]
+    return b
+
+
+def _subs_seg(typ, pts, dts, payload):
+    return b"PG" + struct.pack(">IIBH", pts & 0xFFFFFFFF, dts & 0xFFFFFFFF, typ, len(payload)) + payload
+
+
+def subs_pgs_read(path):
+    """Display sety PGS souboru: [{pts, pcs, segs: [(typ, pts, dts, payload)]}]."""
+    with open(path, "rb") as f:
+        data = f.read()
+    pos, n, sets, cur = 0, len(data), [], None
+    while pos + 13 <= n:
+        if data[pos:pos + 2] != b"PG":
+            raise ValueError(f"poškozený PGS (pozice {pos})")
+        pts, dts, typ, size = struct.unpack_from(">IIBH", data, pos + 2)
+        payload = data[pos + 13:pos + 13 + size]
+        pos += 13 + size
+        if typ == 0x16:
+            cur = {"pts": pts, "pcs": _subs_pcs_parse(payload), "segs": []}
+            sets.append(cur)
+        if cur is None:
+            continue
+        cur["segs"].append((typ, pts, dts, payload))
+        if typ == 0x80:
+            cur = None
+    return sets
+
+
+def subs_pgs_events(sets):
+    """Zobrazené titulky: [(začátek s, konec s, forced, None)]. Plynulé navázání stejných objektů (obnova, prolínání) = jeden titulek."""
+    ev = []
+    real = [s for s in sets if not s["pcs"]["pal_upd"]]
+    for i, s in enumerate(real):
+        objs = s["pcs"]["objs"]
+        if not objs:
+            continue
+        start = s["pts"] / 90000.0
+        end = real[i + 1]["pts"] / 90000.0 if i + 1 < len(real) else start + 4.0
+        forced = any(o["flags"] & 0x40 for o in objs)
+        key = tuple(sorted(o["id"] for o in objs))
+        if ev and abs(ev[-1][1] - start) < 0.001 and ev[-1][3] == key and ev[-1][2] == forced:
+            ev[-1] = (ev[-1][0], end, forced, key)
+        else:
+            ev.append((start, end, forced, key))
+    return [(a, b, f, None) for a, b, f, _ in ev]
+
+
+def subs_pgs_filter_forced(src, dst):
+    """Do dst zapíše jen titulky se značkou forced. Každý ponechaný display set je soběstačný (začátek epochy
+    s oknem, paletou a obrázkem), po něm následuje zhasnutí. Vrací počet forced titulků (0 = soubor se nezapsal)."""
+    sets = subs_pgs_read(src)
+    wds, pds, ods = None, {}, {}
+    out = bytearray()
+    showing, shown_key, count = False, None, 0
+    for s in sets:
+        pcs = s["pcs"]
+        if pcs["state"] & 0x80:  # začátek epochy: dřívější definice neplatí
+            pds, ods = {}, {}
+        frag = {}
+        for typ, _pts, _dts, p in s["segs"]:
+            if typ == 0x17:
+                wds = bytes(p)
+            elif typ == 0x14 and p:
+                pds[p[0]] = bytes(p)
+            elif typ == 0x15 and len(p) >= 4:
+                oid, seq = struct.unpack_from(">H", p, 0)[0], p[3]
+                if seq & 0x80 or oid not in frag:
+                    frag[oid] = [bytes(p)]
+                else:
+                    frag[oid].append(bytes(p))
+        ods.update(frag)
+        pts = s["pts"]
+        forced_objs = [o for o in pcs["objs"] if o["flags"] & 0x40]
+        if forced_objs and wds and all(o["id"] in ods for o in forced_objs):
+            out += _subs_seg(0x16, pts, 0, _subs_pcs_build(pcs, forced_objs, 0x80))
+            out += _subs_seg(0x17, pts, 0, wds)
+            pal = pds.get(pcs["pal_id"])
+            if pal:
+                out += _subs_seg(0x14, pts, 0, pal)
+            for oid in dict.fromkeys(o["id"] for o in forced_objs):
+                for p in ods[oid]:
+                    out += _subs_seg(0x15, pts, 0, p)
+            out += _subs_seg(0x80, pts, 0, b"")
+            key = tuple(sorted(o["id"] for o in forced_objs))
+            if not showing or (key != shown_key and not pcs["pal_upd"]):
+                count += 1
+            showing, shown_key = True, key
+        elif showing and not (pcs["pal_upd"] and not pcs["objs"]):
+            out += _subs_seg(0x16, pts, 0, _subs_pcs_build(pcs, [], 0x00))
+            out += _subs_seg(0x17, pts, 0, wds)
+            out += _subs_seg(0x80, pts, 0, b"")
+            showing, shown_key = False, None
+    if count:
+        with open(dst, "wb") as f:
+            f.write(out)
+    return count
+
+
+# ---------------------------------------------------------------------------
+# Textové titulky
+# ---------------------------------------------------------------------------
+def _subs_ts(h, m, s, frac):
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(frac) / (10 ** len(frac))
+
+
+def subs_text_events(path):
+    """[(začátek, konec, False, text)] z .srt / .ass / .ssa."""
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        txt = f.read()
+    ev = []
+    if os.path.splitext(path)[1].lower() in (".ass", ".ssa"):
+        fmt, in_ev = None, False
+        for line in txt.splitlines():
+            ls = line.strip()
+            if ls.startswith("["):
+                in_ev = ls.lower() == "[events]"
+                continue
+            if in_ev and ls.lower().startswith("format:"):
+                fmt = [x.strip().lower() for x in ls[7:].split(",")]
+            elif in_ev and fmt and ls.lower().startswith("dialogue:"):
+                parts = ls[9:].split(",", len(fmt) - 1)
+                if len(parts) < len(fmt):
+                    continue
+                d = dict(zip(fmt, parts))
+                try:
+                    st = _subs_ts(*re.match(r"(\d+):(\d+):(\d+)[.:](\d+)", d["start"].strip()).groups())
+                    en = _subs_ts(*re.match(r"(\d+):(\d+):(\d+)[.:](\d+)", d["end"].strip()).groups())
+                except (AttributeError, KeyError):
+                    continue
+                t = SUBS_RE_TAGS.sub("", d.get("text", "")).replace("\\N", "\n").replace("\\n", "\n").strip()
+                if t:
+                    ev.append((st, en, False, t))
+    else:
+        for m in re.finditer(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)[^\n]*\n(.*?)(?:\n\s*\n|\Z)", txt, re.S):
+            g = m.groups()
+            t = SUBS_RE_TAGS.sub("", g[8]).strip()
+            if t:
+                ev.append((_subs_ts(*g[0:4]), _subs_ts(*g[4:8]), False, t))
+    ev.sort(key=lambda e: e[0])
+    return ev
+
+
+# ---------------------------------------------------------------------------
+# Rozbor
+# ---------------------------------------------------------------------------
+def subs_overlap(a, b, tol=0.5):
+    """Podíl titulků z a, jejichž střed padne do některého titulku z b (± tol s)."""
+    if not a or not b:
+        return 0.0
+    starts = [e[0] for e in b]
+    hit = 0
+    for e in a:
+        mid = (e[0] + e[1]) / 2
+        i = bisect.bisect_right(starts, mid + tol) - 1
+        for j in range(i, max(-1, i - 6), -1):
+            if b[j][1] >= mid - tol:
+                hit += 1
+                break
+    return hit / len(a)
+
+
+def subs_extract(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationflags=0):
+    """Jedním čtením souboru vytáhne všechny zadané titulkové stopy. Vrací {idx: soubor}.
+    S mkvextract (Windows aplikace) podle mkv_id, jinak FFmpegem podle idx."""
+    outs = {}
+    if mkvextract:
+        args = []
+        for t in tracks:
+            g = subs_group(t["codec"])
+            ext = ".sup" if g == "pgs" else (".ass" if "ass" in t["codec"].lower() or "ssa" in t["codec"].lower() else ".srt")
+            o = os.path.join(tmp, f"s{t['idx']}{ext}")
+            args.append(f"{t['mkv_id']}:{o}")
+            outs[t["idx"]] = o
+        subprocess.run([mkvextract, path, "tracks"] + args, capture_output=True, creationflags=creationflags)
+    else:
+        cmd = [ffmpeg, "-v", "error", "-y", "-i", path]
+        for t in tracks:
+            if subs_group(t["codec"]) == "pgs":
+                o = os.path.join(tmp, f"s{t['idx']}.sup")
+                cmd += ["-map", f"0:{t['idx']}", "-c", "copy", "-f", "sup", o]
+            else:
+                o = os.path.join(tmp, f"s{t['idx']}.srt")
+                cmd += ["-map", f"0:{t['idx']}", "-c:s", "srt", "-f", "srt", o]
+            outs[t["idx"]] = o
+        subprocess.run(cmd, capture_output=True, creationflags=creationflags)
+    return {i: o for i, o in outs.items() if os.path.exists(o) and os.path.getsize(o) > 0}
+
+
+def subs_label_role(t):
+    title = t.get("title") or ""
+    if t.get("comment") or SUBS_RE_COMMENT.search(title):
+        return "commentary"
+    if t.get("forced") or SUBS_RE_FORCED.search(title):
+        return "forced"
+    if t.get("sdh") or SUBS_RE_SDH.search(title):
+        return "sdh"
+    return None
+
+
+def subs_analyze(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_dir=None, creationflags=0, workers=None):
+    """tracks: dicty idx, mkv_id, lang, codec, title, forced, sdh, comment.
+    Vrací {idx: výsledek} (role, label, confidence, reason, mismatch, n, n_forced, extractable, sup)."""
+    usable = [t for t in tracks if subs_group(t["codec"]) in ("pgs", "text")]
+    tmp = keep_dir or tempfile.mkdtemp(prefix="tf_subs_")
+    files = subs_extract(path, usable, tmp, ffmpeg, mkvextract, creationflags) if usable else {}
+
+    def _parse(item):
+        idx, f = item
+        try:
+            return idx, (subs_pgs_events(subs_pgs_read(f)) if f.endswith(".sup") else subs_text_events(f))
+        except Exception:
+            return idx, None
+
+    with ThreadPoolExecutor(max_workers=workers or os.cpu_count() or 2) as ex:
+        events = dict(ex.map(_parse, files.items()))
+    minutes = max(1.0, (duration or 0) / 60.0)
+    out = {}
+    by_lang = {}
+    for t in tracks:
+        by_lang.setdefault(t.get("lang") or "und", []).append(t)
+    for lang, ts in by_lang.items():
+        meas = {t["idx"]: events[t["idx"]] for t in ts if events.get(t["idx"])}
+        n_max = max((len(v) for v in meas.values()), default=0)
+        full = [t for t in ts if t["idx"] in meas and len(meas[t["idx"]]) >= 0.5 * n_max and len(meas[t["idx"]]) / minutes >= 2.0]
+        # Referenční (dialogová) stopa: neoznačená plná, jinak SDH; komentář nikdy, pokud je z čeho vybírat
+        plain = [t for t in full if subs_label_role(t) not in ("commentary", "sdh")] or \
+            [t for t in full if subs_label_role(t) == "sdh"] or full
+        ref = min(plain, key=lambda t: (subs_group(t["codec"]) != "text", len(meas[t["idx"]]))) if plain else None
+        for t in ts:
+            i = t["idx"]
+            lr = subs_label_role(t)
+            ev = meas.get(i)
+            r = {"label": lr, "n": len(ev) if ev else 0, "n_forced": 0, "extractable": False, "sup": None, "mismatch": False}
+            if not ev:
+                why = "titulky se nepodařilo přečíst" if subs_group(t["codec"]) != "other" else "tento formát titulků se nerozebírá"
+                r.update(role=lr or "unknown", confidence="podle názvu" if lr else "-", reason=why)
+                out[i] = r
+                continue
+            n = len(ev)
+            nf = sum(1 for e in ev if e[2])
+            r["n_forced"] = nf
+            rate = n / minutes
+            grp = subs_group(t["codec"])
+            if grp == "pgs":
+                r["sup"] = files.get(i)
+            # obsah
+            if grp == "pgs" and nf >= 0.8 * n:
+                cr, cc, cw = "forced", "jistá", f"všech {n} titulků má značku forced"
+            elif rate < 1.0 and (n_max == n or n < 0.3 * n_max):
+                cr, cc, cw = "forced", ("vysoká" if rate < 0.6 else "střední"), f"jen {n} titulků ({rate:.1f} za minutu)"
+            else:
+                ov = subs_overlap(ev, meas[ref["idx"]]) if ref and ref["idx"] != i else 1.0
+                sdh = sum(1 for e in ev if e[3] and SUBS_RE_SDH_CUE.search(e[3])) / n if grp == "text" else None
+                nr = len(meas[ref["idx"]]) if ref else n
+                if ref and ref["idx"] != i and ov < 0.35:
+                    cr, cc, cw = "commentary", "střední", f"jen {ov * 100:.0f} % titulků časově sedí na dialogy plné stopy"
+                elif sdh is not None and sdh >= 0.08:
+                    cr, cc, cw = "sdh", ("vysoká" if sdh >= 0.15 else "střední"), f"{sdh * 100:.0f} % titulků obsahuje popisy zvuků / jména mluvčích"
+                elif grp == "pgs" and ref and ref["idx"] != i and n >= 1.12 * nr and ov >= 0.75:
+                    cr, cc, cw = "sdh", "střední", f"stejné časy jako plná stopa a o {(n / nr - 1) * 100:.0f} % titulků víc"
+                else:
+                    cr, cc, cw = "full", "vysoká" if sdh is not None else "střední", f"{n} titulků ({rate:.1f} za minutu)"
+            if grp == "pgs" and 0 < nf < 0.8 * n:
+                r["extractable"] = True
+                cw += f"; obsahuje {nf} titulků se značkou forced → lze vytáhnout"
+            # označení × obsah
+            if lr is None or lr == cr:
+                r.update(role=cr, confidence=("jistá" if lr else cc), reason=cw)
+                r["mismatch"] = lr is None and cr in ("forced", "sdh", "commentary")
+            elif lr == "sdh" and cr == "full":
+                r.update(role="sdh", confidence="podle názvu", reason=f"označeno jako SDH, obsahem nepotvrzeno; {cw}")
+            elif lr == "commentary" and cr in ("full", "sdh"):
+                # Titulky komentáře mají podobnou hustotu i časy jako dialogy, obsahem se spolehlivě ověřit nedají
+                r.update(role="commentary", confidence="podle názvu", reason=f"označeno jako komentář (obsahem titulků to ověřit nejde); {cw}")
+            else:
+                r.update(role=cr, confidence=cc, mismatch=True, reason=f"označeno jako {SUBS_TEXT[lr]}, obsahem spíš {SUBS_TEXT[cr]}; {cw}")
+            out[i] = r
+    if not keep_dir:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return out
+
+
+# =========================================================================
 # NÁHLED VÝSLEDNÉHO MKV (pořadí stop přetažením, zařazení, název, příznaky)
 # =========================================================================
 class MuxPlanView(tk.LabelFrame):
@@ -310,7 +653,7 @@ class MuxPlanView(tk.LabelFrame):
         tk.Button(bar, text="↺ Vrátit podle zvyklostí", command=self._reset, font=("Arial", 8, "bold")).pack(side="left", padx=2)
         tk.Button(bar, text="⬆", width=3, command=lambda: self.move_selected(-1)).pack(side="left", padx=1)
         tk.Button(bar, text="⬇", width=3, command=lambda: self.move_selected(1)).pack(side="left", padx=1)
-        self.btn_listen = tk.Button(bar, text="🎙️ Ověřit komentáře a AD poslechem", command=self._listen, bg="#e6ccff",
+        self.btn_listen = tk.Button(bar, text="🔎 Analyzovat stopy (zvuk + titulky)", command=self._listen, bg="#e6ccff",
                                     font=("Arial", 8, "bold"))
         self.btn_listen.pack(side="left", padx=6)
         self.lbl_info = tk.Label(bar, text=self.HINT, fg="#555555", font=("Arial", 8), anchor="w", justify="left")
@@ -348,6 +691,7 @@ class MuxPlanView(tk.LabelFrame):
         self._close_editor(False)
         self.tv.delete(*self.tv.get_children())
         self.entries = {}
+        self.tv.yview_moveto(0)
         for n, text in enumerate(video_rows):
             self.tv.insert("", "end", iid=f"_video{n}", text="🎞", values=("Kvalitní", text, "", "", "", "", "", "", ""),
                            tags=("video",))
@@ -359,6 +703,16 @@ class MuxPlanView(tk.LabelFrame):
 
     def get_entries(self):
         return [self.entries[i] for i in self.tv.get_children() if i in self.entries]
+
+    def add_entry(self, e, after=None):
+        """Vloží položku (např. vytažené forced titulky) hned za položku after."""
+        pos = "end"
+        for iid, x in self.entries.items():
+            if x is after:
+                pos = self.tv.index(iid) + 1
+        iid = self.tv.insert("", pos, text="")
+        self.entries[iid] = e
+        self._refresh(iid)
 
     def set_include(self, e, value):
         for iid, x in self.entries.items():
@@ -969,6 +1323,8 @@ class TrackForgeApp:
 
                     forced = 1 if (disp.get('forced', 0) == 1 or mkv_props.get('forced_track') is True or 'forced' in title.lower()) else 0
                     is_default = 1 if (disp.get('default', 0) == 1 or mkv_props.get('default_track') is True) else 0
+                    is_comm_s = 1 if (disp.get('comment', 0) == 1 or mkv_props.get('flag_commentary') is True or re.search(r'(?i)(commentary|koment[aá][rř])', title)) else 0
+                    frames = int(safe_float(next((v for k, v in tags.items() if k.startswith('number_of_frames')), 0), 0))
                     is_sdh = 1 if (disp.get('hearing_impaired', 0) == 1 or (mkv_props.get('flag_hearing_impaired') is True or mkv_props.get('hearing_impaired_track') is True) or 'sdh' in title.lower()) else 0
 
                     flags_str = ""
@@ -979,7 +1335,8 @@ class TrackForgeApp:
                     label = f"[{idx}] {lang.upper()}{flags_str} | {codec} | {title}"
                     sub_tracks.append({
                         "idx": idx, "mkv_id": mkv_id, "label": label, "lang_raw": lang,
-                        "title_raw": title, "codec": codec, "forced": forced, "is_default": is_default, "is_sdh": is_sdh
+                        "title_raw": title, "codec": codec, "forced": forced, "is_default": is_default, "is_sdh": is_sdh,
+                        "is_comm": is_comm_s, "frames": frames
                     })
                     s_rel += 1
 
@@ -1049,7 +1406,7 @@ class TrackForgeApp:
 
         row_bot = tk.Frame(f_pp)
         row_bot.pack(fill="x", pady=2)
-        tk.Checkbutton(row_bot, text="🔎 Vyhledat a vytáhnout CZ Forced PGS (BDSup2Sub)", variable=self.post_forced_pgs, command=self.save_config).pack(side="left", padx=4)
+        tk.Checkbutton(row_bot, text="🔎 Vyhledat a vytáhnout CZ Forced PGS (bez Javy)", variable=self.post_forced_pgs, command=self.save_config).pack(side="left", padx=4)
         tk.Checkbutton(row_bot, text="📝 Převést ASS/SSA titulky na čisté SRT", variable=self.post_ass_to_srt, command=self.save_config).pack(side="left", padx=4)
         tk.Checkbutton(row_bot, text="🛡️ Odstranit duplicitní titulky (podle obsahu)", variable=self.post_dedup_subs, command=self.save_config).pack(side="left", padx=4)
         tk.Checkbutton(row_bot, text="🧹 Vyčistit prázdné titulky", variable=self.post_clean_empty, command=self.save_config).pack(side="left", padx=4)
@@ -1659,7 +2016,7 @@ class TrackForgeApp:
             return f"🔊 [{t['idx']}] {lang} {t.get('codec', '')} {t.get('channels', '')}ch" + (f" {br // 1000} kb/s" if br else "")
         return f"💬 [{t['idx']}] {lang} {t.get('codec', '')}"
 
-    def plan_build_entries(self, good, bad, include_of, key_of=None, src_text=("Kvalitní", "Dabing")):
+    def plan_build_entries(self, good, bad, include_of, key_of=None, src_text=("Kvalitní", "Horší")):
         """Položky plánu v pořadí podle zvyklostí (bez zvyklostí: kvalitní, pak dabing). good / bad: výsledek get_tracks.
         include_of(src, kind, t) -> bool, key_of(src, kind, t) -> klíč položky."""
         key_of = key_of or (lambda src, kind, t: f"{src}:{kind}:{t['idx']}")
@@ -1684,10 +2041,34 @@ class TrackForgeApp:
                     if lr:
                         e["role"] = f"podle názvu: {ROLES_TEXT[lr]}"
                         e["role_warn"] = lr in ("commentary", "ad")
-                        e["role_tip"] = "Rozpoznáno jen podle názvu nebo příznaku. Poslechem ověříte, jestli to sedí."
+                        e["role_tip"] = "Rozpoznáno jen podle názvu nebo příznaku. Analýzou ověříte, jestli to sedí."
+                else:
+                    lr = subs_label_role({"title": e["name"], "comment": e["comment"], "forced": e["forced"], "sdh": e["hi"]})
+                    if lr:
+                        e["role"] = f"podle názvu: {SUBS_TEXT[lr]}"
+                        e["role_warn"] = lr == "commentary"
+                        e["role_tip"] = "Rozpoznáno jen podle názvu nebo příznaku. Analýzou ověříte, jestli to sedí."
                 entries.append(e)
+        self.plan_guess_forced(entries)
         self.plan_apply_defaults(entries)
         return entries
+
+    def plan_guess_forced(self, entries):
+        """Rychlý odhad bez čtení souboru: titulky s výrazně menším počtem titulků než plná stopa stejného
+        jazyka a typu (podle hlavičky MKV) jsou nejspíš forced."""
+        groups = {}
+        for e in entries:
+            if e["kind"] == "subs" and e["t"].get("frames"):
+                groups.setdefault((e["t"].get("lang_raw"), subs_group(e["t"].get("codec", ""))), []).append(e)
+        for es in groups.values():
+            top = max(x["t"]["frames"] for x in es)
+            for e in es:
+                n = e["t"]["frames"]
+                if top >= 200 and n < 0.25 * top and not e["forced"]:
+                    e["forced"] = True
+                    e["role"] = "forced? (podle počtu)"
+                    e["role_warn"] = True
+                    e["role_tip"] = f"Jen {n} záznamů proti {top} v plné stopě stejného jazyka – nejspíš forced. Analýzou ověříte."
 
     def plan_apply_defaults(self, entries):
         """Default a názvy podle zvyklostí a režimu Default (stejně jako by je nastavil post-processing)."""
@@ -1714,15 +2095,58 @@ class TrackForgeApp:
                 names_mode == STYLE_NAMES_OPTIONS[2] and (counts.get((e["kind"], e["t"].get("lang_raw")), 0) < 2 or is_technical_name(title))))
             e["name"] = "" if (drop and not special) else title
 
-    def plan_apply_roles(self, view, found, on_include=None):
-        """Výsledky poslechu do náhledu: komentář / AD se vyřadí z výstupu (dá se vrátit) a dostane příznak,
-        stopa chybně označená jako komentář / AD příznak i zavádějící název ztratí."""
+    def plan_make_virtual(self, src_entry, n_forced, include):
+        """Položka „vytažené forced titulky“ z PGS stopy src_entry (vytáhnou se při muxu)."""
+        t = dict(src_entry["t"])
+        t.update(idx=f"v{src_entry['t']['idx']}", forced=1, is_sdh=0, is_comm=0, title_raw="", is_default=0)
+        return {"key": f"forced:{src_entry['key']}", "src": src_entry["src"], "kind": "subs", "t": t,
+                "virtual": {"source": src_entry["t"], "n": n_forced}, "include": include, "src_text": "Vytaženo",
+                "desc": f"➕ {t.get('lang_raw', 'und').upper()} forced z [{src_entry['t']['idx']}] ({n_forced} titulků)",
+                "name": "", "default": False, "forced": True, "comment": False, "vi": False, "hi": False,
+                "role": "vytáhne se při muxu", "role_warn": False,
+                "role_tip": f"Titulky se značkou forced se při muxu vytáhnou ze stopy [{src_entry['t']['idx']}] ({n_forced} titulků), bez Javy."}
+
+    def plan_add_virtuals(self, view, vmap, include_of=None):
+        """vmap: {klíč zdrojové položky: počet forced titulků}. Přidá chybějící vytažené stopy za jejich zdroj."""
+        es = view.get_entries()
+        have = {e["key"] for e in es}
+        for e in es:
+            n = vmap.get(e["key"])
+            if not n or f"forced:{e['key']}" in have:
+                continue
+            lang = e["t"].get("lang_raw")
+            has_forced = any(x["kind"] == "subs" and x["t"].get("lang_raw") == lang and x["forced"] and not x.get("virtual")
+                             for x in es)
+            inc = include_of(f"forced:{e['key']}", not has_forced) if include_of else not has_forced
+            view.add_entry(self.plan_make_virtual(e, n, inc), after=e)
+
+    def plan_apply_roles(self, view, found, on_include=None, quiet=False):
+        """Výsledky analýzy do náhledu.
+        Zvuk: komentář / AD se vyřadí z výstupu (dá se vrátit) a dostane příznak, chybně označená kopie hlavní stopy
+        příznak i zavádějící název ztratí a vrátí se do výstupu.
+        Titulky: forced → příznak F, SDH → příznak SDH, komentář → příznak K a vyřazení z výstupu."""
         n_off = n_on = 0
         for e in view.get_entries():
             r = found.get(e["key"])
-            if not r:
+            if not r or e.get("virtual"):
                 continue
             conf = "" if r["confidence"] in ("-", "") else f" ({r['confidence']})"
+            if e["kind"] == "subs":
+                e["role"] = ("⚠ " if r["mismatch"] else "") + SUBS_TEXT[r["role"]] + conf + (" · lze vytáhnout forced" if r.get("extractable") else "")
+                e["role_tip"] = r["reason"]
+                e["role_warn"] = bool(r["mismatch"] or r["role"] == "commentary")
+                if r["role"] == "forced":
+                    e["forced"] = True
+                elif r["role"] == "sdh":
+                    e["hi"] = True
+                elif r["role"] == "commentary":
+                    e["comment"] = True
+                    if e["include"]:
+                        e["include"] = False
+                        n_off += 1
+                        if on_include:
+                            on_include(e)
+                continue
             e["role"] = ("⚠ " if r["mismatch"] else "") + ROLES_TEXT[r["role"]] + conf
             e["role_tip"] = r["reason"]
             e["role_warn"] = bool(r["propose"] or r["mismatch"])
@@ -1753,46 +2177,164 @@ class TrackForgeApp:
         view.refresh_all()
         if view is getattr(self, "s_plan", None) and self.s_t_good.get("audio") and self.s_t_bad.get("audio"):
             self.auto_select_single_refs()  # referenční stopa nesmí být komentář / AD
+        if quiet:
+            return
         if n_off:
-            self.log(f"   -> Z výstupu vyřazeno {n_off} stop (komentář / AD). Vrátíte je klikem na ☐ v náhledu.")
+            self.log(f"   -> Z výstupu vyřazeno {n_off} stop (komentáře / AD). Vrátíte je klikem na ☐ v náhledu.")
         if n_on:
             self.log(f"   -> Do výstupu vráceno {n_on} stop, které byly chybně označené jako komentář / AD.")
 
-    def plan_listen(self, view, jobs, on_include=None):
-        """jobs: [(soubor, zvukové stopy z get_tracks, funkce stopa -> klíč položky)]. Poslech běží na pozadí."""
-        jobs = [j for j in jobs if j[0] and os.path.exists(j[0]) and len(j[1]) >= 2]
+    def find_mkvextract(self):
+        p = self.mkvextract_var.get()
+        if p and os.path.exists(p):
+            return p
+        cand = os.path.join(os.path.dirname(self.mkvmerge_var.get()), "mkvextract.exe")
+        if os.path.exists(cand):
+            self.mkvextract_var.set(cand)
+            return cand
+        return shutil.which("mkvextract") or None
+
+    def analysis_dir(self):
+        """Složka pro titulky vytažené analýzou (použijí se znovu při muxu), smaže se při zavření aplikace."""
+        if not getattr(self, "_analysis_dir", None):
+            base = self.temp_dir_var.get() if os.path.isdir(self.temp_dir_var.get()) else None
+            self._analysis_dir = tempfile.mkdtemp(prefix="trackforge_analyza_", dir=base)
+            atexit.register(shutil.rmtree, self._analysis_dir, True)
+            self.sub_cache = {}
+        return self._analysis_dir
+
+    def plan_listen(self, view, jobs, on_include=None, on_done=None):
+        """Analýza stop na pozadí. jobs: [(soubor, výsledek get_tracks, funkce (druh, stopa) -> klíč položky)].
+        Na každém souboru běží souběžně poslech zvuku (úseky paralelně na všech jádrech) a rozbor titulků
+        (jedno čtení celého souboru); soubory se zpracovávají také souběžně."""
+        jobs = [j for j in jobs if j[0] and os.path.exists(j[0])]
         if not jobs:
-            messagebox.showinfo("Poslech", "Žádný soubor nemá dvě a více zvukových stop, není co porovnávat.", parent=self.root)
+            messagebox.showinfo("Analýza", "Nejdřív načtěte soubory.", parent=self.root)
             return
         self.cancel_flag = False
         view.btn_listen.config(state="disabled")
         self.btn_global_cancel.config(state="normal")
+        cache_dir = self.analysis_dir()
+        mkvextract = self.find_mkvextract()
+
+        def _audio(f, tt, key_fn):
+            if len(tt.get("audio", [])) < 2:
+                return {}
+            _, res = self.roles_analyze_file(f, True)
+            found = {}
+            for a in tt["audio"]:
+                r = res.get(a["idx"])
+                if r:
+                    found[key_fn("audio", a)] = r
+                    if r["propose"] or r["mismatch"]:
+                        self.log(f"   {'🗑️' if r['propose'] else '⚠️'} {os.path.basename(f)[:40]} [{a['idx']}] {a['lang_raw']} "
+                                 f"{a.get('codec', '')}: {ROLES_TEXT[r['role']]} – {r['reason']}")
+            return found
+
+        def _subs(f, tt, key_fn):
+            subs = tt.get("subs", [])
+            if not subs:
+                return {}, {}
+            d = os.path.join(cache_dir, uuid.uuid4().hex[:8])
+            os.makedirs(d, exist_ok=True)
+            conv = [{"idx": x["idx"], "mkv_id": x["mkv_id"], "lang": x["lang_raw"], "codec": x.get("codec", ""),
+                     "title": x.get("title_raw", ""), "forced": bool(x.get("forced")), "sdh": bool(x.get("is_sdh")),
+                     "comment": bool(x.get("is_comm"))} for x in subs]
+            res = subs_analyze(f, conv, self.get_duration(f), self.ffmpeg_var.get(), mkvextract, keep_dir=d,
+                               creationflags=CREATE_NO_WINDOW)
+            found, virt = {}, {}
+            for x in subs:
+                r = res.get(x["idx"])
+                if not r:
+                    continue
+                k = key_fn("subs", x)
+                found[k] = r
+                if r.get("sup"):
+                    self.sub_cache[(os.path.normcase(os.path.abspath(f)), x["idx"])] = r["sup"]
+                if r.get("extractable"):
+                    virt[k] = r["n_forced"]
+                if r["mismatch"] or r.get("extractable"):
+                    self.log(f"   {'⚠️' if r['mismatch'] else '✨'} {os.path.basename(f)[:40]} [{x['idx']}] {x['lang_raw']} "
+                             f"{x.get('codec', '')}: {SUBS_TEXT[r['role']]} – {r['reason']}")
+            return found, virt
 
         def _worker():
-            found = {}
+            found, virt = {}, {}
             try:
-                for f, tracks, key_fn in jobs:
-                    self.log(f"\n🎙️ Poslech stop: {os.path.basename(f)}")
-                    _, res = self.roles_analyze_file(f, True)
-                    for a in tracks:
-                        r = res.get(a["idx"])
-                        if not r:
-                            continue
-                        found[key_fn(a)] = r
-                        if r["propose"] or r["mismatch"]:
-                            self.log(f"   {'🗑️' if r['propose'] else '⚠️'} [{a['idx']}] {a['lang_raw']} {a.get('codec', '')}: "
-                                     f"{ROLES_TEXT[r['role']]} – {r['reason']}")
-                self.root.after(0, self.plan_apply_roles, view, found, on_include)
-                self.log("✅ Poslech hotový.")
+                self.log(f"\n🔎 Analýza stop ({len(jobs)} soubor(y), souběžně na {os.cpu_count() or 2} vláknech)…")
+                with ThreadPoolExecutor(max_workers=2 * len(jobs)) as ex:
+                    futs = [(ex.submit(_audio, f, tt, k), ex.submit(_subs, f, tt, k)) for f, tt, k in jobs]
+                    for fa, fs in futs:
+                        found.update(fa.result())
+                        fnd, vv = fs.result()
+                        found.update(fnd)
+                        virt.update(vv)
+                if self.cancel_flag:
+                    raise CancelException()
+
+                def _apply():
+                    self.plan_add_virtuals(view, virt, getattr(view, "virtual_include_of", None))
+                    self.plan_apply_roles(view, found, on_include)
+                    if on_done:
+                        on_done(found, virt)
+                self.root.after(0, _apply)
+                self.log("✅ Analýza hotová.")
             except CancelException:
-                self.log("🛑 Poslech přerušen.")
+                self.log("🛑 Analýza přerušena.")
             except Exception as e:
-                self.log(f"❌ Poslech selhal: {e}")
+                self.log(f"❌ Analýza selhala: {e}")
             finally:
                 self.root.after(0, lambda: view.btn_listen.config(state="normal"))
                 self.root.after(0, lambda: self.btn_global_cancel.config(state="disabled"))
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def plan_prepare_forced(self, e, path, temp_dir):
+        """Pro vytaženou položku plánu připraví .sup jen s forced titulky. Vrací cestu, nebo None."""
+        src_t = e["virtual"]["source"]
+        sup = getattr(self, "sub_cache", {}).get((os.path.normcase(os.path.abspath(path)), src_t["idx"]))
+        if not sup or not os.path.exists(sup):
+            mkvextract = self.find_mkvextract()
+            if not mkvextract:
+                self.log("   ⚠️ Forced titulky nelze vytáhnout: chybí mkvextract.")
+                return None
+            sup = os.path.join(temp_dir, f"src_{src_t['mkv_id']}.sup")
+            self.log(f"   -> Vytahuji PGS stopu [{src_t['idx']}] z {os.path.basename(path)} (čte se celý soubor)…")
+            self.run_cancellable([mkvextract, "tracks", path, f"{src_t['mkv_id']}:{sup}"])
+        out = os.path.join(temp_dir, f"forced_{e['src']}_{src_t['mkv_id']}.sup")
+        try:
+            n = subs_pgs_filter_forced(sup, out)
+        except Exception as ex:
+            self.log(f"   ⚠️ Forced titulky z [{src_t['idx']}] se nepodařilo vytáhnout: {ex}")
+            return None
+        if not n:
+            self.log(f"   -> Stopa [{src_t['idx']}] v {os.path.basename(path)} nemá titulky se značkou forced, vytažená stopa se vynechá.")
+            return None
+        self.log(f"   -> ✨ Vytaženo {n} forced titulků ze stopy [{src_t['idx']}] ({src_t.get('lang_raw', '').upper()}).")
+        return out
+
+    def plan_inject_virtual(self, cmd, track_order, plan, plan_map, n_in, delay_ms, scale, temp_dir, file_good, file_bad, n_real_subs):
+        """Doplní do příkazu mkvmerge vytažené forced titulky a zařadí je v pořadí podle náhledu."""
+        subs_plan = [e for e in plan if e["kind"] == "subs"]
+        if not any(e.get("virtual") for e in subs_plan):
+            return track_order
+        cut = len(track_order) - n_real_subs
+        head, real = track_order[:cut], iter(track_order[cut:])
+        new_subs = []
+        for e in subs_plan:
+            if not e.get("virtual"):
+                new_subs.append(next(real))
+                continue
+            sup = self.plan_prepare_forced(e, file_good if e["src"] == 0 else file_bad, temp_dir)
+            if not sup:
+                continue
+            cmd += self.mux_flag_opts("0", e["src"], "subs", e["t"], None, None, plan_map) + ["--language", f"0:{e['t']['lang_raw']}"]
+            if e["src"] == 1:
+                cmd += ["--sync", f"0:{delay_ms}" + (f",{scale:.6f}" if abs(scale - 1.0) > 1e-9 else "")]
+            cmd.append(sup)
+            new_subs.append(f"{n_in}:0")
+            n_in += 1
+        return head + new_subs
 
     # --- záložka 1 ---
     def _s_lists(self):
@@ -1808,17 +2350,20 @@ class TrackForgeApp:
         return i is not None and i in lb.curselection()
 
     def s_plan_rebuild(self):
-        old = {e["key"]: e for e in self.s_plan.get_entries()}
+        """Výchozí náhled podle zvyklostí; výsledky dřívější analýzy (role, příznaky, vytažené forced) se použijí znovu."""
         entries = self.plan_build_entries(self.s_t_good, self.s_t_bad, self.s_plan_is_selected)
-        for e in entries:
-            o = old.get(e["key"])
-            if o and o.get("role") and not o["role"].startswith("podle názvu"):
-                e.update(role=o["role"], role_tip=o["role_tip"], role_warn=o["role_warn"])
         video = [f"video z kvalitního souboru ({len(self.s_t_good.get('mkv_v', []))}×, beze změny)"] if self.s_file_good else []
         self.s_plan.set_entries(entries, video)
+        if getattr(self, "s_virtual", None):
+            self.plan_add_virtuals(self.s_plan, self.s_virtual)
+        if getattr(self, "s_analysis", None):
+            self.plan_apply_roles(self.s_plan, self.s_analysis, self.s_plan_include_changed, quiet=True)
+        self.s_plan.modified = False
 
     def s_plan_sync_from_lists(self, _event=None):
         for e in self.s_plan.get_entries():
+            if e.get("virtual"):
+                continue
             self.s_plan.set_include(e, self.s_plan_is_selected(e["src"], e["kind"], e["t"]))
 
     def s_plan_include_changed(self, e):
@@ -1831,10 +2376,12 @@ class TrackForgeApp:
             lb.selection_clear(i)
 
     def s_plan_listen(self):
+        def _done(found, virt):
+            self.s_analysis, self.s_virtual = found, virt
         self.plan_listen(self.s_plan, [
-            (self.s_file_good, self.s_t_good.get("audio", []), lambda a: f"0:audio:{a['idx']}"),
-            (self.s_file_bad, self.s_t_bad.get("audio", []), lambda a: f"1:audio:{a['idx']}")],
-            on_include=self.s_plan_include_changed)
+            (self.s_file_good, self.s_t_good, lambda kind, t: f"0:{kind}:{t['idx']}"),
+            (self.s_file_bad, self.s_t_bad, lambda kind, t: f"1:{kind}:{t['idx']}")],
+            on_include=self.s_plan_include_changed, on_done=_done)
 
     # --- záložka 2 ---
     BATCH_SRC_LABELS = ("KVALITNÍ", "DABING")
@@ -1855,13 +2402,23 @@ class TrackForgeApp:
         self.batch_track_summary_state[e["key"]] = e["include"]
 
     def batch_plan_listen(self):
+        """Analýza na prvním páru dílů; výsledky se podle podpisu stop použijí na celou dávku."""
         g = next((f for f in self.batch_good_list if f and os.path.exists(f)), "")
         b = next((f for f in self.batch_bad_list if f and f != SKIP_SLOT_LABEL and os.path.exists(f)), "")
         lab = self.BATCH_SRC_LABELS
+
+        def _done(found, virt):
+            self.batch_analysis, self.batch_virtual = found, virt
+
+        self.batch_plan.virtual_include_of = self.batch_virtual_include
         self.plan_listen(self.batch_plan, [
-            (g, self.get_tracks(g).get("audio", []) if g else [], lambda a: make_track_signature(lab[0], "audio", a)),
-            (b, self.get_tracks(b).get("audio", []) if b else [], lambda a: make_track_signature(lab[1], "audio", a))],
-            on_include=self.batch_plan_include_changed)
+            (g, self.get_tracks(g) if g else {}, lambda kind, t: make_track_signature(lab[0], kind, t)),
+            (b, self.get_tracks(b) if b else {}, lambda kind, t: make_track_signature(lab[1], kind, t))],
+            on_include=self.batch_plan_include_changed, on_done=_done)
+
+    def batch_virtual_include(self, key, default):
+        inc = self.batch_track_summary_state.setdefault(key, default)
+        return inc
 
     def batch_episode_plan(self, snap, t_good, t_bad, sel_good_aud, sel_bad_aud, all_subs):
         """Plán pro jeden díl: stopy se spárují s náhledem podle podpisu stopy (jazyk, kodek, kanály, název).
@@ -1871,6 +2428,12 @@ class TrackForgeApp:
         lab = self.BATCH_SRC_LABELS
         entries = self.plan_build_entries(t_good, t_bad, lambda src, kind, t: (src, kind, id(t)) in inc,
                                           key_of=lambda src, kind, t: make_track_signature(lab[src], kind, t))
+        # vytažené forced titulky podle náhledu (zdroj se najde podle podpisu stopy, i když sám do výstupu nejde)
+        by_key = {e["key"]: e for e in entries}
+        for k in snap.get("order", []):
+            if k.startswith("forced:") and k[7:] in by_key and self.batch_track_summary_state.get(k, False):
+                v = self.plan_make_virtual(by_key[k[7:]], (self.batch_virtual or {}).get(k[7:], 0), True)
+                entries.append(v)
         entries = [e for e in entries if e["include"]]
         pos = {k: i for i, k in enumerate(snap.get("order", []))}
         base = len(pos)
@@ -1973,6 +2536,7 @@ class TrackForgeApp:
         path = filedialog.askopenfilename(title="Vyberte KVALITNÍ film", filetypes=[("MKV Video", "*.mkv"), ("Všechny soubory", "*.*")], parent=self.root)
         if path:
             self.s_file_good = path
+            self.s_analysis, self.s_virtual = {}, {}
             self.btn_s_good.config(text=f"Kvalitní: {os.path.basename(path)}")
             self.s_t_good = self.get_tracks(path)
             self.lb_s_good_aud.delete(0, tk.END)
@@ -1984,7 +2548,8 @@ class TrackForgeApp:
             self.lb_s_good_sub.delete(0, tk.END)
             for i, t in enumerate(self.s_t_good['subs']):
                 self.lb_s_good_sub.insert(tk.END, t['label'])
-                self.lb_s_good_sub.select_set(i)
+                if not t.get('is_comm', 0):
+                    self.lb_s_good_sub.select_set(i)
             self.auto_select_single_refs()
             self.s_plan_rebuild()
 
@@ -1992,6 +2557,7 @@ class TrackForgeApp:
         path = filedialog.askopenfilename(title="Vyberte HORŠÍ film (Dabing)", filetypes=[("MKV Video", "*.mkv"), ("Všechny soubory", "*.*")], parent=self.root)
         if path:
             self.s_file_bad = path
+            self.s_analysis, self.s_virtual = {}, {}
             self.btn_s_bad.config(text=f"Horší: {os.path.basename(path)}")
             self.s_t_bad = self.get_tracks(path)
             self.lb_s_bad_aud.delete(0, tk.END)
@@ -2003,7 +2569,7 @@ class TrackForgeApp:
             self.lb_s_bad_sub.delete(0, tk.END)
             for i, t in enumerate(self.s_t_bad['subs']):
                 self.lb_s_bad_sub.insert(tk.END, t['label'])
-                if t['lang_raw'] in ['cze', 'slo']:
+                if t['lang_raw'] in ['cze', 'slo'] and not t.get('is_comm', 0):
                     self.lb_s_bad_sub.select_set(i)
             self.auto_select_single_refs()
             self.s_plan_rebuild()
@@ -2036,6 +2602,7 @@ class TrackForgeApp:
         self.batch_track_summary_state = {}
         self.batch_plan_state = {}
         self._summary_rep = {}
+        self.batch_analysis, self.batch_virtual = {}, {}
 
         top_bar = tk.Frame(self.tab_batch)
         top_bar.pack(fill="x", padx=10, pady=3)
@@ -2211,6 +2778,22 @@ class TrackForgeApp:
             e.update(snap.get("opts", {}).get(e["key"], {}))
             e["src_text"] += f" {counts.get(e['key'], 0)}/{sampled}"
         self.batch_plan.set_entries(entries, ["video z kvalitních dílů (beze změny)"])
+        if self.batch_virtual:
+            self.plan_add_virtuals(self.batch_plan, self.batch_virtual, self.batch_virtual_include)
+            if snap.get("order"):  # ruční pořadí včetně vytažených stop
+                pos = {k: i for i, k in enumerate(snap["order"])}
+                kids = list(self.batch_plan.tv.get_children())
+                rows = [i for i in kids if i in self.batch_plan.entries]
+                ranked = sorted(rows, key=lambda i: (0 if self.batch_plan.entries[i]["kind"] == "audio" else 1,
+                                                     pos.get(self.batch_plan.entries[i]["key"], len(pos) + rows.index(i))))
+                for n, i in enumerate(ranked):
+                    self.batch_plan.tv.move(i, "", len(kids) - len(rows) + n)
+            for e in self.batch_plan.get_entries():
+                if e.get("virtual"):
+                    e.update(snap.get("opts", {}).get(e["key"], {}))
+            self.batch_plan.refresh_all()
+        if self.batch_analysis:
+            self.plan_apply_roles(self.batch_plan, self.batch_analysis, self.batch_plan_include_changed, quiet=True)
         self.batch_plan.modified = bool(snap.get("modified"))
 
     def toggle_all_summary_tracks(self, state):
@@ -2606,7 +3189,7 @@ class TrackForgeApp:
         f_info = tk.LabelFrame(self.tab_forced, text="🔎 Automatická extrakce a muxování CZ PGS Forced titulků (Multi-Track Scan)", font=("Arial", 10, "bold"), padx=15, pady=15)
         f_info.pack(fill="x", padx=15, pady=15)
 
-        tk.Label(f_info, text="Prohledá všechny české PGS titulkové stopy v MKV souboru pomocí BDSup2Sub.jar (--forced-only).\nPřed extrakcí provede kontrolu duplicity (zda už v souboru CZ Forced stopa není) a vypíše kompletní průběh do konzole.", justify="left").pack(anchor="w", pady=5)
+        tk.Label(f_info, text="Prohledá všechny české PGS titulkové stopy v MKV souboru a vytáhne titulky se značkou forced (vlastní filtr, Java ani BDSup2Sub nejsou potřeba).\nPřed extrakcí provede kontrolu duplicity (zda už v souboru CZ Forced stopa není) a vypíše kompletní průběh do konzole.", justify="left").pack(anchor="w", pady=5)
 
         btn_row = tk.Frame(f_info)
         btn_row.pack(fill="x", pady=10)
@@ -3323,7 +3906,7 @@ class TrackForgeApp:
             ("MKVMerge (MKVToolNix):", self.mkvmerge_var, True),
             ("MKVExtract (MKVToolNix):", self.mkvextract_var, True),
             ("MKVPropEdit (MKVToolNix - In-Place čistič):", self.mkvpropedit_var, True),
-            ("Cesta k BDSup2Sub.jar:", self.bdsup2sub_var, True),
+            ("Cesta k BDSup2Sub.jar (jen záloha, nepovinné):", self.bdsup2sub_var, True),
             ("Lokální TEMP složka (rychlý disk):", self.temp_dir_var, False)
         ]
 
@@ -4192,7 +4775,7 @@ class TrackForgeApp:
             if plan:
                 # Pořadí, názvy a příznaky z náhledu výsledného MKV
                 all_audios = [(e["src"], e["t"]) for e in plan if e["kind"] == "audio"]
-                all_subs = [(e["src"], e["t"]) for e in plan if e["kind"] == "subs"]
+                all_subs = [(e["src"], e["t"]) for e in plan if e["kind"] == "subs" and not e.get("virtual")]
                 plan_map = {(e["src"], e["kind"], e["t"]["idx"]): e for e in plan}
             else:
                 all_audios = [(0, t) for t in sel_good_aud] + [(1, t) for t in sel_bad_aud]
@@ -4291,6 +4874,9 @@ class TrackForgeApp:
                     track_order.append(f"{src}:{t['mkv_id']}")
                 for src, t in all_subs:
                     track_order.append(f"{src}:{t['mkv_id']}")
+                if plan:
+                    track_order = self.plan_inject_virtual(cmd, track_order, plan, plan_map, 1 + (1 if file_bad in cmd else 0),
+                                                           delay_ms, 1.0, temp_dir, file_good, file_bad, len(all_subs))
                 if track_order:
                     cmd.extend(["--track-order", ",".join(track_order)])
 
@@ -4385,6 +4971,10 @@ class TrackForgeApp:
                         track_order.append(f"0:{t['mkv_id']}")
                     elif src == 1 and bad_input_idx is not None:
                         track_order.append(f"{bad_input_idx}:{t['mkv_id']}")
+                if plan:
+                    n_in = (bad_input_idx + 1) if bad_input_idx is not None else current_input_idx
+                    track_order = self.plan_inject_virtual(cmd, track_order, plan, plan_map, n_in, delay_ms, sync_scale,
+                                                           temp_dir, file_good, file_bad, len(all_subs))
 
                 if track_order:
                     cmd.extend(["--track-order", ",".join(track_order)])
@@ -4880,9 +5470,6 @@ class TrackForgeApp:
         if not os.path.exists(mkvmerge) or not os.path.exists(mkvextract):
             self.log(f"  ❌ CHYBA Forced PGS: MKVMerge nebo MKVExtract nenalezen ({mkvextract})!")
             return
-        if not os.path.exists(bdsup2sub):
-            self.log(f"  ❌ CHYBA Forced PGS: BDSup2Sub.jar nenalezen na cestě '{bdsup2sub}'!")
-            return
 
         movie_name = Path(mkv_file).stem
         self.log(f"\n🔎 Auto Forced PGS kontrola: {movie_name}")
@@ -4938,13 +5525,20 @@ class TrackForgeApp:
                 self.log(f"  ❌ Extrakce stopy {track_id} selhala.")
                 continue
 
-            cmd_bds = ["java", "-jar", bdsup2sub, temp_sup, "-o", temp_forced_sup, "--forced-only"]
-            proc_bds = subprocess.run(cmd_bds, capture_output=True, text=True, errors="ignore", creationflags=CREATE_NO_WINDOW)
-            combined_out = (proc_bds.stdout or "") + "\n" + (proc_bds.stderr or "")
-
-            match = re.search(r"Detected (\d+) forced captions", combined_out)
+            # Vlastní filtr PGS (bez Javy); BDSup2Sub jen jako záloha, kdyby soubor nešel přečíst
+            try:
+                count = subs_pgs_filter_forced(temp_sup, temp_forced_sup)
+                match = True
+            except Exception as ex_pgs:
+                self.log(f"  ⚠️ Vlastní čtení PGS selhalo ({ex_pgs}), zkouším BDSup2Sub…")
+                match, count = None, 0
+                if os.path.exists(bdsup2sub):
+                    cmd_bds = ["java", "-jar", bdsup2sub, temp_sup, "-o", temp_forced_sup, "--forced-only"]
+                    proc_bds = subprocess.run(cmd_bds, capture_output=True, text=True, errors="ignore", creationflags=CREATE_NO_WINDOW)
+                    combined_out = (proc_bds.stdout or "") + "\n" + (proc_bds.stderr or "")
+                    match = re.search(r"Detected (\d+) forced captions", combined_out)
+                    count = int(match.group(1)) if match else 0
             if match:
-                count = int(match.group(1))
                 if count > 0 and os.path.exists(temp_forced_sup):
                     forced_count = count
                     forced_found = True

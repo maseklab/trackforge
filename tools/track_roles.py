@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -177,19 +178,32 @@ def analyze_tracks(ffmpeg, path, tracks, duration, use_audio=True, creationflags
 
     if jobs:
         tmp = tempfile.mkdtemp(prefix="tf_roles_")
+        workers = max(1, min(POINTS, os.cpu_count() or 2))
         try:
+            points = list(enumerate(np.linspace(0.10, 0.90, POINTS)))
             for jn, (main, others) in enumerate(jobs):
-                acc = {t["idx"]: [] for t in others}
-                for pn, p in enumerate(np.linspace(0.10, 0.90, POINTS)):
+                idxs = [main["idx"]] + [t["idx"] for t in others]
+
+                def _one(pn_p, jn=jn, idxs=idxs):
+                    """Jeden úsek ve vlastním FFmpegu – úseky běží souběžně na všech jádrech."""
+                    pn, p = pn_p
                     if cancel and cancel():
-                        raise KeyboardInterrupt
-                    data = _extract(ffmpeg, path, p * duration, [main["idx"]] + [t["idx"] for t in others], tmp, creationflags)
-                    for t, d in zip(others, data[1:]):
-                        r = compare(data[0], d)
-                        if r:
-                            acc[t["idx"]].append(r)
-                    if progress:
-                        progress((jn * POINTS + pn + 1) / (len(jobs) * POINTS))
+                        return None
+                    d = os.path.join(tmp, f"j{jn}p{pn}")
+                    os.makedirs(d, exist_ok=True)
+                    return _extract(ffmpeg, path, p * duration, idxs, d, creationflags)
+
+                acc = {t["idx"]: [] for t in others}
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    for pn, data in enumerate(ex.map(_one, points)):
+                        if cancel and cancel():
+                            raise KeyboardInterrupt
+                        for t, d in zip(others, data[1:]):
+                            r = compare(data[0], d)
+                            if r:
+                                acc[t["idx"]].append(r)
+                        if progress:
+                            progress((jn * POINTS + pn + 1) / (len(jobs) * POINTS))
                 for t in others:
                     rs = acc[t["idx"]]
                     if len(rs) < 3:

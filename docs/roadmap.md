@@ -29,3 +29,5 @@ rozhraním ve dvou podobách (Windows aplikace, Docker kontejner). Později voli
 | 8 | Synchronizace samostatných titulků (SRT/ASS) podle řeči, hledání titulků | ⬜ |
 | 9 | Hledání zdrojů dabingu: zadaná složka, později Radarr/Prowlarr | ⬜ |
 | 10 | Propojení s HB Clusterem (API nebo jádro jako úloha workeru) | ⬜ k zamyšlení |
+| 11 | OCR obrázkových titulků (PGS / VobSub): rozpoznání SDH a komentářů podle textu, převod titulků do SRT | ⬜ přání autora |
+| 12 | Rychlost: měření synchronizace po úsecích souběžně na všech jádrech (jako už analýza stop) | ⬜ |

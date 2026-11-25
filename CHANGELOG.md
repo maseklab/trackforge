@@ -21,6 +21,10 @@ project uses Semantic Versioning.
 
 - Desktop app, tabs 1 and 2: new panel "Resulting MKV" – a preview of the output tracks in their final order. Order is changed by dragging, each track can be left out, renamed, and get the Default / Forced / Commentary / Visual impaired / Hearing impaired flags; "Back to my conventions" restores the default. The mux uses exactly what the preview shows. A "listen" button checks commentary and audio description tracks by ear and leaves them out of the output (can be put back). In the batch tab the preview replaces the track summary and is applied to every episode by track signature; it is saved with the queue.
 
+- Desktop app, preview "Resulting MKV": one button "Analyse tracks (audio + subtitles)". Subtitles: forced (few captions, or the PGS forced flag), SDH (text: sound descriptions and speaker names; PGS: same timing as the plain track with clearly more captions) and commentary (by label). A PGS track that also contains forced-flagged captions offers an extracted forced track ("Extracted") that is placed in the mux where the preview says, for any language. Audio and subtitles of both files are analysed at the same time; audio windows run in parallel.
+- Forced PGS extraction without Java: own PGS filter (`tools/sub_roles.py`, also used by the post-processing and the Auto Forced PGS tab); BDSup2Sub is only a fallback. Checked against official forced tracks (same captions and timing).
+- Quick forced guess straight after loading, from the caption counts stored in the MKV header.
+
 ### Fixed (compared to MKV Master Suite v35)
 - PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
   reliably instead of by chance.
