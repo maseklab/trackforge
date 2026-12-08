@@ -28,6 +28,11 @@ project uses Semantic Versioning.
 - Desktop app, tab 1: the second (dub) file is now optional. Without it the tab remuxes the good file by the preview (order, names, flags, analysis, extracted forced subtitles) and runs the usual post-processing. "Add file" in the preview adds external subtitles (SRT, ASS, SUP) or audio, in both modes: language guessed from the file name, manual delay in ms, non-UTF-8 subtitles read as Windows-1250; external subtitles are analysed together with the others (forced / SDH, forced extraction from SUP).
 - Analysis shows progress (percent per file, elapsed time) and can be cancelled while a file is being read.
 
+- Image subtitles (PGS and DVD VobSub) show after the analysis whether they contain forced captions: "forced: none", "forced: 12 of 830 → can be extracted" or "all forced", plus a summary line in the log. DVD subtitles are now analysed too (forced command in the SPU control sequence) and forced captions can be extracted from them like from PGS.
+- Audio tracks without a stated bitrate (DTS-HD MA, TrueHD, FLAC without mkvmerge statistics) show an estimate (≈ kb/s) from four short windows copied without decoding.
+
+- MKV tags (see `docs/tagy.md`): the result takes its global tags only from the good source, read before the mux (nothing from the dub source). The cleaner keeps global tags starting with `ENCODING_`, `AUDIO_SYNC_`, `SUB_SYNC_` and the track statistics (bitrate in MediaInfo), and drops the rest; with the cleaner off the good source's global tags stay unchanged. After a sync TrackForge writes `AUDIO_SYNC_CHECK` / `SUB_SYNC_CHECK` = `verified` (confirmed by the control measurement) or `manual` (set or accepted by a person) and `AUDIO_SYNC_DATE` / `SUB_SYNC_DATE` (UTC, same format as `ENCODING_DATE`). `tools/fix_dub_sync.py` writes the same tags into its corrected copies. `tools/mkv_tags.py` shows what cleaning would keep and drop.
+
 ### Fixed (compared to MKV Master Suite v35)
 - PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
   reliably instead of by chance.
@@ -41,4 +46,5 @@ project uses Semantic Versioning.
 - A track name containing "ma" is no longer taken as lossless audio.
 - Commentary, visual impaired and hearing impaired flags are read from mkvmerge correctly (they were looked up under wrong keys).
 - Commentary tracks are no longer pre-selected for the output and can never be chosen as the reference track for the sync (audio description had too small a penalty: a 6-channel AD track could still win).
+- The cleaner no longer deletes all tags (`--tags all:`): it used to remove the encoding information and the track statistics too, so MediaInfo lost the bitrate after cleaning.
 - "My conventions" keep the name of commentary and audio description tracks and put them after the other tracks of the language.

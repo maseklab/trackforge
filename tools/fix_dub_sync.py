@@ -19,16 +19,22 @@ Použití:
   --offset IDX=MS  : změřený posun stopy IDX (index z reportu, např. [3]) v ms; oprava ho odečte
   --drift IDX=A,B  : rozjíždění: posun A ms na začátku filmu a B ppm (z reportu)
   --out-dir        : kam uložit kopie (výchozí: podsložka "_TrackForge_opraveno" vedle filmu)
+
+Tagy kopie (viz docs/tagy.md): globální tagy originálu (ENCODING_* …) zůstanou. Po opravě posunu se zapíše
+AUDIO_SYNC_CHECK = verified (kontrola kopie potvrdila, že všechny CZ stopy sedí) nebo manual (ruční oprava
+bez kontroly, --file s --no-verify) a AUDIO_SYNC_DATE. Když kontrola nic nepotvrdí, dřívější AUDIO_SYNC_* zmizí.
 """
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_dub_sync as chk  # noqa: E402
+import mkv_tags as mtags  # noqa: E402
 
 CREATE_NO_WINDOW = chk.CREATE_NO_WINDOW
 CONF_RANK = {"nízká": 0, "střední": 1, "vysoká": 2}
@@ -71,7 +77,31 @@ def run(cmd, what):
         raise RuntimeError(f"{what} selhalo: {(r.stderr or r.stdout).strip()[-400:]}")
 
 
-def fix_file(path, offsets, drifts, drops, keep_one_cz, out_dir, tools, verify=True):
+def tool_near(mkvmerge, name):
+    """mkvextract / mkvpropedit ze stejné složky jako mkvmerge, jinak z PATH."""
+    d = os.path.dirname(mkvmerge) if mkvmerge and os.path.dirname(mkvmerge) else ""
+    for c in ((os.path.join(d, name + ".exe"), os.path.join(d, name)) if d else ()):
+        if os.path.exists(c):
+            return c
+    return shutil.which(name)
+
+
+def update_sync_tags(out_path, status, mkvmerge):
+    """Stav synchronizace dabingu do globálních tagů kopie; ostatní globální tagy (ENCODING_* …) zůstanou."""
+    mkvextract, mkvpropedit = tool_near(mkvmerge, "mkvextract"), tool_near(mkvmerge, "mkvpropedit")
+    cur = mtags.mkvtags_read(mkvextract, out_path, CREATE_NO_WINDOW)
+    if cur is None or not mkvpropedit:
+        print("   ⚠️ tagy synchronizace nezapsány (chybí mkvextract nebo mkvpropedit)")
+        return
+    prefix, vals = mtags.mkvtags_sync_values("AUDIO", status)
+    glob = mtags.mkvtags_set(mtags.mkvtags_global(cur, None), prefix, vals)
+    if mtags.mkvtags_write_global(mkvpropedit, out_path, glob, CREATE_NO_WINDOW):
+        print(f"   tagy: AUDIO_SYNC_CHECK={status}" if status else "   tagy: výsledek nepotvrzen, dřívější AUDIO_SYNC_* odstraněny")
+    else:
+        print("   ⚠️ zápis tagů selhal (mkvpropedit)")
+
+
+def fix_file(path, offsets, drifts, drops, keep_one_cz, out_dir, tools, verify=True, manual=False):
     ffmpeg, ffprobe, mkvmerge = tools
     if not out_dir:
         out_dir = os.path.join(os.path.dirname(os.path.abspath(path)), "_TrackForge_opraveno")
@@ -172,6 +202,16 @@ def fix_file(path, offsets, drifts, drops, keep_one_cz, out_dir, tools, verify=T
             print(f"   kontrola: {chk.track_label(tr['cz'])}: {tr['verdict']}: {tr['detail']}")
         if not res.get("tracks"):
             print(f"   kontrola: {res['status']}: {res.get('detail', '')}")
+    # Tagy: jen když se měnila synchronizace (odebrání stop na ni vliv nemá)
+    if offsets or drifts:
+        status = None
+        if verify:
+            cz = res.get("tracks", [])
+            if cz and all(tr.get("verdict") == "SEDÍ" for tr in cz):
+                status = mtags.MKVTAGS_SYNC_VERIFIED
+        elif manual:
+            status = mtags.MKVTAGS_SYNC_MANUAL
+        update_sync_tags(out_path, status, mkvmerge)
     return out_path
 
 
@@ -210,7 +250,7 @@ def main():
 
     jobs = []
     if args.file:
-        jobs.append((args.file, parse_pairs(args.offset, "offset"), parse_pairs(args.drift, "drift"), args.drop, args.keep_one_cz))
+        jobs.append((args.file, parse_pairs(args.offset, "offset"), parse_pairs(args.drift, "drift"), args.drop, args.keep_one_cz, True))
     if args.report:
         with open(args.report, encoding="utf-8") as f:
             rep = json.load(f)
@@ -231,16 +271,16 @@ def main():
                 else:
                     drs[tr["cz"]["idx"]] = (m["a_ms"], m["b_ppm"])
             if offs or drs or args.keep_one_cz or args.drop:
-                jobs.append((r["file"], offs, drs, args.drop, args.keep_one_cz))
+                jobs.append((r["file"], offs, drs, args.drop, args.keep_one_cz, False))
             else:
                 print(f"- {name}: nic k opravě s jistotou '{args.min_confidence}' nebo vyšší")
 
     if not jobs:
         sys.exit("Nic k opravě. Zadejte --file nebo --report.")
     done, failed = 0, 0
-    for path, offs, drs, drops, keep in jobs:
+    for path, offs, drs, drops, keep, manual in jobs:
         try:
-            fix_file(path, offs, drs, drops, keep, args.out_dir, tools, verify=not args.no_verify)
+            fix_file(path, offs, drs, drops, keep, args.out_dir, tools, verify=not args.no_verify, manual=manual)
             done += 1
         except Exception as e:
             failed += 1

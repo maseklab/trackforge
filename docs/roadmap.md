@@ -31,3 +31,4 @@ rozhraním ve dvou podobách (Windows aplikace, Docker kontejner). Později voli
 | 10 | Propojení s HB Clusterem (API nebo jádro jako úloha workeru) | ⬜ k zamyšlení |
 | 11 | OCR obrázkových titulků (PGS / VobSub): rozpoznání SDH a komentářů podle textu, převod titulků do SRT | ⬜ přání autora |
 | 12 | Rychlost: měření synchronizace po úsecích souběžně na všech jádrech (jako už analýza stop) | ⬜ |
+| 13 | Přehled celé knihovny napojený na Radarr: čte globální tagy `ENCODING_*`, `AUDIO_SYNC_*`, `SUB_SYNC_*` (viz `docs/tagy.md`), ukáže filmy bez ověřeného dabingu, staré presety apod.; `check_dub_sync.py` bude umět stav zapsat i číst | ⬜ |

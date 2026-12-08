@@ -25,6 +25,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 PGS_CODECS = ("hdmv_pgs_subtitle", "pgs", "s_hdmv/pgs")
+VOBSUB_CODECS = ("dvd_subtitle", "vobsub", "s_vobsub")
 TEXT_CODECS = ("subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "s_text/utf8", "s_text/ass", "s_text/ssa")
 RE_SUB_COMMENT = re.compile(r"(?i)(commentary|koment[aá][rř])")
 RE_SUB_SDH = re.compile(r"(?i)(\bsdh\b|\bcc\b|hearing|neslyš|\bhi\b)")
@@ -39,6 +40,8 @@ def sub_group(codec):
     c = (codec or "").lower()
     if c in PGS_CODECS:
         return "pgs"
+    if c in VOBSUB_CODECS:
+        return "vobsub"
     if c in TEXT_CODECS:
         return "text"
     return "other"
@@ -163,6 +166,131 @@ def pgs_filter_forced(src, dst):
 
 
 # ---------------------------------------------------------------------------
+# VobSub (DVD obrázkové titulky, .idx + .sub z mkvextract)
+# ---------------------------------------------------------------------------
+def _vobsub_index(idx_path):
+    """(řádky hlavičky .idx, [(čas s, pozice v .sub, původní řádek)])."""
+    head, ents = [], []
+    with open(idx_path, encoding="latin-1") as f:
+        for line in f:
+            m = re.match(r"\s*timestamp:\s*(-?)(\d+):(\d+):(\d+):(\d+),\s*filepos:\s*([0-9a-fA-F]+)", line)
+            if m:
+                t = int(m.group(2)) * 3600 + int(m.group(3)) * 60 + int(m.group(4)) + int(m.group(5)) / 1000
+                ents.append(((-t if m.group(1) else t), int(m.group(6), 16), line))
+            else:
+                head.append(line)
+    return head, ents
+
+
+def _vobsub_spu(chunk):
+    """Z bloku MPEG-PS (pack + PES private stream 1) složí jeden titulek SPU."""
+    spu, pos, n = bytearray(), 0, len(chunk)
+    while pos + 4 <= n:
+        if chunk[pos:pos + 3] != b"\x00\x00\x01":
+            pos += 1
+            continue
+        sid = chunk[pos + 3]
+        if sid == 0xBA:  # pack header (MPEG-2)
+            if pos + 14 > n:
+                break
+            pos += 14 + (chunk[pos + 13] & 0x07)
+        elif sid == 0xBD and pos + 9 <= n:  # private stream 1 = titulky
+            ln = struct.unpack_from(">H", chunk, pos + 4)[0]
+            hdr = chunk[pos + 8]
+            data = chunk[pos + 9 + hdr:pos + 6 + ln]
+            spu += data[1:]  # první bajt = číslo titulkového proudu
+            pos += 6 + ln
+        elif pos + 6 <= n:
+            pos += 6 + struct.unpack_from(">H", chunk, pos + 4)[0]
+        else:
+            break
+    if len(spu) >= 4:
+        size = struct.unpack_from(">H", spu, 0)[0]
+        return bytes(spu[:size]) if size else bytes(spu)
+    return b""
+
+
+def _spu_info(spu):
+    """(forced, trvání s) z řídicích sekvencí SPU. Příkaz 0x00 = vynucené zobrazení (forced)."""
+    if len(spu) < 4:
+        return False, None
+    forced, dur = False, None
+    off = struct.unpack_from(">H", spu, 2)[0]
+    seen = set()
+    while off + 4 <= len(spu) and off not in seen:
+        seen.add(off)
+        delay = struct.unpack_from(">H", spu, off)[0] * 1024 / 90000.0
+        nxt = struct.unpack_from(">H", spu, off + 2)[0]
+        p = off + 4
+        while p < len(spu):
+            c = spu[p]
+            p += 1
+            if c == 0x00:
+                forced = True
+            elif c == 0x02:
+                dur = delay
+            elif c == 0x03 or c == 0x04:
+                p += 2
+            elif c == 0x05:
+                p += 6
+            elif c == 0x06:
+                p += 4
+            elif c == 0x07 and p + 2 <= len(spu):
+                p += struct.unpack_from(">H", spu, p)[0]
+            elif c == 0xFF:
+                break
+        if nxt == off:
+            break
+        off = nxt
+    return forced, dur
+
+
+def vobsub_events(idx_path):
+    """[(začátek, konec, forced, None)] z dvojice .idx/.sub."""
+    head, ents = _vobsub_index(idx_path)
+    sub_path = os.path.splitext(idx_path)[0] + ".sub"
+    with open(sub_path, "rb") as f:
+        data = f.read()
+    ev = []
+    for k, (t, pos, _l) in enumerate(ents):
+        end_pos = ents[k + 1][1] if k + 1 < len(ents) else len(data)
+        forced, dur = _spu_info(_vobsub_spu(data[pos:end_pos]))
+        nxt = ents[k + 1][0] if k + 1 < len(ents) else t + 4.0
+        ev.append((t, t + dur if dur else min(nxt, t + 4.0), forced, None))
+    return ev
+
+
+def vobsub_filter_forced(idx_path, out_idx):
+    """Zapíše .idx/.sub jen s titulky, které mají příkaz forced. Každý titulek VobSub je soběstačný
+    (vlastní obrázek i čas zhasnutí), stačí tedy zkopírovat jeho data. Vrací počet (0 = nic se nezapsalo)."""
+    head, ents = _vobsub_index(idx_path)
+    with open(os.path.splitext(idx_path)[0] + ".sub", "rb") as f:
+        data = f.read()
+    out, lines = bytearray(), []
+    for k, (t, pos, line) in enumerate(ents):
+        end_pos = ents[k + 1][1] if k + 1 < len(ents) else len(data)
+        chunk = data[pos:end_pos]
+        forced, _d = _spu_info(_vobsub_spu(chunk))
+        if forced:
+            lines.append(re.sub(r"filepos:\s*[0-9a-fA-F]+", f"filepos: {len(out):09x}", line))
+            out += chunk
+    if not lines:
+        return 0
+    with open(os.path.splitext(out_idx)[0] + ".sub", "wb") as f:
+        f.write(out)
+    with open(out_idx, "w", encoding="latin-1", newline="") as f:
+        f.write("".join(head).rstrip("\r\n") + "\n" + "".join(lines))
+    return len(lines)
+
+
+def filter_forced(src, dst):
+    """Vytažení forced titulků z PGS (.sup) nebo VobSub (.idx) – podle přípony zdroje."""
+    if src.lower().endswith(".idx"):
+        return vobsub_filter_forced(src, dst)
+    return pgs_filter_forced(src, dst)
+
+
+# ---------------------------------------------------------------------------
 # Textové titulky
 # ---------------------------------------------------------------------------
 def _ts(h, m, s, frac):
@@ -256,7 +384,7 @@ def extract_subs(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationfl
         args = []
         for t in tracks:
             g = sub_group(t["codec"])
-            ext = ".sup" if g == "pgs" else (".ass" if "ass" in t["codec"].lower() or "ssa" in t["codec"].lower() else ".srt")
+            ext = ".sup" if g == "pgs" else ".idx" if g == "vobsub" else (".ass" if "ass" in t["codec"].lower() or "ssa" in t["codec"].lower() else ".srt")
             o = os.path.join(tmp, f"s{t['idx']}{ext}")
             args.append(f"{t['mkv_id']}:{o}")
             outs[t["idx"]] = o
@@ -268,6 +396,8 @@ def extract_subs(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationfl
     else:
         cmd = [ffmpeg, "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", path]
         for t in tracks:
+            if sub_group(t["codec"]) == "vobsub":
+                continue  # DVD titulky umí vytáhnout jen mkvextract (aplikace ho má vždy)
             if sub_group(t["codec"]) == "pgs":
                 o = os.path.join(tmp, f"s{t['idx']}.sup")
                 cmd += ["-map", f"0:{t['idx']}", "-c", "copy", "-f", "sup", o]
@@ -300,7 +430,9 @@ def analyze_subs(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_
     pre_files: {idx: soubor} pro stopy, které už jsou venku (externí titulky) – ty se z MKV nevytahují.
     Vrací {idx: výsledek} (role, label, confidence, reason, mismatch, n, n_forced, extractable, sup)."""
     pre_files = dict(pre_files or {})
-    usable = [t for t in tracks if sub_group(t["codec"]) in ("pgs", "text") and t["idx"] not in pre_files]
+    usable = [t for t in tracks if sub_group(t["codec"]) in ("pgs", "vobsub", "text") and t["idx"] not in pre_files]
+    if not mkvextract:
+        usable = [t for t in usable if sub_group(t["codec"]) != "vobsub"]
     tmp = keep_dir or tempfile.mkdtemp(prefix="tf_subs_")
     files = extract_subs(path, usable, tmp, ffmpeg, mkvextract, creationflags, progress, cancel, duration) if usable else {}
     files.update(pre_files)
@@ -310,7 +442,8 @@ def analyze_subs(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_
     def _parse(item):
         idx, f = item
         try:
-            return idx, (pgs_events(pgs_read(f)) if f.lower().endswith(".sup") else text_events(f))
+            fl = f.lower()
+            return idx, (pgs_events(pgs_read(f)) if fl.endswith(".sup") else vobsub_events(f) if fl.endswith(".idx") else text_events(f))
         except Exception:
             return idx, None
 
@@ -333,9 +466,16 @@ def analyze_subs(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_
             i = t["idx"]
             lr = label_role(t)
             ev = meas.get(i)
-            r = {"label": lr, "n": len(ev) if ev else 0, "n_forced": 0, "extractable": False, "sup": None, "mismatch": False}
+            graphic = sub_group(t["codec"]) in ("pgs", "vobsub")
+            r = {"label": lr, "n": len(ev) if ev else 0, "n_forced": 0, "extractable": False, "sup": None, "mismatch": False,
+                 "forced_info": "forced: neověřeno" if graphic else ""}
             if not ev:
-                why = "titulky se nepodařilo přečíst" if sub_group(t["codec"]) != "other" else "tento formát titulků se nerozebírá"
+                if sub_group(t["codec"]) == "vobsub" and not mkvextract:
+                    why = "DVD titulky jdou rozebrat jen s mkvextract"
+                elif sub_group(t["codec"]) != "other":
+                    why = "titulky se nepodařilo přečíst"
+                else:
+                    why = "tento formát titulků se nerozebírá"
                 r.update(role=lr or "unknown", confidence="podle názvu" if lr else "-", reason=why)
                 out[i] = r
                 continue
@@ -344,10 +484,12 @@ def analyze_subs(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_
             r["n_forced"] = nf
             rate = n / minutes
             grp = sub_group(t["codec"])
-            if grp == "pgs":
+            if graphic:
                 r["sup"] = files.get(i)
+                r["forced_info"] = ("forced: žádné" if nf == 0 else f"celá forced ({nf})" if nf >= 0.8 * n
+                                    else f"forced: {nf} z {n} → lze vytáhnout")
             # obsah
-            if grp == "pgs" and nf >= 0.8 * n:
+            if graphic and nf >= 0.8 * n:
                 cr, cc, cw = "forced", "jistá", f"všech {n} titulků má značku forced"
             elif rate < 1.0 and (n_max == n or n < 0.3 * n_max):
                 cr, cc, cw = "forced", ("vysoká" if rate < 0.6 else "střední"), f"jen {n} titulků ({rate:.1f} za minutu)"
@@ -359,11 +501,11 @@ def analyze_subs(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_
                     cr, cc, cw = "commentary", "střední", f"jen {ov * 100:.0f} % titulků časově sedí na dialogy plné stopy"
                 elif sdh is not None and sdh >= 0.08:
                     cr, cc, cw = "sdh", ("vysoká" if sdh >= 0.15 else "střední"), f"{sdh * 100:.0f} % titulků obsahuje popisy zvuků / jména mluvčích"
-                elif grp == "pgs" and ref and ref["idx"] != i and n >= 1.12 * nr and ov >= 0.75:
+                elif graphic and ref and ref["idx"] != i and n >= 1.12 * nr and ov >= 0.75:
                     cr, cc, cw = "sdh", "střední", f"stejné časy jako plná stopa a o {(n / nr - 1) * 100:.0f} % titulků víc"
                 else:
                     cr, cc, cw = "full", "vysoká" if sdh is not None else "střední", f"{n} titulků ({rate:.1f} za minutu)"
-            if grp == "pgs" and 0 < nf < 0.8 * n:
+            if graphic and 0 < nf < 0.8 * n:
                 r["extractable"] = True
                 cw += f"; obsahuje {nf} titulků se značkou forced → lze vytáhnout"
             # označení × obsah
@@ -405,23 +547,24 @@ def probe(ffprobe, path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="*")
-    ap.add_argument("--forced-sup", nargs=2, metavar=("VSTUP", "VYSTUP"))
+    ap.add_argument("--forced-sup", nargs=2, metavar=("VSTUP", "VYSTUP"), help="vytáhne forced z .sup nebo .idx/.sub")
     a = ap.parse_args()
     if a.forced_sup:
-        n = pgs_filter_forced(*a.forced_sup)
+        n = filter_forced(*a.forced_sup)
         print(f"forced titulků: {n}" + ("" if n else " (nic se nezapsalo)"))
         return
     ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
     ffprobe = shutil.which("ffprobe") or "ffprobe"
+    mkvextract = shutil.which("mkvextract")
     for p in a.paths:
         tracks, dur = probe(ffprobe, p)
         print(f"== {os.path.basename(p)}")
-        res = analyze_subs(p, tracks, dur, ffmpeg)
+        res = analyze_subs(p, tracks, dur, ffmpeg, mkvextract)
         for t in tracks:
             r = res[t["idx"]]
             mark = "⚠" if r["mismatch"] else " "
             print(f"   [{t['idx']}] {t['lang']} {t['codec'][:6]:6} {t['title'][:28]!r:30} -> {mark} {SUB_TEXT[r['role']]:20} "
-                  f"{r['confidence']:11} {r['n']:5} tit. {r['n_forced']:4} forced  {r['reason']}")
+                  f"{r['confidence']:11} {r['n']:5} tit. {r['forced_info']:32} {r['reason']}")
 
 
 if __name__ == "__main__":
