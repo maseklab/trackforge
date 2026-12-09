@@ -33,6 +33,8 @@ project uses Semantic Versioning.
 
 - MKV tags (see `docs/tagy.md`): the result takes its global tags only from the good source, read before the mux (nothing from the dub source). The cleaner keeps global tags starting with `ENCODING_`, `AUDIO_SYNC_`, `SUB_SYNC_` and the track statistics (bitrate in MediaInfo), and drops the rest; with the cleaner off the good source's global tags stay unchanged. After a sync TrackForge writes `AUDIO_SYNC_CHECK` / `SUB_SYNC_CHECK` = `verified` (confirmed by the control measurement) or `manual` (set or accepted by a person) and `AUDIO_SYNC_DATE` / `SUB_SYNC_DATE` (UTC, same format as `ENCODING_DATE`). `tools/fix_dub_sync.py` writes the same tags into its corrected copies. `tools/mkv_tags.py` shows what cleaning would keep and drop.
 
+- Batch tab: the analysis engine settings (number of points, radar mode) are now visible there; they are shared with tab 1 and saved in the configuration. The episode list and the result preview are separated by a bar that can be dragged to change their height; the position is remembered.
+
 ### Fixed (compared to MKV Master Suite v35)
 - PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
   reliably instead of by chance.
@@ -46,5 +48,6 @@ project uses Semantic Versioning.
 - A track name containing "ma" is no longer taken as lossless audio.
 - Commentary, visual impaired and hearing impaired flags are read from mkvmerge correctly (they were looked up under wrong keys).
 - Commentary tracks are no longer pre-selected for the output and can never be chosen as the reference track for the sync (audio description had too small a penalty: a 6-channel AD track could still win).
+- The batch used the radar settings from tab 1 without showing them anywhere.
 - The cleaner no longer deletes all tags (`--tags all:`): it used to remove the encoding information and the track statistics too, so MediaInfo lost the bitrate after cleaning.
 - "My conventions" keep the name of commentary and audio description tracks and put them after the other tracks of the language.

@@ -38,6 +38,9 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trackfor
 # Nastavení z MKV Master Suite se při prvním spuštění převezme, pokud nové ještě neexistuje
 LEGACY_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mkv_master_config.json")
 SKIP_SLOT_LABEL = "--- PŘESKOČIT (PRÁZDNÝ SLOT) ---"
+RADAR_POINTS_OPTIONS = ["5 bodů (Rychlá)", "10 bodů (Důkladná - Doporučeno)", "15 bodů (Extrémní)", "25 bodů (Paranoidní chirurg)"]
+RADAR_MODE_OPTIONS = ["Klasický + Doostření (Nejvyšší přesnost)", "Obálkový radar ruchů (Pro odlišné jazyky EN vs CZ)",
+                      "Optický radar střihů obrazu (Podle kamery - bez zvuku)"]
 STYLE_NAMES_OPTIONS = ["Ponechat názvy stop", "Smazat všechny názvy stop", "Smazat, kromě jazyků s více stopami (např. jména dabérů)"]
 
 # Slova, která v názvu stopy jen popisují jazyk nebo formát (takový název nic nerozlišuje)
@@ -1468,6 +1471,10 @@ class TrackForgeApp:
         self.batch_bad_sub_langs = tk.StringVar(value="cze, slo")
         self.batch_auto_stretch = tk.BooleanVar(value=False)
         self.batch_auto_trim = tk.BooleanVar(value=True)
+        # --- Motor analýzy: společný pro záložku 1 i dávku (dřív ho dávka brala potichu ze záložky 1) ---
+        self.radar_points_var = tk.StringVar(value=RADAR_POINTS_OPTIONS[1])
+        self.radar_mode_var = tk.StringVar(value=RADAR_MODE_OPTIONS[0])
+        self.batch_split = 0  # výška seznamu dílů v dávce (poloha lišty), 0 = výchozí
 
         self.auto_detect_tools()
         self.load_config()
@@ -1550,6 +1557,11 @@ class TrackForgeApp:
                 if data.get("style_names") in STYLE_NAMES_OPTIONS:
                     self.style_names.set(data["style_names"])
                 self.style_clear_title.set(data.get("style_clear_title", True))
+                if data.get("radar_points") in RADAR_POINTS_OPTIONS:
+                    self.radar_points_var.set(data["radar_points"])
+                if data.get("radar_mode") in RADAR_MODE_OPTIONS:
+                    self.radar_mode_var.set(data["radar_mode"])
+                self.batch_split = int(data.get("batch_split", 0) or 0)
             except Exception:
                 pass
 
@@ -1588,7 +1600,10 @@ class TrackForgeApp:
             "style_order": self.style_order.get(),
             "style_order_langs": self.style_order_langs.get(),
             "style_names": self.style_names.get(),
-            "style_clear_title": self.style_clear_title.get()
+            "style_clear_title": self.style_clear_title.get(),
+            "radar_points": self.radar_points_var.get(),
+            "radar_mode": self.radar_mode_var.get(),
+            "batch_split": int(getattr(self, "batch_split", 0) or 0)
         }
         try:
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
@@ -3327,22 +3342,15 @@ class TrackForgeApp:
         sub_opts = tk.Frame(grid_f)
         sub_opts.grid(row=2, column=1, sticky="w", pady=4)
 
-        self.cb_s_points = ttk.Combobox(sub_opts, values=[
-            "5 bodů (Rychlá)",
-            "10 bodů (Důkladná - Doporučeno)",
-            "15 bodů (Extrémní)",
-            "25 bodů (Paranoidní chirurg)"
-        ], width=32, state="readonly")
-        self.cb_s_points.current(1)
+        self.cb_s_points = ttk.Combobox(sub_opts, values=RADAR_POINTS_OPTIONS, textvariable=self.radar_points_var,
+                                        width=32, state="readonly")
         self.cb_s_points.pack(side="left", padx=(0, 10))
+        self.cb_s_points.bind("<<ComboboxSelected>>", self.save_config)
 
-        self.cb_s_mode = ttk.Combobox(sub_opts, values=[
-            "Klasický + Doostření (Nejvyšší přesnost)",
-            "Obálkový radar ruchů (Pro odlišné jazyky EN vs CZ)",
-            "Optický radar střihů obrazu (Podle kamery - bez zvuku)"
-        ], width=50, state="readonly")
-        self.cb_s_mode.current(0)
+        self.cb_s_mode = ttk.Combobox(sub_opts, values=RADAR_MODE_OPTIONS, textvariable=self.radar_mode_var, width=50, state="readonly")
         self.cb_s_mode.pack(side="left")
+        self.cb_s_mode.bind("<<ComboboxSelected>>", self.save_config)
+        tk.Label(sub_opts, text="(platí i pro dávku)", fg="#555555", font=("Arial", 8)).pack(side="left", padx=6)
 
         self.create_postprocess_bar(self.tab_single)
 
@@ -3447,10 +3455,13 @@ class TrackForgeApp:
         tk.Button(f_right_btns, text="❌ Odebrat", command=self.batch_remove_selected_row).pack(side="left", padx=2)
         tk.Button(f_right_btns, text="🗑️ Vyčistit", command=self.batch_clear_bad).pack(side="right", padx=2)
 
-        mid_pane = tk.PanedWindow(self.tab_batch, orient=tk.HORIZONTAL, sashrelief=tk.RAISED, sashwidth=5)
-        mid_pane.pack(fill="x", padx=10, pady=3)
+        # Seznam dílů a náhled výsledku jsou nad sebou s lištou mezi nimi: tažením se mění výška, poloha se pamatuje
+        self.batch_vpane = tk.PanedWindow(self.tab_batch, orient=tk.VERTICAL, sashrelief=tk.RAISED, sashwidth=8,
+                                          opaqueresize=True, cursor="sb_v_double_arrow")
+        self.batch_vpane.pack(fill="both", expand=True, padx=10, pady=3)
 
-        tree_frame = tk.LabelFrame(mid_pane, text="Spárované epizody v dávce", font=("Arial", 9, "bold"), padx=4, pady=4)
+        tree_frame = tk.LabelFrame(self.batch_vpane, text="Spárované epizody v dávce  (výšku změníte tažením lišty pod seznamem)",
+                                   font=("Arial", 9, "bold"), padx=4, pady=4)
         cols = ("idx", "good", "bad", "status")
         self.batch_tree = ttk.Treeview(tree_frame, columns=cols, show="headings", height=5, selectmode="browse")
         self.batch_tree.heading("idx", text="#")
@@ -3467,18 +3478,33 @@ class TrackForgeApp:
         self.batch_tree.configure(yscrollcommand=sb.set)
         self.batch_tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        mid_pane.add(tree_frame, width=1120)
+        self.batch_vpane.add(tree_frame, minsize=90, stretch="always")
 
         self.batch_plan = MuxPlanView(
-            self.tab_batch, "🧩 VÝSLEDNÝ MKV pro všechny díly (stopy ze všech dílů; pořadí, názvy a příznaky se použijí na každý díl)",
+            self.batch_vpane, "🧩 VÝSLEDNÝ MKV pro všechny díly (stopy ze všech dílů; pořadí, názvy a příznaky se použijí na každý díl)",
             on_include=self.batch_plan_include_changed, on_reset=self.batch_plan_reset, on_listen=self.batch_plan_listen,
             extra_buttons=(("🔍 Načíst stopy ze všech dílů", self.scan_batch_tracks_summary),
                            ("☑ Vše", lambda: self.toggle_all_summary_tracks(True)),
                            ("☐ Nic", lambda: self.toggle_all_summary_tracks(False))), height=6)
-        self.batch_plan.pack(fill="both", expand=True, padx=10, pady=2)
+        self.batch_vpane.add(self.batch_plan, minsize=140, stretch="always")
+        self.batch_vpane.bind("<ButtonRelease-1>", self.batch_split_moved)
+        # Poloha lišty se obnoví, až je záložka poprvé vidět (dřív ji Tk při rozvržení přepíše)
+        self.batch_vpane.bind("<Map>", lambda _e: self.root.after(60, self.batch_split_restore), add="+")
 
-        rules_frame = tk.LabelFrame(self.tab_batch, text="⚙️ Výchozí pravidla výběru (pro předzaškrtnutí souhrnu stop)", font=("Arial", 9, "bold"), padx=8, pady=4)
+        rules_frame = tk.LabelFrame(self.tab_batch, text="⚙️ Pravidla výběru stop a motor analýzy", font=("Arial", 9, "bold"), padx=8, pady=4)
         rules_frame.pack(fill="x", padx=12, pady=2)
+
+        r_eng = tk.Frame(rules_frame)
+        r_eng.pack(fill="x", pady=(1, 3))
+        tk.Label(r_eng, text="Motor analýzy:", font=("Arial", 9, "bold")).pack(side="left", padx=(4, 2))
+        cb_bp = ttk.Combobox(r_eng, values=RADAR_POINTS_OPTIONS, textvariable=self.radar_points_var, width=30, state="readonly")
+        cb_bp.pack(side="left", padx=2)
+        cb_bm = ttk.Combobox(r_eng, values=RADAR_MODE_OPTIONS, textvariable=self.radar_mode_var, width=48, state="readonly")
+        cb_bm.pack(side="left", padx=2)
+        for cb in (cb_bp, cb_bm):
+            cb.bind("<<ComboboxSelected>>", self.save_config)
+        tk.Label(r_eng, text="společné se záložkou 1 · referenční stopy se vybírají u každého dílu automaticky "
+                             "(společný jazyk, nejlepší stopa, nikdy komentář ani AD)", fg="#555555", font=("Arial", 8)).pack(side="left", padx=6)
 
         r_row1 = tk.Frame(rules_frame)
         r_row1.pack(fill="x", pady=1)
@@ -3509,6 +3535,24 @@ class TrackForgeApp:
 
         self.btn_batch_start = tk.Button(r_row3, text="🚀 SPUSTIT DÁVKOVOU SYNCHRONIZACI", command=self.start_batch_sync, bg="green", fg="white", font=("Arial", 10, "bold"), cursor="hand2")
         self.btn_batch_start.pack(side="right", padx=6, ipadx=10, ipady=2)
+
+    def batch_split_moved(self, _event=None):
+        """Lišta mezi seznamem dílů a náhledem: zapamatovat výšku seznamu."""
+        try:
+            y = int(self.batch_vpane.sash_coord(0)[1])
+        except (tk.TclError, IndexError):
+            return
+        if y > 0 and y != self.batch_split:
+            self.batch_split = y
+            self.save_config()
+
+    def batch_split_restore(self):
+        if not self.batch_split:
+            return
+        try:
+            self.batch_vpane.sash_place(0, 1, int(self.batch_split))
+        except tk.TclError:
+            pass
 
     def scan_batch_tracks_summary(self):
         if not self.batch_good_list and not self.batch_bad_list:
@@ -5946,6 +5990,7 @@ class TrackForgeApp:
 
                 num_points = int(safe_float(self.cb_s_points.get().split()[0], 10))
                 mode_str = self.cb_s_mode.get()
+                self.log(f"⚙️ Motor analýzy: {mode_str} · {num_points} bodů · referenční stopy u každého dílu automaticky")
                 use_summary_filter = bool(self.batch_track_summary_state)
 
                 for i, g_file in enumerate(self.batch_good_list):
