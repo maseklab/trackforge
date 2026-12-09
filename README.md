@@ -1,13 +1,20 @@
-# TrackForge
+<h1 align="center">TrackForge</h1>
 
-**Sync, merge & clean your MKV tracks.**
-
-<p>
-  <b>English</b> · <a href="README.cs.md">Česky</a>
+<p align="center">
+  <b>Sync, merge & clean your MKV tracks.</b><br/>
+  Add the dub and subtitles from another copy of the same movie to the best picture you have – lined up, checked and cleaned.
 </p>
 
-> **Status:** early development (`0.1.0-dev`). Nothing is released yet. The working tool today is the legacy
-> desktop app in [`legacy/`](legacy/); TrackForge is being built from it step by step.
+<p align="center">
+  <b>English</b> · <a href="README.cs.md">Česky</a> ·
+  <a href="docs/tags.md">MKV tags</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+---
+
+> **Status:** early development (`0.35.0-dev`). Nothing is released yet. The working tool today is the desktop app in
+> [`legacy/`](legacy/); TrackForge is being built from it step by step.
 
 ## What is TrackForge?
 
@@ -20,23 +27,80 @@ re-encoded.
 - **Different frame rates:** detects PAL speed-up (25 fps) against 23.976 / 24 fps and stretches the added audio.
 - **Checks its own result:** measures the finished sync across the whole movie and refuses results it cannot confirm.
 - **Different cuts:** detects a jump in the delay (missing scene, different logo) instead of producing a wrong result.
-- **Clean-up:** forced PGS subtitles, ASS → SRT, empty and duplicate subtitles, junk metadata, attachments and cover-art
-  tracks, AC3 compatibility track, stream check.
+- **Track roles:** tells commentary and audio description tracks apart by comparing their sound with the main track,
+  recognises forced and SDH subtitles and extracts forced captions from Blu-ray (PGS) and DVD subtitles without Java.
+- **Result preview:** the final track order, names and flags before the mux; external subtitles and audio can be added,
+  and a single movie can be remuxed by the preview without a second copy.
+- **Batch mode** for TV series and a manual "surgeon" for difficult cases.
+- **Clean-up:** ASS → SRT, empty and duplicate subtitles, junk metadata (encoding details and the sync status are kept –
+  see [MKV tags](docs/tags.md)), attachments and cover-art tracks, AC3 fallback track, stream check.
+- **Library check:** `tools/check_dub_sync.py` measures the dub sync of finished movies without changing them,
+  `tools/fix_dub_sync.py` fixes it into a copy.
 
-## Planned
+## How it started
 
-- One sync and clean-up engine with a command line and JSON output.
-- One web interface in two forms: a Windows app (its own window) and a Docker container.
-- Batch mode for TV series, a manual "surgeon" with side-by-side frame stepping, and syncing standalone subtitles.
-- Optional connection to [HB Cluster](https://github.com/maseklab/hb-cluster) as a post-processing step.
+TrackForge grew out of *MKV Master Suite*, my own tool for adding Czech dubs to movies. Its version 35 was reviewed,
+fixed and renamed; the version numbers continue from it, so the first TrackForge release will be **0.35.0**.
 
-See [docs/roadmap.md](docs/roadmap.md) (in Czech).
+## Requirements
 
-## Requirements (legacy app)
+| Part | Notes |
+|---|---|
+| **Python 3.10+** | with Tkinter; libraries: `pip install -r requirements.txt` (numpy, scipy) |
+| **[FFmpeg](https://ffmpeg.org/)** (`ffmpeg`, `ffprobe`) | audio analysis and conversion |
+| **[MKVToolNix](https://mkvtoolnix.download/)** 57+ (`mkvmerge`, `mkvextract`, `mkvpropedit`) | mux, track extraction, flags and tags |
+| Java + [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) | optional, only a fallback for forced PGS subtitles |
 
-Python 3.10+, `numpy`, `scipy`, [FFmpeg](https://ffmpeg.org/), [MKVToolNix](https://mkvtoolnix.download/),
-Java + BDSup2Sub (only for forced PGS subtitles).
+The desktop app is made for Windows; the tool paths are set in the app.
 
-## License
+## Documentation
 
-[MIT](LICENSE) © MasekLab
+- **[MKV tags](docs/tags.md)** – the global tags TrackForge writes and keeps (shared with HB Cluster and a future library overview).
+- **[Changelog](CHANGELOG.md)**
+
+## Privacy
+
+TrackForge has **no telemetry** and does not connect to the internet. It works only with the files you choose; a sync
+never modifies the source movies – the result is always a new file.
+
+## Roadmap
+
+- **One engine** – sync, track roles and clean-up as a Python package without a window, with a command line and JSON
+  output. [HB Cluster](https://github.com/maseklab/hb-cluster) will use the same engine for some of its checks.
+- **Web interface** – the same technology and look as HB Cluster, as a Docker image and as a Windows app.
+- **Side-by-side surgeon** with frame stepping, **subtitle sync** by speech.
+- **Library overview** connected to Radarr: movies without a verified dub, old encoding presets (read from the MKV tags).
+- **OCR** of image subtitles and conversion to SRT.
+
+## Support
+
+If TrackForge saves you time, you can buy me a coffee (or an evening beer):
+
+[![Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/maseklab)
+
+Security problems please report privately – see [SECURITY.md](SECURITY.md).
+
+## License & third-party tools
+
+**TrackForge** is released under the **[MIT License](LICENSE)** – © 2026 MasekLab / Petr Mašek.
+
+The software is provided **"as is"**, without warranty of any kind. Use it at your own risk; always check the results
+before deleting the originals. The author is not liable for data loss or damaged files.
+
+TrackForge does not include any third-party tools – it calls FFmpeg and MKVToolNix installed on your computer. They
+remain the property of their authors and are covered by their own licenses:
+
+- [FFmpeg / FFprobe](https://ffmpeg.org/) – LGPL-2.1+ or GPL-2.0+ (depends on the build)
+- [MKVToolNix](https://mkvtoolnix.download/) (`mkvmerge`, `mkvextract`, `mkvpropedit`) – GPL-2.0
+- [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) (optional) – Apache-2.0
+- Python and its libraries (NumPy, SciPy) – PSF / BSD-3-Clause
+
+The full list with license names and links to the source code is in **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**.
+
+TrackForge is not affiliated with, endorsed by or sponsored by the FFmpeg or MKVToolNix projects. All product names and
+trademarks belong to their respective owners.
+
+---
+
+<sub>**How it's made:** TrackForge is a one-person hobby project. It is developed with heavy help from AI coding
+assistants and tested on my own movie library. I review, test and maintain every release myself.</sub>

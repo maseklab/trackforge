@@ -1,29 +1,51 @@
-# Agent notes – never commit
-CLAUDE.md
-
-# Python
+# Python & Bytecode
 __pycache__/
 *.py[cod]
+*$py.class
 venv/
 .venv/
+env/
 .ruff_cache/
+.pytest_cache/
 
-# Local settings of the legacy app (tool paths of this computer)
+# Místní nastavení desktopové aplikace (cesty k nástrojům tohoto počítače)
 legacy/trackforge_config.json
 legacy/mkv_master_config.json
 *.local.json
 
-# Media and test output
+# Média a výstupy testů – nikdy do gitu (filmy, zvuk a titulky z filmů)
 *.mkv
 *.mka
 *.mks
+*.mk3d
+*.m2ts
+*.mp4
 *.ac3
 *.eac3
 *.dts
+*.thd
+*.flac
 *.wav
 *.sup
+*.idx
+*.sub
 synthetic_media/
 *.log
 
-# Reports with film names (local only)
+# Výsledky kontrol filmů – jsou v soukromém repu trackforge-dev (reports/), sem nikdy
 reports/
+
+# Temp & OS Artifacts
+*.tmp
+*.bak
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local AI context & handoff files (never commit) – paměť a poznámky jsou v soukromém repu trackforge-dev
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.ai_handoff.md
+Claude outputs/

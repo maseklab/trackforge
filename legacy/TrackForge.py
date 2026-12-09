@@ -32,7 +32,25 @@ else:
     CREATE_NO_WINDOW = 0
 
 APP_NAME = "TrackForge"
-APP_VERSION = "0.1.0-dev.1"
+# Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
+FALLBACK_VERSION = "0.35.0-dev.1"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+
+
+def _load_app_version():
+    """Verze ze souboru VERSION: složka programu → nadřazená složka (kořen repozitáře)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for folder in (here, os.path.dirname(here)):
+        try:
+            with open(os.path.join(folder, "VERSION"), encoding="utf-8-sig") as f:
+                ver = f.read().strip()
+        except OSError:
+            continue
+        if ver:
+            return ver
+    return FALLBACK_VERSION
+
+
+APP_VERSION = _load_app_version()
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trackforge_config.json")
 # Nastavení z MKV Master Suite se při prvním spuštění převezme, pokud nové ještě neexistuje
@@ -817,7 +835,7 @@ def subs_analyze(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_
 
 # =========================================================================
 # TAGY MKV: zachovat ENCODING_* / AUDIO_SYNC_* / SUB_SYNC_* a statistiky stop, zbytek při čištění vyhodit
-# Stejné jádro jako tools/mkv_tags.py (při změně upravit obojí). Pravidla viz docs/tagy.md.
+# Stejné jádro jako tools/mkv_tags.py (při změně upravit obojí). Pravidla viz docs/tags.md.
 # =========================================================================
 MKVTAGS_KEEP_GLOBAL_PREFIXES = ("ENCODING_", "AUDIO_SYNC_", "SUB_SYNC_")
 MKVTAGS_TRACK_STATISTICS = ("BPS", "DURATION", "NUMBER_OF_FRAMES", "NUMBER_OF_BYTES",

@@ -2,11 +2,12 @@
 All notable changes to TrackForge are documented in this file. The format is based on Keep a Changelog and the
 project uses Semantic Versioning.
 
-## [0.1.0] - Unreleased
+## [0.35.0] - Unreleased
 
 ### Added
-- Project skeleton: README (English and Czech), roadmap, MIT license.
-- `legacy/TrackForge.py`: the desktop app (Tkinter), built from MKV Master Suite v35. The original v35 is kept for comparison.
+- Project skeleton: README (English and Czech), MIT license. Version numbers continue from MKV Master Suite v35,
+  so the first TrackForge release is 0.35.0.
+- `legacy/TrackForge.py`: the desktop app (Tkinter), built from MKV Master Suite v35.
 - `tools/check_dub_sync.py`: checks the dub sync in finished MKV files (read only). Dialogue is left out of the measurement (centre channel / L−R), the result is a constant delay or a drift with a confidence level.
 - `tools/check_dub_sync.py --deep` / `--recheck`: second pass for films that could not be verified: five measurements (no centre, L−R, full mix, bass, speech timing) over longer windows; a point counts only where methods agree. Long runs save progress and can `--resume`.
 - `tools/fix_dub_sync.py`: fixes the delay (lossless) or drift (re-encoded with the same codec) into a copy, removes extra tracks and measures the copy again.
@@ -31,7 +32,7 @@ project uses Semantic Versioning.
 - Image subtitles (PGS and DVD VobSub) show after the analysis whether they contain forced captions: "forced: none", "forced: 12 of 830 → can be extracted" or "all forced", plus a summary line in the log. DVD subtitles are now analysed too (forced command in the SPU control sequence) and forced captions can be extracted from them like from PGS.
 - Audio tracks without a stated bitrate (DTS-HD MA, TrueHD, FLAC without mkvmerge statistics) show an estimate (≈ kb/s) from four short windows copied without decoding.
 
-- MKV tags (see `docs/tagy.md`): the result takes its global tags only from the good source, read before the mux (nothing from the dub source). The cleaner keeps global tags starting with `ENCODING_`, `AUDIO_SYNC_`, `SUB_SYNC_` and the track statistics (bitrate in MediaInfo), and drops the rest; with the cleaner off the good source's global tags stay unchanged. After a sync TrackForge writes `AUDIO_SYNC_CHECK` / `SUB_SYNC_CHECK` = `verified` (confirmed by the control measurement) or `manual` (set or accepted by a person) and `AUDIO_SYNC_DATE` / `SUB_SYNC_DATE` (UTC, same format as `ENCODING_DATE`). `tools/fix_dub_sync.py` writes the same tags into its corrected copies. `tools/mkv_tags.py` shows what cleaning would keep and drop.
+- MKV tags (see `docs/tags.md`): the result takes its global tags only from the good source, read before the mux (nothing from the dub source). The cleaner keeps global tags starting with `ENCODING_`, `AUDIO_SYNC_`, `SUB_SYNC_` and the track statistics (bitrate in MediaInfo), and drops the rest; with the cleaner off the good source's global tags stay unchanged. After a sync TrackForge writes `AUDIO_SYNC_CHECK` / `SUB_SYNC_CHECK` = `verified` (confirmed by the control measurement) or `manual` (set or accepted by a person) and `AUDIO_SYNC_DATE` / `SUB_SYNC_DATE` (UTC, same format as `ENCODING_DATE`). `tools/fix_dub_sync.py` writes the same tags into its corrected copies. `tools/mkv_tags.py` shows what cleaning would keep and drop.
 
 - Batch tab: the analysis engine settings (number of points, radar mode) are now visible there; they are shared with tab 1 and saved in the configuration. The episode list and the result preview are separated by a bar that can be dragged to change their height; the position is remembered.
 

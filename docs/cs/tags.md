@@ -1,5 +1,7 @@
 # Tagy MKV – dohoda mezi HB Clusterem, TrackForge a přehledem knihovny
 
+[← README](../../README.cs.md) · [English](../tags.md)
+
 Globální tagy (platí pro celý film) nesou neutrální technické údaje: žádná jména lidí, počítačů ani názvy programů
 kromě verze převodního softwaru. Čte je `ffprobe` jako tagy formátu:
 

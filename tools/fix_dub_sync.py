@@ -20,7 +20,7 @@ Použití:
   --drift IDX=A,B  : rozjíždění: posun A ms na začátku filmu a B ppm (z reportu)
   --out-dir        : kam uložit kopie (výchozí: podsložka "_TrackForge_opraveno" vedle filmu)
 
-Tagy kopie (viz docs/tagy.md): globální tagy originálu (ENCODING_* …) zůstanou. Po opravě posunu se zapíše
+Tagy kopie (viz docs/tags.md): globální tagy originálu (ENCODING_* …) zůstanou. Po opravě posunu se zapíše
 AUDIO_SYNC_CHECK = verified (kontrola kopie potvrdila, že všechny CZ stopy sedí) nebo manual (ruční oprava
 bez kontroly, --file s --no-verify) a AUDIO_SYNC_DATE. Když kontrola nic nepotvrdí, dřívější AUDIO_SYNC_* zmizí.
 """
