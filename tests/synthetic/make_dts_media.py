@@ -55,6 +55,12 @@ def main(sample, out_dir):
     core[pos] ^= 0x5A
     with open(p("core_bad.dts"), "wb") as fh:
         fh.write(core)
+    # Timestamps of the core with jitter: every 25th frame 2 ms later (real files: MKV keeps whole ms, every track is
+    # rounded on its own) – still the same frames, the proof must accept it
+    with open(p("core_jitter_ts.txt"), "w", encoding="utf-8") as fh:
+        fh.write("# timestamp format v2\n")
+        for i in range(n):
+            fh.write(f"{i * 512 / 48.0 + (2.0 if i % 25 == 12 else 0.0):.3f}\n")
     ff("-i", p("hd.dts"), "-ac", "2", "-c:a", "dca", "-strict", "-2", "-b:a", "768k", p("dts20.dts"))
     ff("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", str(dur), "-c:a", "ac3", "-b:a", "192k", p("cz.ac3"))
     with open(p("sub.srt"), "w", encoding="utf-8") as fh:
@@ -67,16 +73,17 @@ def main(sample, out_dir):
     with open(p("note.txt"), "w", encoding="utf-8") as fh:
         fh.write("attachment\n")
 
-    def mkv(name, video, audios, extras=True):
-        cmd = ["mkvmerge", "-q", "-o", p(name)]
+    def mkv(name, video, audios, extras=True, glob=()):
+        cmd = ["mkvmerge", "-q", "-o", p(name), *glob]
         if extras:
             cmd += ["--chapters", p("chapters.txt"), "--global-tags", p("tags.xml"),
                     "--attachment-mime-type", "text/plain", "--attach-file", p("note.txt")]
         cmd += ["--default-track-flag", "0:1", p(video)]
-        for src, lang, default, title in audios:
+        for src, lang, default, title, *opts in audios:
             cmd += ["--language", f"0:{lang}", "--default-track-flag", f"0:{1 if default else 0}"]
             if title:
                 cmd += ["--track-name", f"0:{title}"]
+            cmd += list(opts[0]) if opts else []
             cmd.append(p(src))
         if extras:
             cmd += ["--language", "0:cze", "--default-track-flag", "0:0", p("sub.srt")]
@@ -96,6 +103,10 @@ def main(sample, out_dir):
     mkv("stereo_dts.mkv", "v_h264.mkv", [HD, ("dts20.dts", "eng", False, "Commentary")], extras=False)
     mkv("hd_only.mkv", "v_h264.mkv", [HD], extras=False)
     mkv("core_only.mkv", "v_h264.mkv", [CORE], extras=False)
+    mkv("core_jitter.mkv", "v_h264.mkv", [HD, ("core.dts", "eng", False, "", ["--timestamps", "0:" + p("core_jitter_ts.txt")])],
+        glob=("--disable-lacing",))           # every frame its own timestamp (laced frames get derived ones)
+    mkv("core_shifted.mkv", "v_h264.mkv", [HD, ("core.dts", "eng", False, "", ["--sync", "0:69"])])
+    mkv("partial.mkv", "v_h264.mkv", [HD, CORE, ("hd.dts", "cze", False, "CZ"), ("core_bad.dts", "cze", False, "CZ")])
 
     expected = {
         "pair_h264.mkv": (1, "merged", None),
@@ -111,6 +122,9 @@ def main(sample, out_dir):
         "stereo_dts.mkv": (0, "nothing", "no_pairs"),
         "hd_only.mkv": (0, "nothing", "no_pairs"),
         "core_only.mkv": (0, "nothing", "no_pairs"),
+        "core_jitter.mkv": (1, "merged", None),
+        "core_shifted.mkv": (1, "refused", "core_shifted"),
+        "partial.mkv": (2, "merged", None),
     }
     for f in os.listdir(out_dir):
         if f.endswith((".dts", ".ac3", ".srt", ".txt", ".xml")) or f.startswith("v_"):

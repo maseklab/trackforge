@@ -149,7 +149,7 @@ def ensure_roles_media(work):
 
 def ensure_dts_media(work, sample):
     d = os.path.join(work, "dts")
-    if not os.path.exists(os.path.join(d, "two_langs.mkv")):
+    if not os.path.exists(os.path.join(d, "partial.mkv")):          # newest fixture: an older set is built again
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_dts_media.py"), sample, d], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return d

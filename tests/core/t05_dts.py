@@ -26,6 +26,9 @@ EXPECTED = {
     "stereo_dts.mkv": (0, "nothing", "no_pairs"),
     "hd_only.mkv": (0, "nothing", "no_pairs"),
     "core_only.mkv": (0, "nothing", "no_pairs"),
+    "core_jitter.mkv": (1, "merged", None),
+    "core_shifted.mkv": (1, "refused", "core_shifted"),
+    "partial.mkv": (2, "merged", None),
 }
 
 
@@ -58,8 +61,8 @@ def main():
     rep = dts.scan(ctx, [work])
     tot = rep["totals"]
     by = {os.path.basename(f.path): f for f in rep["files"]}
-    c.check("A1 analysis: 13 files, 10 with a pair, 11 pairs, no read error",
-            (tot["files"], tot["files_with_pairs"], tot["pairs"], tot["errors"]) == (13, 10, 11, 0), json.dumps(tot)[:300])
+    c.check("A1 analysis: 16 files, 13 with a pair, 15 pairs, no read error",
+            (tot["files"], tot["files_with_pairs"], tot["pairs"], tot["errors"]) == (16, 13, 15, 0), json.dumps(tot)[:300])
     c.check("A2 pairs per file as expected", all(len(by[f].pairs) == v[0] for f, v in EXPECTED.items()))
     c.check("A3 savings exactly from mkvmerge statistics (no estimate)", tot["saving_estimated_files"] == 0 and tot["saving"] > 0)
     c.check("A4 frame counts: 3 pairs disagree (+1, +3, −200)",
@@ -99,6 +102,26 @@ def main():
     c.check("C8 one extra core frame at the end tolerated and reported", pr["trail_extra"] == 1 and pr["ok"])
     r2 = dts.merge_file(ctx, os.path.join(work, "pair_h264.mkv"))
     c.check("C9 existing result is not overwritten", (r2.status, r2.reason) == ("refused", "output_exists"))
+
+    # --- real-world variants: timestamp jitter, a shifted core, only some pairs proven ------------------------------
+    pj = results["core_jitter.mkv"].proof[0]
+    c.check("G1 core with 2 ms jitter of every 25th frame (same frames) is proven and merged",
+            pj["ok"] and pj["matched"] == pj["core_frames"] and results["core_jitter.mkv"].status == "merged", json.dumps(pj))
+    rs = results["core_shifted.mkv"]
+    ps = rs.proof[0]
+    c.check("G2 core with the same sound 69 ms later: refused as core_shifted, shift measured from the frames",
+            rs.reason == "core_shifted" and ps["found_pct"] > 99 and ps["shift_ms"] is not None and abs(ps["shift_ms"] - 69) <= 1,
+            json.dumps(ps))
+    pd = results["core_differs.mkv"].proof[0]
+    c.check("G3 one changed frame is not a shift (core_differs, no shift_ms)", pd["shift_ms"] is None and pd["found_pct"] > 99)
+    rp = results["partial.mkv"]
+    jp = mkv_json(os.path.join(work, "partial.dts_slouceno.mkv"))
+    aud = [(t["codec"], t["properties"].get("language")) for t in jp["tracks"] if t["type"] == "audio"]
+    c.check("G4 partly: the proven eng core removed, the differing cze core kept and reported",
+            rp.status == "merged" and [(s["core"], s["reason"]) for s in rp.skipped] == [(4, "core_differs")]
+            and aud == [("DTS-HD Master Audio", "eng"), ("DTS-HD Master Audio", "cze"), ("DTS", "cze")]
+            and abs(rp.saved - by["partial.mkv"].pairs[0].saving) / by["partial.mkv"].pairs[0].saving < 0.01,
+            f"{rp.status} {rp.skipped} {aud} {rp.saved}")
 
     # --- in place --------------------------------------------------------------------------------------------------
     ip = os.path.join(work, "inplace.mkv")

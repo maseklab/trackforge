@@ -28,9 +28,9 @@ def main():
     c.check("A1 version of the package = VERSION", trackforge_core.__version__ == ver, f"{trackforge_core.__version__} != {ver}")
     c.check("A2 JSON schema is an integer", isinstance(trackforge_core.SCHEMA, int))
     bad_imports, abs_imports, config_reads = [], [], []
-    for f in sorted(os.listdir(pkg)):
-        if not f.endswith(".py"):
-            continue
+    py_files = sorted(os.path.relpath(os.path.join(d, n), pkg) for d, _dirs, names in os.walk(pkg)
+                      if "__pycache__" not in d for n in names if n.endswith(".py"))
+    for f in py_files:
         tree = ast.parse(open(os.path.join(pkg, f), encoding="utf-8").read())
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -171,6 +171,17 @@ def main():
     c.check("E14 proof: one different frame = refused", not cmp_(hd, fr(100, bad=(40,)))["ok"])
     c.check("E15 proof: core shifted by one frame = refused", not cmp_(hd, fr(100, start=1))["ok"] or
             cmp_(hd, fr(100, start=1))["matched"] == 0)
+    jit = [(round(t + (0.002 if i % 10 == 5 else 0.0), 3), z, h) for i, (t, z, h) in enumerate(fr(100))]
+    far = [(round(t + (0.004 if i == 50 else 0.0), 3), z, h) for i, (t, z, h) in enumerate(fr(100))]
+    c.check("E15b proof: single frames 2 ms off (whole-ms rounding per track) pass, 4 ms off is refused",
+            cmp_(hd, jit)["ok"] and cmp_(hd, jit)["matched"] == 100 and not cmp_(hd, far)["ok"])
+    shifted = [(round(t + 0.069, 3), z, h) for t, z, h in fr(100)]
+    fs_ = dts.find_shift
+    c.check("E15c same frames 69 ms later = shift +69 ms (from the content), other frames = no shift, a few found = no shift",
+            not cmp_(hd, shifted)["ok"] and fs_(hd, shifted) == {"found_pct": 100.0, "shift_ms": 69.0}
+            and fs_(hd, fr(100, bad=range(100))) == {"found_pct": 0.0, "shift_ms": None}
+            and abs(fs_(hd, [(round(t - 0.0107 * 3, 3), z, h) for t, z, h in fr(100)])["shift_ms"] + 32.1) <= 1
+            and fs_(hd, shifted[:40])["shift_ms"] is None)
     c.check("E16 bytes in Czech format", dts.fmt_bytes(1069629500) == "1,07 GB" and dts.fmt_bytes(512) == "512 B")
     sp = dts._same_packets
     c.check("E17 check: ±2 ms rounding of audio passes, a 2 ms shift of the whole stream does not",

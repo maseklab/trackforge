@@ -4455,6 +4455,7 @@ class TrackForgeApp:
             "takže je jádro v souboru dvakrát. Sloučení tu kopii bezztrátově odstraní – přehrávač, který umí jen DTS, přehraje jádro z DTS-HD.\n"
             "   • Analýza čte jen hlavičky (rychlá): kolik souborů vyhovuje, kolik zabírají a kolik místa se uvolní.\n"
             "   • Před sloučením se soubor celý přečte: samostatné jádro musí být bit po bitu stejné jako jádro uvnitř DTS-HD.\n"
+            "     Když se ověří jen některá jádra souboru, odeberou se jen ta; jádro se stejným zvukem, ale posunuté v čase, zůstane.\n"
             "   • Výsledek se celý přečte a porovná s originálem (obraz, zvuky, titulky, kapitoly, přílohy, tagy). Nic jiného se nemění.\n"
             "Párování jako v HB Clusteru: stejný jazyk, jádro 5.1 k DTS-HD 5.1 i 7.1, stereo DTS (komentář) se k 5.1 / 7.1 nepáruje.")).pack(anchor="w")
         row = tk.Frame(f_top)
@@ -4684,16 +4685,29 @@ class TrackForgeApp:
                         raise CancelException()
                     for pr in r.proof:
                         edge = (f", navíc na kraji {pr['lead_extra'] + pr['trail_extra']}" if pr["lead_extra"] + pr["trail_extra"] else "")
-                        self.log(f"   🔎 Jádro [{pr['core']}]: {pr['matched']} z {pr['core_frames']} rámců bit po bitu stejných jako v DTS-HD [{pr['hd']}]"
-                                 f"{edge}{', jiných ' + str(pr['mismatched']) if pr['mismatched'] else ''}")
+                        line = (f"   🔎 Jádro [{pr['core']}]: {pr['matched']} z {pr['core_frames']} rámců bit po bitu stejných jako v DTS-HD [{pr['hd']}]"
+                                f"{edge}{', jiných ' + str(pr['mismatched']) if pr['mismatched'] else ''}")
+                        if not pr["ok"]:
+                            if pr.get("shift_ms") is not None:
+                                line += f" – stejný zvuk, ale {tfc_texts.dts_shift_text(pr['shift_ms'], 'cs')} než v DTS-HD"
+                            elif pr.get("found_pct", 0) >= 99:
+                                line += " – stejné rámce, ale časy nesedí a posun není stálý (např. v jádru chybí rámec)"
+                            else:
+                                line += f" – jiná stopa (v DTS-HD je jen {pr.get('found_pct', 0):.0f} % jeho rámců)"
+                        self.log(line)
                     if r.default_moved:
                         self.log(f"   🏷️ Výchozí stopou je teď DTS-HD [{', '.join(str(i) for i in r.default_moved)}] (předtím samostatné jádro).")
+                    if r.status == "merged" and r.skipped:
+                        for sk in r.skipped:
+                            self.log(f"   ⚠️ Jádro [{sk['core']}] ({sk['lang']}) zůstává: {tfc_texts.dts_reason_text(sk['reason'], 'cs')}"
+                                     + (f" ({tfc_texts.dts_shift_text(sk['shift_ms'], 'cs')})" if sk.get("shift_ms") is not None else "") + ".")
                     if r.status == "merged":
                         merged += 1
                         saved += r.saved
                         it["done"] = True
-                        self.log(f"   ✅ Sloučeno: {r.out_path} · uvolněno {fb(r.saved)} · {r.seconds:.0f} s")
-                        _set_state(iid, f"✔ sloučeno, −{fb(r.saved)}", "done")
+                        part = f" {len(r.proof) - len(r.skipped)} z {len(r.proof)} jader" if r.skipped else ""
+                        self.log(f"   ✅ Sloučeno{part}: {r.out_path} · uvolněno {fb(r.saved)} · {r.seconds:.0f} s")
+                        _set_state(iid, f"✔ sloučeno{part}, −{fb(r.saved)}", "done")
                     elif r.status == "nothing":
                         it["done"] = True
                         self.log("   – Nic ke sloučení.")
@@ -4701,7 +4715,8 @@ class TrackForgeApp:
                     elif r.status == "refused":
                         refused += 1
                         why = tfc_texts.dts_reason_text(r.reason, "cs")
-                        self.log(f"   ⛔ Nesloučeno: {why}" + (f" ({r.detail[:200]})" if r.detail else "") + " – originál beze změny.")
+                        detail = "" if r.reason in ("core_differs", "core_shifted") else (f" ({r.detail[:200]})" if r.detail else "")
+                        self.log(f"   ⛔ Nesloučeno: {why}{detail} – originál beze změny.")
                         _set_state(iid, f"nesloučeno: {why}", "refused")
                     else:
                         errors += 1

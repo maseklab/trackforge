@@ -109,10 +109,14 @@ najdou jádro uvnitř DTS-HD.
    (komentář) nikdy k 5.1 / 7.1; každé DTS-HD dostane nejvýš jedno jádro. Při více možnostech rozhodne sousední stopa
    a stejný počet rámců.
 2. **Důkaz** (jedno úplné čtení): každý rámec samostatného jádra musí být bit po bitu stejný jako jádro uvnitř DTS-HD
-   (bitstream filtr FFmpeg `dca_core`), ve stejném pořadí a ve stejném čase (±1,5 ms). Jádro smí být kratší; navíc
-   smí mít nejvýš 2 rámce a jen na samém začátku nebo konci. Cokoli jiného nebo chyba čtení soubor odmítne.
-3. **Sloučení** přes mkvmerge. Všechno ostatní zůstane: obraz, ostatní zvuk, titulky, kapitoly, přílohy, globální tagy,
-   názvy a příznaky stop. Pokud bylo výchozí stopou jádro, dostane příznak Default stopa DTS-HD.
+   (bitstream filtr FFmpeg `dca_core`), ve stejném pořadí a ve stejném čase (±3 ms: MKV ukládá celé milisekundy a každou
+   stopu zaokrouhluje zvlášť; rámec DTS trvá 10,67 ms). Jádro smí být kratší; navíc smí mít nejvýš 2 rámce a jen na
+   samém začátku nebo konci. Jádro se stejným zvukem v jiném, stále stejně posunutém čase se ohlásí i s posunem
+   (`core_shifted`) – jedna ze stop má jinou synchronizaci, proto zůstane, jak je. Cokoli jiného nebo chyba čtení
+   jádro odmítne.
+3. **Sloučení** přes mkvmerge, jen ověřená jádra: když má soubor víc dvojic a projdou jen některé, ostatní jádra zůstanou
+   (`skipped`). Všechno ostatní zůstane: obraz, ostatní zvuk, titulky, kapitoly, přílohy, globální tagy, názvy
+   a příznaky stop. Pokud bylo výchozí stopou jádro, dostane příznak Default stopa DTS-HD.
 4. **Kontrola** (jedno úplné čtení výsledku): každá ponechaná stopa rámec po rámci stejná jako v originálu (obraz po
    odstranění sad parametrů, které mkvmerge může přidat; časy zvuku a titulků se smí lišit zaokrouhlením do 5,5 ms,
    nikdy posunem celé stopy), kapitoly, přílohy, globální tagy, názvy a příznaky stop.
@@ -129,12 +133,15 @@ slučovat). `files[]` (s páry nebo chybou, `--all` = všechny): `path`, `size`,
 `dts_report.md`, `dts_report.csv` a `dts_report.json`.
 
 `dts verify`: `files[]` s `path`, `pairs`, `ok`, `error` a `proof[]`: `hd`, `core`, `ok`, `matched`, `mismatched`,
-`core_frames`, `hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`.
+`core_frames`, `hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`, `found_pct` (% rámců jádra,
+jejichž obsah je kdekoli v DTS-HD) a `shift_ms` (stálý posun, čas jádra − čas DTS-HD, kladný = samostatné jádro hraje
+později; `null` = bez posunu nebo jiný zvuk).
 
-`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `refused`, `errors`, `saved`) a `results[]`: `path`,
-`status` (`merged`, `nothing`, `refused`, `error`, `cancelled`), `reason`, `detail`, `out_path`, `in_place`,
-`size_before`, `size_after`, `saved`, `pairs`, `proof`, `default_moved`, `seconds`. Důvody: `no_pairs`,
-`probe_failed`, `ffmpeg_without_dca_core`, `output_exists`, `no_space`, `read_error`, `core_differs`,
+`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `partial`, `refused`, `errors`, `saved`) a `results[]`:
+`path`, `status` (`merged` – i když se odebrala jen některá jádra –, `nothing`, `refused`, `error`, `cancelled`),
+`reason`, `detail`, `out_path`, `in_place`, `size_before`, `size_after`, `saved`, `pairs`, `proof`, `default_moved`,
+`skipped` (jádra, která v souboru zůstala: `hd`, `core`, `lang`, `reason`, `shift_ms`), `seconds`. Důvody: `no_pairs`,
+`probe_failed`, `ffmpeg_without_dca_core`, `output_exists`, `no_space`, `read_error`, `core_differs`, `core_shifted`,
 `track_map_failed`, `mux_failed`, `read_error_output`, `check_streams`, `check_packets`, `check_meta`,
 `check_chapters`, `check_tags`, `check_attachments`, `source_changed`, `tool_failed`, `os_error`.
 

@@ -39,6 +39,7 @@ project uses Semantic Versioning.
 - `trackforge_core`: the sync measurement, track roles and reading of tracks as a Python package without a window. The desktop app and `tools/track_roles.py` now use it; their results are the same as before.
 - Command line `python -m trackforge_core` (`probe`, `roles`, `solve`, `verify`, `dts`) with JSON output, result codes and Czech or English texts – see `docs/core.md`.
 - Desktop app: new tab "DTS cores": finds movies where the DTS core is stored a second time as a separate track next to DTS-HD (HandBrake does this), shows how many files it is and how much space a merge saves, and saves the analysis as Markdown, CSV and JSON. The separate core is removed only after a bit-exact proof; the result is checked frame by frame against the original and goes into a new file or replaces the original.
+- DTS cores: in a file with several cores only those that pass the proof are removed, and a core with the same sound but shifted in time is reported with the size of the shift and left in place.
 
 ### Changed
 - The desktop app no longer needs SciPy: the core does the same computation with numpy. SciPy is only used by the tests (`tests/requirements.txt`).

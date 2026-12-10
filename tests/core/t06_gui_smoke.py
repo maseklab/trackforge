@@ -33,7 +33,7 @@ def main():
         src = ensure_dts_media(a.work, a.dts_sample)
         shutil.rmtree(target, ignore_errors=True)
         os.makedirs(target)
-        for f in ("pair_h264.mkv", "two_langs.mkv", "core_differs.mkv", "default_core.mkv"):
+        for f in ("pair_h264.mkv", "two_langs.mkv", "core_differs.mkv", "default_core.mkv", "partial.mkv"):
             shutil.copy(os.path.join(src, f), os.path.join(target, f))
     messagebox.askyesno = lambda *x, **k: True
     messagebox.showinfo = messagebox.showwarning = messagebox.showerror = lambda *x, **k: None
@@ -104,11 +104,13 @@ def main():
     res = state["result"]
     if have_dts:
         sc = res.get("scan")
-        c.check("B1 analysis in the tab: 4 files listed and pre-checked", sc is not None and sc[0] == 4 and sc[1], str(sc))
+        c.check("B1 analysis in the tab: 5 files listed and pre-checked", sc is not None and sc[0] == 5 and sc[1], str(sc))
         c.check("B2 summary line with the saving", sc is not None and "uvolní se" in sc[2], str(sc))
         states = res.get("merge") or []
-        c.check("B3 merge in the tab: 3 merged, 1 refused (core differs)", sum(s.startswith("✔") for s in states) == 3
+        c.check("B3 merge in the tab: 4 merged (one of them partly), 1 refused (core differs)", sum(s.startswith("✔") for s in states) == 4
                 and sum(s.startswith("nesloučeno") for s in states) == 1, str(states))
+        c.check("B5 partly merged file: state '1 z 2 jader' and the kept core in the log",
+                any("sloučeno 1 z 2 jader" in s for s in states) and any("Jádro [4] (cze) zůstává" in x for x in log), str(states))
         c.check("B4 log with numbers (frames proven, saved size)", any("bit po bitu stejných" in x for x in log)
                 and any("uvolněno" in x for x in log))
     else:

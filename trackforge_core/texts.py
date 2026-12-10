@@ -159,6 +159,7 @@ DTS_REASON = {
         "no_space": "na disku není dost volného místa",
         "read_error": "chyba při čtení originálu – zkuste to později znovu",
         "core_differs": "samostatné jádro není přesná kopie jádra v DTS-HD",
+        "core_shifted": "samostatné jádro má stejný zvuk jako jádro v DTS-HD, ale je časově posunuté – jedna ze stop má jinou synchronizaci",
         "track_map_failed": "nesouhlasí seznam stop (mkvmerge × ffprobe)",
         "mux_failed": "mkvmerge nevytvořil výstup",
         "read_error_output": "chyba při čtení výsledku",
@@ -181,6 +182,7 @@ DTS_REASON = {
         "no_space": "not enough free space on the disk",
         "read_error": "error while reading the original – try again later",
         "core_differs": "the separate core is not an exact copy of the core inside DTS-HD",
+        "core_shifted": "the separate core has the same sound as the core inside DTS-HD but is shifted in time – one of the tracks is out of sync",
         "track_map_failed": "track lists do not agree (mkvmerge × ffprobe)",
         "mux_failed": "mkvmerge did not write the output",
         "read_error_output": "error while reading the result",
@@ -211,3 +213,11 @@ def dts_reason_text(code, lang="cs"):
 
 def dts_phase_text(code, lang="cs"):
     return DTS_PHASE[_lang(lang)].get(code or "", code or "")
+
+
+def dts_shift_text(shift_ms, lang="cs"):
+    """'o 69 ms později' / '69 ms later': how the separate core plays against the same sound in DTS-HD."""
+    v = abs(float(shift_ms))
+    if _lang(lang) == "cs":
+        return f"o {v:.0f} ms " + ("později" if shift_ms > 0 else "dřív")
+    return f"{v:.0f} ms " + ("later" if shift_ms > 0 else "earlier")

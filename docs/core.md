@@ -111,10 +111,14 @@ inside it.
    (commentary) never with 5.1 / 7.1; every DTS-HD gets at most one core. With several options the neighbouring track
    and the same number of frames decide.
 2. **Proof** (one full read): every frame of the separate core must be bit for bit the same as the core inside DTS-HD
-   (FFmpeg bitstream filter `dca_core`), in the same order and at the same time (±1.5 ms). The core may be shorter;
-   at most 2 extra frames are allowed, only at the very start or end. Anything else, or a read error, refuses the file.
-3. **Merge** with mkvmerge. Everything else stays: picture, other audio, subtitles, chapters, attachments, global
-   tags, track names and flags. If the core was the default track, DTS-HD gets the Default flag.
+   (FFmpeg bitstream filter `dca_core`), in the same order and at the same time (±3 ms: MKV keeps whole milliseconds
+   and rounds every track on its own; a DTS frame lasts 10.67 ms). The core may be shorter; at most 2 extra frames are
+   allowed, only at the very start or end. A core with the same sound at a constant other time is reported with its
+   shift (`core_shifted`) – one of the two tracks is out of sync, so it is left as it is. Anything else, or a read
+   error, refuses the core.
+3. **Merge** with mkvmerge, only the proven cores: in a file with several pairs where only some pass, the others stay
+   (`skipped`). Everything else stays: picture, other audio, subtitles, chapters, attachments, global tags, track names
+   and flags. If the core was the default track, DTS-HD gets the Default flag.
 4. **Check** (one full read of the result): every kept track frame by frame the same as in the original (video after
    removing the parameter sets mkvmerge may add; audio and subtitle times may differ by rounding up to 5.5 ms, never by
    a shift of the whole track), chapters, attachments, global tags, track names and flags.
@@ -131,12 +135,15 @@ carry the AC3 core, so there is nothing to merge). `files[]` (with pairs or erro
 `--report DIR` writes `dts_report.md`, `dts_report.csv` and `dts_report.json`.
 
 `dts verify`: `files[]` with `path`, `pairs`, `ok`, `error` and `proof[]`: `hd`, `core`, `ok`, `matched`,
-`mismatched`, `core_frames`, `hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`.
+`mismatched`, `core_frames`, `hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`, `found_pct`
+(% of the core frames whose content is anywhere in DTS-HD) and `shift_ms` (constant shift, core time − DTS-HD time,
+positive = the separate core plays later; `null` = no shift or not the same sound).
 
-`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `refused`, `errors`, `saved`) and `results[]`: `path`,
-`status` (`merged`, `nothing`, `refused`, `error`, `cancelled`), `reason`, `detail`, `out_path`, `in_place`,
-`size_before`, `size_after`, `saved`, `pairs`, `proof`, `default_moved`, `seconds`. Reasons: `no_pairs`,
-`probe_failed`, `ffmpeg_without_dca_core`, `output_exists`, `no_space`, `read_error`, `core_differs`,
+`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `partial`, `refused`, `errors`, `saved`) and `results[]`:
+`path`, `status` (`merged` – also when only some cores were removed –, `nothing`, `refused`, `error`, `cancelled`),
+`reason`, `detail`, `out_path`, `in_place`, `size_before`, `size_after`, `saved`, `pairs`, `proof`, `default_moved`,
+`skipped` (cores left in the file: `hd`, `core`, `lang`, `reason`, `shift_ms`), `seconds`. Reasons: `no_pairs`,
+`probe_failed`, `ffmpeg_without_dca_core`, `output_exists`, `no_space`, `read_error`, `core_differs`, `core_shifted`,
 `track_map_failed`, `mux_failed`, `read_error_output`, `check_streams`, `check_packets`, `check_meta`,
 `check_chapters`, `check_tags`, `check_attachments`, `source_changed`, `tool_failed`, `os_error`.
 
