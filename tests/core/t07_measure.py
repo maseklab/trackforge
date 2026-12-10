@@ -36,15 +36,14 @@ SOLVE = [
      {"status": "unverified", "candidate": "1:1", "event": "tempo.same_fps"}),
     ("fps_nofps", "fps_good", "fps_dub", ["--no-fps"],
      {"status": "verified", "candidate": "23.976>24"}),
-    ("late", "late_good", "cd_ffmpeg", [],
-     {"status": "verified", "tempo": 1.0, "delay": 11.8397, "tol": 0.002}),
+    ("late", "late_good", "cd_raw", [],
+     {"status": "verified", "tempo": 1.0, "delay": 11.840, "tol": 0.001}),
 ]
 # Residual of the same sound read differently (model 1:1, delay 0): CodecDelay and the start of the file (8.5 13a).
-# cd_raw: raw AC-3 by mkvmerge – the encoder's 256 samples are not compensated; cd_prop: the same with CodecDelay.
-# Expected = start of the content in the good file − in the dub (first packet + 256 samples): FFmpeg 6.1 marks the
-# encoder's samples by a start of −5 ms (1 ms timestamps), another version may write −5.333 ms – both are right.
-VERIFY = [("cd_raw", "cd_ffmpeg", "cd_raw"), ("cd_prop", "cd_ffmpeg", "cd_prop")]
-PRIMING = 256 / 48000
+# cd_raw: raw AC-3 by mkvmerge – the encoder's 256 samples (5.333 ms) are not compensated; cd_prop: the same with
+# CodecDelay. The good file (FFmpeg) has them marked by a start of −5 ms (1 ms timestamps of FFmpeg 6.1) or −5.333 ms
+# (another version) – so −5.0 or −5.333 ms, and +0.333 or 0 ms; the band allows both and ±0.3 ms of measuring.
+VERIFY = [("cd_raw", "cd_ffmpeg", "cd_raw", (-0.0056, -0.0047)), ("cd_prop", "cd_ffmpeg", "cd_prop", (-0.0003, 0.00065))]
 
 
 def anchors_of(check):
@@ -116,24 +115,35 @@ def decode_all(path, sr=8000):
 
 
 def direct_checks(c, media, n):
-    """Reading of the core itself: start of a file, first packet, exact piece, silence in front of a late track."""
+    """Reading of the core itself: start of a file, first packet, exact piece, silence in front of a late track.
+    Prints what each source says about the starts (FFmpeg versions differ: 9.1 on Windows reported 0 where 6.1 has
+    −5 ms) – the checks hold for every version."""
     from trackforge_core.context import Ctx, Tools
-    from trackforge_core.measure import Track, extract_window, file_start, stream_info
+    from trackforge_core.measure import Track, extract_window, file_start, stream_info, track_start_sources
     ctx = Ctx(tools=Tools.find())
     p = lambda name: os.path.join(media, name + ".mkv")   # noqa: E731
-    starts = {name: file_start(ctx, p(name)) for name in ("cd_ffmpeg", "cd_raw", "cd_prop", "late_good")}
-    c.info("start of the files: " + ", ".join(f"{k} {v * 1000:+.3f} ms" for k, v in starts.items()))
-    c.check(f"{n}.1 start of a file: FFmpeg −5 ms (or −5.333 ms), raw 0, CodecDelay −5.333 ms",
-            min(abs(starts["cd_ffmpeg"] + 0.005), abs(starts["cd_ffmpeg"] + 0.005333)) < 1e-4 and abs(starts["cd_raw"]) < 1e-4
-            and abs(starts["cd_prop"] + 0.005333) < 1e-4, str(starts))
-    _ch, first = stream_info(ctx, Track(p("late_good"), 0))
-    c.check(f"{n}.2 a track starting at 11.84 s: first packet {first:.4f} s", abs(first - 11.835) < 0.01, str(first))
+    starts, firsts = {}, {}
+    for name in ("cd_ffmpeg", "cd_raw", "cd_prop", "late_good"):
+        starts[name] = file_start(ctx, p(name))
+        firsts[name] = stream_info(ctx, Track(p(name), 0))[1]
+        c.info(f"{name}: start of the file {starts[name] * 1000:+.3f} ms, first packet {firsts[name] * 1000:+.3f} ms, "
+               f"sources {track_start_sources(ctx, Track(p(name), 0))}")
 
-    # exact piece = the same samples as a decode of the whole track (sample i of it is at start + i / 8000 s)
-    full = decode_all(p("cd_ffmpeg"))
-    t, dur, sr = 100.0, 4.0, 8000
-    w = extract_window(ctx, Track(p("cd_ffmpeg"), 0, 1), t, dur, sr=sr)[:, 0]
-    i0 = int(round((t - starts["cd_ffmpeg"]) * sr))
+    def near(v, options, tol=0.0001):
+        return any(abs(v - o) <= tol for o in options)
+    c.check(f"{n}.1 start of a file: raw AC-3 0, CodecDelay −5.333 ms or 0, FFmpeg −5 / −5.333 ms or 0",
+            near(starts["cd_raw"], (0.0,)) and near(starts["cd_prop"], (-0.005333, 0.0))
+            and near(starts["cd_ffmpeg"], (-0.005, -0.005333, 0.0)), str(starts))
+    first = firsts["late_good"]
+    c.check(f"{n}.2 a track starting at 11.84 s: first packet {first:.4f} s", abs(first - 11.84) < 0.006, str(first))
+
+    # exact piece = the same samples as a decode of the whole track (raw AC-3 without CodecDelay: sample i is at i / sr
+    # in every FFmpeg version)
+    sr = 8000
+    full = decode_all(p("cd_raw"))
+    t, dur = 100.0, 4.0
+    w = extract_window(ctx, Track(p("cd_raw"), 0, 1), t, dur, sr=sr)[:, 0]
+    i0 = int(round((t - starts["cd_raw"]) * sr))
     ref = full[i0 - 50:i0 + len(w) + 50]
     corr = [float(np.dot(w, ref[k:k + len(w)])) for k in range(101)]
     lag = int(np.argmax(corr)) - 50
@@ -146,12 +156,12 @@ def direct_checks(c, media, n):
     w = extract_window(ctx, Track(p("late_good"), 0, 1), 5.0, 20.0, sr=sr)[:, 0]
     pad = int(round((first - 5.0) * sr))
     full = decode_all(p("late_good"))
-    seg = w[pad:]
+    seg = w[max(0, pad):]
     ref = np.concatenate([np.zeros(50), full[:len(seg) + 50]])
     corr = [float(np.dot(seg, ref[k:k + len(seg)])) for k in range(101)]
     lag = 50 - int(np.argmax(corr))
     c.check(f"{n}.4 late track read from 5 s: {pad / sr:.3f} s of silence in front, then its first packet "
-            f"(shift {lag} samples)", not np.any(w[:pad]) and lag == 0 and len(w) == int(round(20.0 * sr)),
+            f"(shift {lag} samples)", pad > 0 and not np.any(w[:pad]) and lag == 0 and len(w) == int(round(20.0 * sr)),
             f"silence {np.argmax(np.abs(w) > 0) / sr:.4f} s, lag {lag}, {len(w)} samples")
 
 
@@ -163,22 +173,17 @@ def main():
     for n, case in enumerate(SOLVE, 1):
         run_solve(c, media, n, case, proto)
     base = len(SOLVE)
-    from trackforge_core.context import Ctx, Tools
-    from trackforge_core.measure import Track, stream_info
-    ctx = Ctx(tools=Tools.find())
-    for k, (name, g, b) in enumerate(VERIFY, base + 1):
-        c_g = stream_info(ctx, Track(os.path.join(media, g + ".mkv"), 0))[1] + PRIMING
-        c_b = stream_info(ctx, Track(os.path.join(media, b + ".mkv"), 0))[1] + PRIMING
-        expect = c_g - c_b
+    for k, (name, g, b, (lo, hi)) in enumerate(VERIFY, base + 1):
         rc, d, err = cli("verify", os.path.join(media, g + ".mkv"), os.path.join(media, b + ".mkv"), "--tempo", "1",
                          "--delay", "0")
         ok = rc == 0 and d and d.get("ok")
         ch = d["checks"][0] if ok and d.get("checks") else None
-        c.check(f"{k}.1 {name}: residual {expect * 1000:+.2f} ms (±0.5 ms)",
-                ch is not None and ch["passed"] and abs(ch["median"] - expect) <= 0.0005,
+        got = f"{ch['median'] * 1000:+.2f} ms" if ch and ch.get("median") is not None else "-"
+        c.check(f"{k}.1 {name}: residual {got} (expected {lo * 1000:+.2f}…{hi * 1000:+.2f} ms)",
+                ch is not None and ch["passed"] and lo <= ch["median"] <= hi,
                 str(ch and (ch["passed"], ch["median"], ch["reason"])) if ok else err[-300:])
         if ch:
-            proto.append({"case": name, "verify": True, "expected_residual": expect, "median": ch["median"],
+            proto.append({"case": name, "verify": True, "expected_residual": [lo, hi], "median": ch["median"],
                           "anchors": anchors_of(ch)})
     direct_checks(c, media, base + len(VERIFY) + 1)
     with open(os.path.join(a.work, "t07_measure.json"), "w", encoding="utf-8") as fh:

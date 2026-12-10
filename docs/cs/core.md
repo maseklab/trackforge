@@ -186,7 +186,8 @@ Zrušení vyvolá `trackforge_core.Cancelled` a zastaví běžící nástroj; se
 **Přesné čtení.** Každý měřený úsek se čte na časové ose kontejneru, tak jak ji vidí `mkvmerge --sync`: FFmpeg skočí
 o pár sekund dřív a přebytek se po dekódování odřízne (samotný skok může skončit o desítky ms vedle, v MKV bez videa
 i o ~200 ms), počítá se se začátkem souboru (stopa s CodecDelay ho posune o −5,333 ms) a stopa, která začíná později,
-dostane na začátek ticho (rozhoduje první paket, ne `start_time`).
+dostane na začátek ticho (rozhoduje první paket, ne `start_time`). Začátky se čtou z JSON ffprobe; když z něj první
+paket nevyjde, ffmpeg zkopíruje první paket s jeho původním časem (textový výstup ffprobe se mezi verzemi FFmpeg liší).
 
 **Kotvy.** Ověření měří mnoho krátkých oken (20 s, jedno na 40 s filmu, 24 až 60) a počítají se jen místa
 s jednoznačnou shodou: PSR (špička minus medián lomeno směrodatnou odchylkou korelace mimo ±0,3 s) 8 a víc; šum má

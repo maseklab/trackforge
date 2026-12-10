@@ -187,7 +187,9 @@ Cancelling raises `trackforge_core.Cancelled` and stops the running tool; a fail
 **Exact reading.** Every measured piece is read on the timeline of the container, as `mkvmerge --sync` sees it:
 FFmpeg seeks a few seconds earlier and the rest is cut off after decoding (its seek alone can land tens of ms off,
 in an MKV without video even ~200 ms), the start of the file is taken into account (a track with CodecDelay moves it
-by −5.333 ms) and a track that starts later gets silence in front (the first packet decides, not `start_time`).
+by −5.333 ms) and a track that starts later gets silence in front (the first packet decides, not `start_time`). The
+starts are read from ffprobe's JSON (its text output differs between FFmpeg versions); when it gives no packet,
+ffmpeg copies the first packet with its original timestamp.
 
 **Anchors.** The verification measures many short windows (20 s, one per 40 s of the film, 24 to 60) and only places
 with a clear match count: PSR (peak minus median over the standard deviation of the correlation outside ±0.3 s) of 8

@@ -152,7 +152,7 @@ def ensure_sync_media(work):
 def ensure_measure_media(work):
     """Synthetic pairs of make_measure_media.py (measurement of 0.35.0-dev.3); another MEDIA_VERSION is built again."""
     d = os.path.join(work, "measure")
-    if not os.path.exists(os.path.join(d, "late_good.mkv")) or _media_version(d) != "1":
+    if not os.path.exists(os.path.join(d, "late_good.mkv")) or _media_version(d) != "2":
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_measure_media.py"), d], check=True)
     return d
 

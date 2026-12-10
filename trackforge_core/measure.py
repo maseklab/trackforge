@@ -7,6 +7,8 @@ The interface is split into what is measured (Signal), the model (Model) and the
     signals (without the centre channel, L−R, the whole mix, noise such as laughter) and a robust quality (PSR);
     only places with a clear match count (measure_anchor).
 """
+import json
+import math
 import threading
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
@@ -242,35 +244,91 @@ def _file_key(path):
         return (path, None, None)
 
 
-def _float(text, default=0.0):
+def _num(value):
+    """A finite number from ffprobe's JSON, or None ("N/A", missing)."""
     try:
-        return float(text)
+        x = float(value)
     except (TypeError, ValueError):
-        return default
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _probe_json(ctx, args):
+    """ffprobe with JSON output; {} on any failure. JSON keeps its shape across FFmpeg versions (the CSV text did not:
+    FFmpeg 9.1 on Windows gave no usable start of a track from it – found by the workflow Tests in dev.3)."""
+    try:
+        _rc, out, _err = ctx.run_raw([ctx.tools.ffprobe, "-v", "error"] + list(args) + ["-of", "json"])
+        return json.loads(out.decode("utf-8", "ignore") or "{}")
+    except Cancelled:
+        raise
+    except Exception:
+        return {}
 
 
 def file_start(ctx, path):
-    """Start time of the file as FFmpeg sees it (seconds; e.g. −0.005333 when a track has CodecDelay). FFmpeg's -ss
-    counts from it, so without it a whole file would be read shifted by the codec delay of its AC-3 track."""
+    """Start time of the file as FFmpeg sees it (seconds; e.g. −0.005333 when a track has CodecDelay, in FFmpeg 6.1).
+    FFmpeg's -ss counts from it, so without it a whole file would be read shifted by the codec delay of its AC-3 track."""
     def _probe():
-        _rc, out, _err = ctx.run_raw([ctx.tools.ffprobe, "-v", "error", "-show_entries", "format=start_time",
-                                      "-of", "csv=p=0", path])
-        return _float(out.decode("utf-8", "ignore").strip().splitlines()[0] if out.strip() else "", 0.0)
+        v = _num((_probe_json(ctx, ["-show_entries", "format=start_time", path]).get("format") or {}).get("start_time"))
+        return v if v is not None else 0.0
     return _cached(("start",) + _file_key(path), _probe)
+
+
+def track_start_sources(ctx, track):
+    """Start of a track by every source (seconds or None): the first packets by ffprobe, the first packet copied by
+    ffmpeg into framecrc with the original timestamps (-copyts; the format FFmpeg's own tests rely on), the stream
+    start_time and the format start_time. For a check of an FFmpeg version; stream_info picks from them."""
+    out = {"packet": None, "framecrc": None, "stream_start": None, "format_start": None}
+    d = _probe_json(ctx, ["-select_streams", str(track.idx), "-show_entries", "stream=start_time:format=start_time",
+                          track.path])
+    out["stream_start"] = _num(((d.get("streams") or [{}])[0]).get("start_time"))
+    out["format_start"] = _num((d.get("format") or {}).get("start_time"))
+    d = _probe_json(ctx, ["-select_streams", str(track.idx), "-show_packets", "-read_intervals", "%+#5",
+                          "-show_entries", "packet=pts_time,dts_time", track.path])
+    times = [t for t in (_num(p.get("pts_time")) if _num(p.get("pts_time")) is not None else _num(p.get("dts_time"))
+                         for p in (d.get("packets") or [])) if t is not None]
+    out["packet"] = min(times) if times else None
+    if out["packet"] is None:
+        out["framecrc"] = _framecrc_first(ctx, track)
+    return out
+
+
+def _framecrc_first(ctx, track):
+    """Timestamp of the first packet of the track as ffmpeg copies it (s) or None."""
+    try:
+        _rc, out, _err = ctx.run_raw([ctx.tools.ffmpeg, "-v", "error", "-copyts", "-i", track.path, "-map",
+                                      f"0:{track.idx}", "-c", "copy", "-frames:a", "1", "-f", "framecrc", "-"])
+    except Cancelled:
+        raise
+    except Exception:
+        return None
+    tb = None
+    for ln in out.decode("utf-8", "ignore").splitlines():
+        ln = ln.strip()
+        if ln.startswith("#tb 0:"):
+            try:
+                num, den = ln.split(":", 1)[1].strip().split("/")
+                tb = int(num) / int(den)
+            except (ValueError, ZeroDivisionError):
+                tb = None
+        elif ln and not ln.startswith("#") and tb:
+            parts = [x.strip() for x in ln.split(",")]
+            try:
+                return int(parts[2]) * tb
+            except (IndexError, ValueError):
+                return None
+    return None
 
 
 def stream_info(ctx, track):
     """(channels, first timestamp) of the track. The first timestamp comes from the first packet – the stream
-    start_time of ffprobe can be 0 even for a track that starts at 11.84 s (CLAUDE.md 8.5 point 11)."""
+    start_time of ffprobe can be 0 even for a track that starts at 11.84 s (CLAUDE.md 8.5 point 11); when ffprobe
+    gives no packet, from ffmpeg's copy of the first packet, then the stream start_time, else 0."""
     def _probe():
-        _rc, out, _err = ctx.run_raw([ctx.tools.ffprobe, "-v", "error", "-select_streams", str(track.idx),
-                                      "-show_entries", "stream=channels", "-of", "csv=p=0", track.path])
-        ch = int(_float(out.decode("utf-8", "ignore").strip().split(",")[0] if out.strip() else "", 0))
-        _rc, out, _err = ctx.run_raw([ctx.tools.ffprobe, "-v", "error", "-select_streams", str(track.idx), "-show_packets",
-                                      "-read_intervals", "%+#1", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
-                                      track.path])
-        lines = [ln.strip().strip(",") for ln in out.decode("utf-8", "ignore").splitlines() if ln.strip()]
-        first = _float(lines[0], 0.0) if lines else 0.0
+        d = _probe_json(ctx, ["-select_streams", str(track.idx), "-show_entries", "stream=channels", track.path])
+        ch = int(_num(((d.get("streams") or [{}])[0]).get("channels")) or 0)
+        src = track_start_sources(ctx, track)
+        first = next((src[k] for k in ("packet", "framecrc", "stream_start") if src[k] is not None), 0.0)
         return ch, first
     ch, first = _cached(("stream", track.idx) + _file_key(track.path), _probe)
     return (track.channels or ch or 1), first

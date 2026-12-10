@@ -16,7 +16,8 @@ AC-3 48 kHz in MKV, the same way for the good file and the dub, unless the case 
                             video) → with the same frame rate only 1:1 is tried (point 7)
   cd_ffmpeg / cd_raw /      the same sound: encoded by FFmpeg into MKV (start −5 ms), raw AC-3 by mkvmerge
   cd_prop                   (+5.33 ms of the encoder), the same with CodecDelay set by mkvpropedit (point 13a)
-  late_good                 the sound of cd_ffmpeg placed by mkvmerge at 11.84 s (point 11)
+  late_good                 the sound of cd_raw placed by mkvmerge at 11.84 s (point 11; without CodecDelay, so the
+                            answer does not depend on how an FFmpeg version handles it)
 
 Requires: ffmpeg, mkvmerge, mkvpropedit, numpy, scipy.   Usage:  python make_measure_media.py <output_folder>
 """
@@ -30,7 +31,7 @@ from scipy.signal import butter, sosfilt
 
 SR = 16000
 DUR = 180.0
-MEDIA_VERSION = "1"
+MEDIA_VERSION = "2"   # 2 = late_good from cd_raw (0.35.0-dev.3, after the first run on Windows)
 
 
 def run(cmd):
@@ -216,7 +217,7 @@ def main(out):
     run(["mkvmerge", "-q", "-o", p("cd_raw.mkv"), "--language", "0:eng", p("cd.ac3")])
     run(["mkvmerge", "-q", "-o", p("cd_prop.mkv"), "--language", "0:eng", p("cd.ac3")])
     run(["mkvpropedit", "-q", p("cd_prop.mkv"), "--edit", "track:a1", "--set", "codec-delay=5333333"])
-    run(["mkvmerge", "-q", "-o", p("late_good.mkv"), "--sync", "0:11840", p("cd_ffmpeg.mkv")])
+    run(["mkvmerge", "-q", "-o", p("late_good.mkv"), "--sync", "0:11840", p("cd_raw.mkv")])
 
     for f in os.listdir(out):
         if f.endswith((".wav", ".mka", ".ac3")) or f == "v25.mkv":
