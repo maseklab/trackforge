@@ -1,0 +1,190 @@
+name: Tests
+
+# Tests without private data, on every push and pull request: the checks before a commit and the core tests on
+# synthetic files with a known answer (tests/core). The DTS-HD MA sample cut from a film is never uploaded, so the
+# parts that need it are skipped here (t05 and the DTS cores tab in t06); they run on the author's machine.
+#
+#   checks   compile, version check (scripts/bump_version.py --check), pyflakes on the core and the tests
+#   core     tests/core t01–t06 + regression: Ubuntu 24.04, Python 3.12 with Tk 8.6 under xvfb, FFmpeg and
+#            MKVToolNix from apt (the same environment as the Docker test runner and the development cloud)
+#   windows  the platform of the desktop app: Windows, Python 3.10, files checked out with CRLF line endings;
+#            compile, version check, t01, t02 and t04 (FFmpeg and MKVToolNix from Chocolatey, newer than on Linux)
+#
+# The output of every test is kept as an artifact for 14 days; the summary is shown on the page of the run.
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".github/FUNDING.yml"
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".github/FUNDING.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer push to the same branch cancels the older run.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Compile
+        run: |
+          python -B -m py_compile legacy/TrackForge.py tools/*.py scripts/bump_version.py
+          python -B -m compileall -q trackforge_core tests
+
+      - name: Version check
+        run: python scripts/bump_version.py --check
+
+      - name: Pyflakes (core and tests)
+        run: |
+          python -m pip install --quiet --disable-pip-version-check pyflakes
+          python -m pyflakes trackforge_core tests
+
+  core:
+    name: Core tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      # Full history: the tests compare the core with the frozen desktop app 0.35.0-dev.1 (git show f0211a2)
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install FFmpeg, MKVToolNix, Tk and xvfb
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg mkvtoolnix python3-tk python3-venv xvfb xauth
+
+      # The system Python of Ubuntu 24.04 has Tk 8.6 (t06 opens the window of the desktop app under xvfb)
+      - name: Python environment
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --disable-pip-version-check -r tests/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Versions of the tools
+        run: |
+          python -c "import sys, tkinter, numpy, scipy; print('Python', sys.version.split()[0], '| Tk', tkinter.TkVersion, '| numpy', numpy.__version__, '| scipy', scipy.__version__)"
+          ffmpeg -hide_banner -version | head -1
+          mkvmerge --version
+
+      - name: Core tests
+        run: xvfb-run -a python tests/core/run_all.py --work "$RUNNER_TEMP/tw"
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Core tests (Linux)"
+            echo '```text'
+            cat "$RUNNER_TEMP/tw/souhrn.txt" 2>/dev/null || echo "No summary - the run did not finish."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the output of the tests
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: core-tests-linux
+          path: |
+            ${{ runner.temp }}/tw/souhrn.txt
+            ${{ runner.temp }}/tw/t*.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows (Python 3.10)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Output into a pipe uses the code page of the runner (1252) – it has neither Czech letters nor "✓"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+
+      - name: Install FFmpeg and MKVToolNix
+        run: |
+          choco install ffmpeg mkvtoolnix --yes --no-progress --limit-output
+          echo "C:\\Program Files\\MKVToolNix" >> "$GITHUB_PATH"
+
+      - name: Python packages
+        run: python -m pip install --quiet --disable-pip-version-check -r tests/requirements.txt
+
+      - name: Versions of the tools
+        run: |
+          python -c "import sys, numpy, scipy; print('Python', sys.version.split()[0], '| numpy', numpy.__version__, '| scipy', scipy.__version__)"
+          ffmpeg -hide_banner -version | head -1
+          mkvmerge --version
+          file VERSION legacy/TrackForge.py || true
+
+      - name: Compile and version check
+        run: |
+          python -B -m py_compile legacy/TrackForge.py tools/*.py scripts/bump_version.py
+          python -B -m compileall -q trackforge_core tests
+          python scripts/bump_version.py --check
+
+      - name: Core tests t01, t02, t04
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Windows (Python 3.10)"
+            echo '```text'
+            cat "$RUNNER_TEMP/tw/souhrn.txt" 2>/dev/null || echo "No summary - the run did not finish."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the output of the tests
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: core-tests-windows
+          path: |
+            ${{ runner.temp }}/tw/souhrn.txt
+            ${{ runner.temp }}/tw/t*.txt
+          retention-days: 14
+          if-no-files-found: ignore

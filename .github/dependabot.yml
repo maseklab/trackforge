@@ -1,0 +1,27 @@
+# Dependabot: once a week it looks for new versions and opens a pull request into dev.
+# Nothing updates itself – the pull request runs the tests (workflow Tests) and is merged by hand.
+version: 2
+updates:
+  # Actions in the workflows (checkout, setup-python, upload-artifact)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Python libraries of the program (requirements.txt) and of the tests (tests/requirements.txt)
+  - package-ecosystem: "pip"
+    directories:
+      - "/"
+      - "/tests"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      python:
+        patterns: ["*"]

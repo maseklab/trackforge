@@ -10,10 +10,10 @@ Typy oprav:
 
 Použití:
   1) podle reportu z check_dub_sync.py (jen vybrané filmy):
-     python fix_dub_sync.py --report D:\\MasekLab\\TrackForge\\reports\\dub_sync_report.json --only "Hot Rock" "Chaos Theory"
+     python fix_dub_sync.py --report D:\\TrackForge\\reports\\dub_sync_report.json --only "Film A" "Film B"
   2) ručně:
-     python fix_dub_sync.py --file "Y:\\Video Done\\Film (2000).mkv" --offset 3=-170
-     python fix_dub_sync.py --file "Y:\\Video Done\\Film (2000).mkv" --drop 4 --offset 3=-170
+     python fix_dub_sync.py --file "D:\\Filmy\\Film (2000).mkv" --offset 3=-170
+     python fix_dub_sync.py --file "D:\\Filmy\\Film (2000).mkv" --drop 4 --offset 3=-170
      python fix_dub_sync.py --file "..." --keep-one-cz
 
   --offset IDX=MS  : změřený posun stopy IDX (index z reportu, např. [3]) v ms; oprava ho odečte

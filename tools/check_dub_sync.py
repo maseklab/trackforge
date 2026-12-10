@@ -7,10 +7,10 @@ Měří se ruchy a hudba, které má dabing obvykle stejné jako originál. Ře�
 Soubory se jen čtou, nic se v nich nemění.
 
 Použití:
-  python check_dub_sync.py "Y:\\Video Done" --out D:\\MasekLab\\TrackForge\\reports
-  python check_dub_sync.py "Y:\\Filmy" --since-days 60 --jobs 3
-  python check_dub_sync.py "Y:\\Video Done" --only "Hot Rock" "Chaos Theory" --points 16
-  python check_dub_sync.py "Y:\\Filmy" --out reports\\filmy --jobs 3 --resume   (dlouhý běh: navazuje po přerušení)
+  python check_dub_sync.py "D:\\Filmy" --out D:\\TrackForge\\reports
+  python check_dub_sync.py "D:\\Filmy" --since-days 60 --jobs 3
+  python check_dub_sync.py "D:\\Filmy" --only "Film A" "Film B" --points 16
+  python check_dub_sync.py "D:\\Filmy" --out reports\\filmy --jobs 3 --resume   (dlouhý běh: navazuje po přerušení)
   python check_dub_sync.py --recheck reports\\filmy\\dub_sync_report.json --deep --out reports\\filmy_hloubkova
      (hloubková kontrola jen filmů NELZE OVĚŘIT / NEJISTÉ: basy, časování řeči, L−R, bez středu, plný mix)
 
