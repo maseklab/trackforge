@@ -40,11 +40,27 @@ def main():
                 all(k in f0["audio"][0] for k in ("idx", "mkv_id", "lang_raw", "codec", "channels", "is_default", "is_ad", "is_comm"))
                 and "subs" in f0 and "mkv_v" in f0 and f0["duration"])
     good, badf = os.path.join(sync, "good_24.mkv"), os.path.join(sync, "bad_pal24.mkv")
+    # known solution −3.3333 s; the encoder's 256 samples of the dub (raw AC-3) and the start of the good file at −5 ms
+    # make it −3.3386 s exactly (CLAUDE.md 8.5 point 13a) – anchors see the difference
     rc, data, err = cli("verify", good, badf, "--tempo", "0.96", "--delay", "-3.3335")
-    c.check("C1 verify of the known solution passes (7 of 7 points within 80 ms)",
-            rc == 0 and data and data["passed"] and data["checks"][0]["ok"] == 7, err[-300:])
-    rc, data, err = cli("verify", good, badf, "--tempo", "0.96", "--delay", "-2.8")
-    c.check("C2 verify of a wrong delay (0.5 s off) fails", rc == 0 and data and data["passed"] is False)
+    ch = data["checks"][0] if rc == 0 and data and data.get("checks") else {}
+    c.check("C1 verify of the known solution passes: anchors agree, residual −5.1 ms (±1 ms)",
+            rc == 0 and data and data["passed"] and data["rule"] == "anchors" and ch.get("ok", 0) >= 20
+            and ch.get("median") is not None and abs(ch["median"] + 0.0051) < 0.001, str(ch.get("median")) + err[-300:])
+    rc, data, err = cli("verify", good, badf, "--tempo", "0.96", "--delay", "-3.3335", "--rule", "legacy")
+    c.check("C1b --rule legacy: as up to 0.35.0-dev.2 (7 of 7 points within 80 ms)",
+            rc == 0 and data and data["passed"] and data["rule"] == "legacy" and data["checks"][0]["ok"] == 7, err[-300:])
+    rc, data, err = cli("verify", good, badf, "--tempo", "0.96", "--delay", "-2.5")
+    c.check("C2 verify of a wrong delay (0.84 s off) fails (residual above 0.5 s)",
+            rc == 0 and data and data["passed"] is False and data["checks"][0]["reason"] == "offset", str(data and data.get("checks", [{}])[0].get("reason")))
+    rc, data, err = cli("verify", good, badf, "--tempo", "0.96", "--delay", "-3.3386", "--add", "2")
+    roles = [x["role"] for x in data["checks"]] if rc == 0 and data else []
+    c.check("C3 verify --add: the Czech track of the dub is checked too (reference + added, both pass)",
+            roles == ["reference", "added"] and data["passed"] and data["added"] == [{"idx": 2, "lang": "cze", "same_lang_good": None}],
+            str(data and [(x["role"], x["passed"], x["reason"]) for x in data.get("checks", [])]))
+    rc, data, err = cli("solve", good, badf, "--add", "9")
+    c.check("C4 solve --add of a track that is not there: error added_track_not_found",
+            rc == 1 and data and data["ok"] is False and "added_track_not_found" in data["error"]["message"], str(data)[:200])
     rc, data, err = cli("solve", os.path.join(a.work, "missing.mkv"), badf)
     c.check("D1 missing file: error as JSON, exit code 1", rc == 1 and data and data["ok"] is False and data["error"]["code"], err[-200:])
     for cmd in (["probe"], ["roles"], ["dts", "scan"]):

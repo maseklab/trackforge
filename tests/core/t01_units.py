@@ -13,8 +13,9 @@ from tfcheck import REPO, Checker, args
 
 import trackforge_core
 from trackforge_core import dsp, dts, roles, texts
-from trackforge_core.measure import Signal
-from trackforge_core.verify import Rule
+from trackforge_core.measure import Point, Signal, channel_mixes
+from trackforge_core.sync import added_pairs
+from trackforge_core.verify import RULE_ADDED, RULE_ANCHORS, Rule, anchor_points, find_drift, find_jumps
 
 
 def main():
@@ -121,12 +122,64 @@ def main():
     c.check("C10 tempo names (cs) as in the desktop app", texts.tempo_name("25>23.976") == "25 -> 23.976 FPS (Zpomalení)"
             and texts.tempo_name("nonstandard") == "Nestandardní tempo")
 
-    # --- interfaces for later versions ---------------------------------------------------------------------------------
-    c.check("D1 Signal: dev.2 has only the full mix; no_center is refused (comes with dev.3)",
-            Signal().mix == "full" and _raises(lambda: Signal(mix="no_center"), ValueError))
+    # --- measurement of 0.35.0-dev.3 (CLAUDE.md 8.5) ----------------------------------------------------------------
+    c.check("D1 Signal: mixes full / no_center / side / auto, others refused",
+            Signal().mix == "full" and all(Signal(mix=m).mix == m for m in ("no_center", "side", "auto"))
+            and _raises(lambda: Signal(mix="center"), ValueError))
     c.check("D2 Rule legacy: 40 s, 8 points, 5–95 %, 80 / 120 ms, 4 points, 75 %",
             (Rule().window, Rule().points, Rule().span, Rule().tolerance(Signal()), Rule().tolerance(Signal(feature="onset")),
              Rule().min_points, Rule().min_share) == (40.0, 8, (0.05, 0.95), 0.08, 0.12, 4, 0.75))
+    ra, rd = RULE_ANCHORS, RULE_ADDED
+    c.check("D3 rules anchors / added: 20 s (60 s when few), PSR 8, ±40 ms, 5 / 3 anchors, 75 %, median 0.5 / 0.08 s, "
+            "jump 0.15 s, drift 0.04 s, 2 thirds",
+            (ra.window, ra.long_window, ra.min_quality, ra.tol, ra.min_points, ra.min_share, ra.max_median, ra.max_jump,
+             ra.max_drift, ra.min_thirds, ra.anchors) == (20.0, 60.0, 8.0, 0.04, 5, 0.75, 0.5, 0.15, 0.04, 2, True)
+            and (rd.min_points, rd.max_median, rd.long_window, rd.anchors) == (3, 0.08, 60.0, True))
+    c.check("D4 number of anchors: one per 40 s, 24 to 60",
+            [anchor_points(d) for d in (180, 1600, 2400, 7200)] == [24, 40, 60, 60])
+    rng = np.random.default_rng(3)
+    base = np.maximum(0, rng.standard_normal(4000)) ** 2
+    rate = 200.0
+    shifted = np.interp(np.arange(4000) - 7.3, np.arange(4000), base)
+    off, psr, _r = dsp.xcorr_peak(shifted, base, rate)
+    _o2, psr_noise, _r2 = dsp.xcorr_peak(rng.standard_normal(4000), rng.standard_normal(4000), rate)
+    c.check(f"D5 xcorr_peak: shift 7.3 steps found as {off * rate:.2f}, PSR {psr:.0f} (noise {psr_noise:.1f} < 8)",
+            abs(off * rate - 7.3) < 0.35 and psr >= 8 and psr_noise < 8)
+    x = rng.standard_normal(80000)
+    w_off, w_r = dsp.wave_peak(np.roll(x, 13), x, 8000, center=0.0017)
+    tone = np.sin(2 * np.pi * 440 * np.arange(80000) / 8000)
+    t_off, _t_r = dsp.wave_peak(np.roll(tone, 13), tone, 8000, center=0.0017)
+    c.check(f"D6 wave_peak: shift of 13 samples found as {w_off * 8000:.2f} (r {w_r:.2f}); a held tone is not refined",
+            w_off is not None and abs(w_off * 8000 - 13) < 0.2 and w_r > 0.9 and t_off is None)
+    six = rng.standard_normal((100, 6))
+    mx = channel_mixes(six)
+    same = rng.standard_normal((100, 1))
+    mono_st = channel_mixes(np.hstack([same, same]))
+    c.check("D7 mixes: no_center leaves out channel 2 (FC), L−R only for a stereo with stereo content",
+            np.allclose(mx["no_center"], six[:, [0, 1, 3, 4, 5]].sum(axis=1)) and "side" in mx
+            and "side" not in mono_st and "no_center" not in mono_st)
+
+    def pts(offs):
+        return [Point(pct=0.03 + 0.94 * i / (len(offs) - 1), t_good=10.0 + 30.0 * i, window=20.0, offset=o) for i, o in enumerate(offs)]
+    jumps = find_jumps(pts([0.0] * 10 + [0.1] * 10), RULE_ANCHORS)
+    scatter = find_jumps(pts(list(rng.uniform(-0.6, 0.6, 20))), RULE_ANCHORS)
+    c.check(f"D8 jumps: +100 ms in the middle found ({jumps[0]['size'] * 1000 if jumps else None} ms at "
+            f"{jumps[0]['pct'] if jumps else None}), scattered places are no consistent jump",
+            len(jumps) == 1 and abs(jumps[0]["size"] - 0.1) < 1e-9 and jumps[0]["consistent"] and abs(jumps[0]["pct"] - 0.5) < 0.05
+            and not any(j["consistent"] for j in scatter))
+    ramp = pts(list(np.linspace(0.0, 0.1, 20)))
+    step = pts([0.0] * 10 + [0.1] * 10)
+    d_ramp = find_drift(ramp, find_jumps(ramp, RULE_ANCHORS), 0.04)
+    d_step = find_drift(step, find_jumps(step, RULE_ANCHORS), 0.04)
+    c.check(f"D9 drift: a ramp of 100 ms = {d_ramp * 1000:.0f} ms, a jump is no drift ({d_step * 1000:.1f} ms)",
+            0.06 < d_ramp < 0.11 and d_step < 0.005)
+    kept = [{"idx": 1, "lang_raw": "eng", "channels": 6}, {"idx": 2, "lang_raw": "cze", "channels": 2, "is_comm": 1},
+            {"idx": 3, "lang_raw": "cze", "channels": 6}, {"idx": 4, "lang_raw": "cze", "channels": 2}]
+    added = [{"idx": 5, "lang_raw": "cze", "channels": 2}, {"idx": 6, "lang_raw": "und", "channels": 2},
+             {"idx": 7, "lang_raw": "slo", "channels": 2}]
+    ap_ = added_pairs("g.mkv", "b.mkv", kept, added)
+    c.check("D10 added tracks: counterpart = the best kept track of the same language (no commentary), none for und",
+            [(t.idx, t.lang, s_.idx if s_ else None) for t, s_ in ap_] == [(5, "cze", 3), (6, "und", None), (7, "slo", None)])
 
     # --- DTS ------------------------------------------------------------------------------------------------------
     k = dts.dts_kind

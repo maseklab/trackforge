@@ -19,9 +19,11 @@ python -m trackforge_core [options] <command> ...
 
   probe FILE...                         tracks of files as the desktop app reads them
   roles PATH... [--no-audio]            commentary and audio description among the audio tracks
-  solve GOOD BAD [--points 5|10|15|25] [--mode classic|envelope|optical]
+  solve GOOD BAD [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
+                [--add IDX...] [--keep-good IDX...] [--no-fps]
                                         tempo and delay of a dub + verification over the whole film
-  verify GOOD BAD --tempo T --delay D [--mode classic|envelope]
+  verify GOOD BAD --tempo T --delay D [--mode classic|envelope] [--rule anchors|legacy]
+                [--add IDX...] [--keep-good IDX...]
                                         verification of a given tempo and delay
   dts scan PATH... [--report DIR] [--all]   DTS cores: how many files, how big, how much space is saved
   dts verify PATH...                    DTS cores: full proof (reads whole files)
@@ -29,6 +31,11 @@ python -m trackforge_core [options] <command> ...
                                         DTS cores: remove the separate core after the proof and check
 
 solve / verify:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe index), otherwise chosen automatically
+                 --rule                         anchors (default) or legacy (8 windows of 40 s as up to 0.35.0-dev.2)
+                 --add IDX...                   tracks of BAD that will be added: each is checked against GOOD
+                 --keep-good IDX...             tracks kept from GOOD (a track of the same language is checked
+                                                against the added one); default all audio tracks of GOOD
+                 --no-fps                       do not use the frame rates of the videos (solve)
 roles / dts:     --no-recursive                 folders are otherwise searched for .mkv recursively
 Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool paths (otherwise PATH)
                  --lang cs|en (text fields), --progress (percent on stderr), --pretty, --out FILE,
@@ -80,8 +87,8 @@ The sync model is `t_good = delay + t_dub / tempo` (seconds; a positive delay pl
 
 | `status` | Meaning |
 |---|---|
-| `verified` | the verification over the whole film passed |
-| `unverified` | the verification did not pass: refuse the result or let a person decide |
+| `verified` | the verification over the whole film passed, and so did the check of every added track |
+| `unverified` | the verification did not pass: refuse the result or let a person decide; `message.reason` says why (see below, `added` = an added track does not fit, with the failed checks in `message.checks`); `message.refined` = `true` when the delay is the median of the few clear places that agree (a better suggestion than the radar) |
 | `optical_unverified` | optical mode (picture cuts), not verified by sound |
 | `refused_cut` | a jump in the delay (different cut); `message`: `offset_before`, `offset_after`, `around_pct` |
 | `refused_parts` | too few consistent measurements; `message`: `valid`, `points` |
@@ -89,17 +96,27 @@ The sync model is `t_good = delay + t_dub / tempo` (seconds; a positive delay pl
 Further `tempo`, `delay`, `drift`, `source` (`prescan` = a standard frame rate conversion, `radar`), `candidate`
 (`1:1`, `25>23.976`, `24>23.976`, `25>24`, `23.976>25`, `24>25`, `23.976>24`, `nonstandard`), `method`,
 `verification`, `radar` (`all`, `valid`, `win_sec`, `points`, `kind`, `cut_suspect`), `durations`, `pair` (`good`,
-`bad`, `lang`).
+`bad`, `lang`, `lang_bad`), `rule`, `fps` (`good`, `bad` or `null`) and `added[]` (`idx`, `lang`, `same_lang_good`).
 
-`verification` (`verify` returns it at the top level): `passed` and `checks[]` with `role` (`reference` = the pair the
-sync was measured on), `rule` (`legacy`), `passed`, `tol`, `ok`, `measured`, `median`, `jumps` and `points[]`
-(`pct`, `t_good`, `window`, `offset` = difference from the model in seconds or `null`, `quality`, `method`, `psr`,
-`counted`, `note`).
+`verification` (`verify` returns it at the top level): `passed` and `checks[]`:
+
+| Field | Meaning |
+|---|---|
+| `role` | `reference` = the pair the sync was measured on; `added` = an added track against the reference track of the good file; `dub_vs_dub` = against a track of the same language kept from the good file |
+| `rule` | `anchors`, `anchors_added` or `legacy` |
+| `passed`, `reason` | why it failed: `few_anchors`, `jump`, `inconsistent`, `drift`, `spread`, `offset` (see Measuring) |
+| `ok`, `measured`, `total` | clear places that agree / clear places / places measured (`legacy`: points within the tolerance / measured points) |
+| `median`, `tol` | median difference from the model of the places that agree (s), tolerance around it |
+| `jumps[]` | `pct`, `t`, `before`, `after`, `size` (s), `n_before`, `n_after`, `consistent` (both parts agree inside) |
+| `limits` | the limits of the rule, the measured `drift` (s) and `long_window` / `long_used` when the long windows were used |
+| `track` | ffprobe index of the checked track of the dub file |
+| `points[]` | `pct`, `t_good`, `window`, `offset` (difference from the model in seconds or `null`), `quality`, `psr`, `method` (measured signal: `no_center`, `side`, `full`, `noise`, `…+wave` = refined by the waveform), `counted`, `note` (`low_psr`, `read_error`, `silence`, `before_start`), `extra` (all signals of the place) |
 
 Events (`events[]`, field `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
-`prescan.rejected`, `prescan.none`, `verify.result`, `radar.point`, `measure.error`, `radar.cut_suspect`,
-`radar.stable`, `radar.rescue`, `tempo.candidates`, `tempo.nonstandard`, `candidate`, `solve.chosen`. The desktop app
-writes its log from exactly these events.
+`prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (label `added` for
+added tracks), `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`, `tempo.same_fps`,
+`tempo.candidates`, `tempo.nonstandard`, `tempo.fallback_1to1`, `candidate`, `solve.chosen`. The desktop app writes
+its log from exactly these events.
 
 ### `dts scan`, `dts verify`, `dts merge`
 
@@ -157,19 +174,43 @@ from trackforge_core.measure import Track
 ctx = Ctx(tools=Tools.find(ffmpeg=r"C:\ffmpeg\bin\ffmpeg.exe"), cancel=lambda: stop_requested,
           progress=lambda x: print(f"{x:.0%}"), on_event=print)
 tracks, result, duration = roles.analyze_file(ctx, "movie.mkv")
-sol = sync.solve_sync(ctx, Track("good.mkv", 1), Track("dub.mkv", 1), dur_good, dur_dub,
-                      sync.SolveOptions(mode="envelope"))
+good, dub = Track("good.mkv", 1, 6, "eng"), Track("dub.mkv", 1, 2, "cze")
+sol = sync.solve_sync(ctx, good, dub, dur_good, dur_dub, sync.SolveOptions(mode="envelope"),
+                      fps=(23.976, 25.0), added=[(Track("dub.mkv", 2, 2, "slo"), None)])
 report = dts.scan(ctx, ["/movies"])
 ```
 
 Cancelling raises `trackforge_core.Cancelled` and stops the running tool; a failed tool raises `ToolError`.
 
-## Measuring: prepared for the next versions
+## Measuring (since 0.35.0-dev.3)
 
-The measurement is split into three parts, so that a later version changes one of them without changing the callers:
+**Exact reading.** Every measured piece is read on the timeline of the container, as `mkvmerge --sync` sees it:
+FFmpeg seeks a few seconds earlier and the rest is cut off after decoding (its seek alone can land tens of ms off,
+in an MKV without video even ~200 ms), the start of the file is taken into account (a track with CodecDelay moves it
+by −5.333 ms) and a track that starts later gets silence in front (the first packet decides, not `start_time`).
 
-| Part | Now | Planned |
+**Anchors.** The verification measures many short windows (20 s, one per 40 s of the film, 24 to 60) and only places
+with a clear match count: PSR (peak minus median over the standard deviation of the correlation outside ±0.3 s) of 8
+and more; noise is 3–5. Each place compares several signals at 200 values per second and the clearest one wins:
+
+| Signal | What | When |
 |---|---|---|
-| `Signal` – what is measured | `mix="full"` (all channels mixed to mono), `feature="raw"` or `"onset"` | measuring without the centre channel (`no_center`, `side`, `auto`) |
-| `Rule` – when a verification passes | `legacy`: 8 windows of 40 s, 80 / 120 ms, at least 75 % of the measured points | anchors with a robust quality (`psr`, `min_quality`); weak points do not count (`counted`, `note`) |
-| `Check` – which pair of tracks is verified | `reference` | also the added track (`added`) and dub against dub (`dub_vs_dub`); jumps in `jumps` |
+| `no_center` | all channels except the centre (dialogue) | 5.1 / 7.1 in both files |
+| `side` | L − R | stereo with stereo content in both files |
+| `full` | all channels | the same language, or nothing else is there |
+| `noise` | energy 1.5–3.9 kHz × spectral flatness: laughter, applause | always |
+
+When the waveforms of the winning signal agree (the same recording, r ≥ 0.4, one clear peak), the place is refined
+to a fraction of a millisecond (`…+wave`). When short windows find too few clear places (a mono sitcom with music only
+at the start and the end), the same places are measured again with 60 s windows and the clearer result counts.
+
+| Rule | Passes when |
+|---|---|
+| `anchors` (the reference pair) | at least 5 clear places, 75 % of them within ±40 ms of their median, in at least 2 thirds of the film, median within 0.5 s, no jump above 150 ms (60 ms and more is reported), no drift above 40 ms along the film (a wrong tempo); the median refines the delay |
+| `anchors_added` (an added track) | the same with at least 3 places and the median within 80 ms (the sync is already known) |
+| `legacy` | 8 windows of 40 s, 80 / 120 ms, at least 75 % of the measured points (as up to 0.35.0-dev.2) |
+
+**Decision.** The same frame rate of both videos means no conversion: phase 0 is skipped and only 1:1 is tried. When
+no tempo candidate passes, 1:1 stays the suggestion – never another tempo. A frame rate conversion found by phase 0
+but not confirmed stays the suggestion when the radar does not verify anything either. Every track added from the
+dub file is checked after the reference pair passed; when one does not fit, the result is `unverified`.

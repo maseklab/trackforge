@@ -5134,16 +5134,50 @@ class TrackForgeApp:
         return "envelope" if "Obálkový" in mode_str else "classic"
 
     def log_verification(self, check, label=""):
-        """Protokol kontrolního měření (check = slovník CheckResult z jádra)."""
+        """Protokol kontrolního měření (check = slovník CheckResult z jádra). Pravidlo „legacy“ jako do 0.35.0-dev.2,
+        kotvy (od 0.35.0-dev.3): jednoznačná místa s kvalitou PSR, měřený signál, medián, skoky a důvod."""
         tol = check["tol"]
-        self.log(f"   🔍 KONTROLNÍ MĚŘENÍ {label}(tolerance ±{tol*1000:.0f} ms):")
+        if not str(check.get("rule", "")).startswith("anchors"):
+            self.log(f"   🔍 KONTROLNÍ MĚŘENÍ {label}(tolerance ±{tol*1000:.0f} ms):")
+            for p in check["points"]:
+                if p["offset"] is None:
+                    self.log(f"      {int(p['pct']*100):3d} %  ...  nelze změřit")
+                else:
+                    mark = "✅" if abs(p["offset"]) <= tol else "❌"
+                    self.log(f"      {int(p['pct']*100):3d} %  {mark} odchylka {p['offset']*1000:+7.0f} ms (kvalita {p['quality']:.2f}, {p['method']})")
+            self.log(f"   -> Sedí {check['ok']} z {check['measured']} měřitelných bodů -> {'OVĚŘENO' if check['passed'] else 'NEOVĚŘENO'}")
+            return
+        lim = check.get("limits") or {}
+        role = tfc_texts.check_role_text(check.get("role"), "cs")
+        track = f" [{check['track']}]" if check.get("role") != "reference" and check.get("track") is not None else ""
+        self.log(f"   🔍 KONTROLNÍ MĚŘENÍ {label}– {role}{track}: místa po {lim.get('window', 20):.0f} s, platí jen jednoznačná "
+                 f"(PSR ≥ {lim.get('min_psr') or 8:.0f}), tolerance ±{tol*1000:.0f} ms kolem mediánu")
+        med = check.get("median")
+        why_none = {"read_error": "chyba čtení", "silence": "ticho", "before_start": "před začátkem stopy"}
         for p in check["points"]:
+            pct = int(round(p["pct"] * 100))
             if p["offset"] is None:
-                self.log(f"      {int(p['pct']*100):3d} %  ...  nelze změřit")
+                self.log(f"      {pct:3d} %  ...  nelze změřit ({why_none.get(p.get('note'), p.get('note') or '?')})")
+            elif not p.get("counted", True):
+                self.log(f"      {pct:3d} %   ·  nejednoznačné (PSR {p.get('psr') or 0:.1f})")
             else:
-                mark = "✅" if abs(p["offset"]) <= tol else "❌"
-                self.log(f"      {int(p['pct']*100):3d} %  {mark} odchylka {p['offset']*1000:+7.0f} ms (kvalita {p['quality']:.2f}, {p['method']})")
-        self.log(f"   -> Sedí {check['ok']} z {check['measured']} měřitelných bodů -> {'OVĚŘENO' if check['passed'] else 'NEOVĚŘENO'}")
+                mark = "✅" if med is not None and abs(p["offset"] - med) <= tol else "❌"
+                self.log(f"      {pct:3d} %  {mark} {p['offset']*1000:+8.1f} ms (PSR {p.get('psr') or 0:.1f}, "
+                         f"{tfc_texts.signal_name(p.get('method'), 'cs')})")
+        if lim.get("long_window"):
+            self.log(f"   -> Jednoznačných míst bylo málo, stejná místa změřena ještě po {lim['long_window']:.0f} s "
+                     f"(odtud {lim.get('long_used', 0)} míst).")
+        med_txt = f", medián {med*1000:+.1f} ms" if med is not None else ""
+        self.log(f"   -> Sedí {check['ok']} z {check['measured']} jednoznačných míst (změřeno {check.get('total', 0)}){med_txt} "
+                 f"-> {'OVĚŘENO' if check['passed'] else 'NEOVĚŘENO'}")
+        for j in check.get("jumps") or []:
+            if not j.get("consistent", True):
+                continue            # rozházená místa, ne skok – důvod „neshodují se“ to řekne
+            over = lim.get("max_jump") is not None and abs(j["size"]) > lim["max_jump"]
+            self.log(f"   -> ⚠️ Skok v posunu {j['size']*1000:+.0f} ms kolem {j['pct']*100:.0f} % filmu "
+                     f"({j['before']*1000:+.0f} -> {j['after']*1000:+.0f} ms)" + (" – nad mezí" if over else " – pod mezí, jen hlásím"))
+        if not check["passed"]:
+            self.log(f"   -> ❌ Důvod: {tfc_texts.verify_reason_text(check, 'cs')}")
 
     def log_core_event(self, ev):
         """Události jádra → řádky logu (stejné texty jako před přesunem do jádra) a lišta průběhu."""
@@ -5157,11 +5191,20 @@ class TrackForgeApp:
         elif c == "prescan.found":
             self.log(f"   -> 🎯 Nalezen převod [{name(ev['candidate'])}] (metoda {ev['method']}), předběžný posun {ev['delay']:.3f} s. Ověřuji po celé délce...")
         elif c == "verify.result":
-            self.log_verification(ev["check"], f"[{name(ev['label'])}] " if ev.get("label") else "")
+            lbl = ev.get("label") or ""
+            self.log_verification(ev["check"], "" if not lbl or lbl == "added" else f"[{name(lbl)}] ")
+        elif c == "prescan.same_fps":
+            self.log(f"   -> Obě videa mají stejné snímkování ({ev['fps']:.3f} FPS): poměr délek {ev['ratio']:.4f} neznamená převod, 0. fázi vynechávám.")
+        elif c == "prescan.fallback":
+            self.log(f"   -> ⚠️ Radar nic neověřil – jako návrh zůstává převod [{name(ev['candidate'])}] z 0. fáze.")
+        elif c == "tempo.same_fps":
+            self.log(f"   -> Obě videa mají stejné snímkování: zkouším jen tempo 1:1 (hrubé tempo {ev['raw_tempo']:.6f}).")
+        elif c == "tempo.fallback_1to1":
+            self.log("   -> Žádný kandidát se neověřil: jako návrh zůstává 1:1 (jiné tempo by dabing natáhlo).")
         elif c == "prescan.confirmed":
             self.log(f"   -> ✨ Převod potvrzen. Tempo {ev['tempo']:.6f}, posun {ev['delay']:.3f} s.")
         elif c == "prescan.rejected":
-            self.log("   -> ⚠️ Kontrolní měření převod nepotvrdilo, pokračuji klasickým radarem.")
+            self.log("   -> ⚠️ Kontrolní měření převod nepotvrdilo, zkouším ještě klasický radar.")
         elif c == "prescan.none":
             self.log("   -> Žádný standardní převod se nepotvrdil, pokračuji klasickým radarem.")
         elif c == "measure.error":
@@ -5226,11 +5269,20 @@ class TrackForgeApp:
             # Měření a rozhodnutí ve společném jádře: 0. fáze (standardní převody s nataženým dabingem),
             # původní radar s pojistkami (záchranný sken, skok v posunu), kandidáti tempa, kontrolní měření.
             # ---------------------------------------------------------------
-            good_t = tfc_measure.Track(file_good, idx_g_ref)
-            bad_t = tfc_measure.Track(file_bad, idx_b_ref)
+            # Společná stopa s počtem kanálů a jazykem (kotvy měří bez středu a podle jazyka), stopy přidávané z dabingu
+            # (každá se ověří proti kvalitnímu souboru – 8.5 bod 3) a snímkování obou videí (stejné = jen 1:1)
             try:
+                tg_all = self.get_tracks(file_good)["audio"]
+                tb_all = self.get_tracks(file_bad)["audio"]
+                ga = next((t for t in tg_all if t["idx"] == idx_g_ref), {"idx": idx_g_ref})
+                ba = next((t for t in tb_all if t["idx"] == idx_b_ref), {"idx": idx_b_ref})
+                good_t = tfc_sync.track_of(file_good, ga)
+                bad_t = tfc_sync.track_of(file_bad, ba)
+                added = tfc_sync.added_pairs(file_good, file_bad, sel_good_aud, sel_bad_aud)
+                fps = (self.get_video_fps(file_good), self.get_video_fps(file_bad))
                 sol = tfc_sync.solve_sync(self.core_ctx(), good_t, bad_t, dur_g, dur_b,
-                                          tfc_sync.SolveOptions(points=num_points, mode=self.radar_mode_code(mode_str)))
+                                          tfc_sync.SolveOptions(points=num_points, mode=self.radar_mode_code(mode_str)),
+                                          fps=fps, added=added)
             except CoreCancelled:
                 raise CancelException()
             rd = sol.radar
@@ -5255,8 +5307,25 @@ class TrackForgeApp:
                 self.log("   ⚠️ Optický režim: výsledek nebyl ověřen zvukem. Zkontrolujte poslechem!")
             elif not verification.passed:
                 ref = verification.reference
-                msg = (f"Kontrolní měření NEPOTVRDILO synchronizaci (sedí {ref.ok} z {ref.measured} bodů). "
-                       f"Výsledek by pravděpodobně nebyl synchronní.")
+                if (sol.message or {}).get("reason") == "added":
+                    parts = []
+                    for chk in verification.checks:
+                        if chk.role == "reference" or chk.passed:
+                            continue
+                        t = next((x for x in sel_bad_aud if x["idx"] == chk.track), {})
+                        parts.append(f"stopa [{chk.track}] {t.get('lang_raw', 'und').upper()} "
+                                     f"({tfc_texts.check_role_text(chk.role, 'cs')}): {tfc_texts.verify_reason_text(chk.to_dict(), 'cs')}")
+                    msg = ("Společná stopa sedí, ale přidávaná stopa z dabingu NESEDÍ – " + "; ".join(parts) +
+                           ". Výsledek by pravděpodobně nebyl synchronní.")
+                elif str(ref.rule).startswith("anchors"):
+                    msg = (f"Kontrolní měření NEPOTVRDILO synchronizaci: {tfc_texts.verify_reason_text(ref.to_dict(), 'cs')}. "
+                           f"Výsledek by pravděpodobně nebyl synchronní.")
+                    if (sol.message or {}).get("refined"):
+                        msg += (f" Navržený posun {sol.delay * 1000:+.0f} ms je upřesněný podle {ref.measured} jednoznačných "
+                                f"míst, která se shodují – před použitím ho zkontrolujte poslechem.")
+                else:
+                    msg = (f"Kontrolní měření NEPOTVRDILO synchronizaci (sedí {ref.ok} z {ref.measured} bodů). "
+                           f"Výsledek by pravděpodobně nebyl synchronní.")
                 self.log(f"❌ {msg}")
                 if not interactive:
                     return False
@@ -5658,6 +5727,16 @@ class TrackForgeApp:
                         self.log(f"❌ [{i+1}/{total}] Chybí zvukové stopy, přeskakuji.")
                         err_count += 1
                         self._update_batch_row_status(i, "❌ Chybí zvuk")
+                        continue
+
+                    # Dávka chce dabing v daném jazyce: soubor bez takové stopy je chyba, ne „hotovo“ bez dabingu
+                    # (Cavalier Years – zdroj měl jen ruštinu a angličtinu; CLAUDE.md 8.5 bod 8)
+                    if not want_all_bad_aud and wanted_aud_langs and not any(t['lang_raw'] in wanted_aud_langs for t in t_bad['audio']):
+                        langs_txt = ", ".join(x.upper() for x in wanted_aud_langs)
+                        self.log(f"❌ [{i+1}/{total}] '{os.path.basename(b_file)}' nemá zvukovou stopu v jazyce {langs_txt} – "
+                                 f"výstup by byl bez dabingu, přeskakuji.")
+                        err_count += 1
+                        self._update_batch_row_status(i, "❌ Chybí dabing")
                         continue
 
                     gi, bi = auto_pick_reference_pair(t_good['audio'], t_bad['audio'])

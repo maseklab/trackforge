@@ -40,16 +40,21 @@ project uses Semantic Versioning.
 - Command line `python -m trackforge_core` (`probe`, `roles`, `solve`, `verify`, `dts`) with JSON output, result codes and Czech or English texts – see `docs/core.md`.
 - Desktop app: new tab "DTS cores": finds movies where the DTS core is stored a second time as a separate track next to DTS-HD (HandBrake does this), shows how many files it is and how much space a merge saves, and saves the analysis as Markdown, CSV and JSON. The separate core is removed only after a bit-exact proof; the result is checked frame by frame against the original and goes into a new file or replaces the original.
 - DTS cores: in a file with several cores only those that pass the proof are removed, and a core with the same sound but shifted in time is reported with the size of the shift and left in place.
+- Sync: every audio track added from the dub file is checked too – against the good file and against a kept track of the same language. A track that does not fit (shifted or cut) stops the result instead of being muxed out of sync.
 
 ### Changed
 - The desktop app no longer needs SciPy: the core does the same computation with numpy. SciPy is only used by the tests (`tests/requirements.txt`).
+- Sync verification by anchors: many short windows, and only places with a clear match count – music, effects and laughter; dialogue is left out (5.1 without the centre channel, stereo L−R). A correct dub in another language is no longer refused, the delay is refined to milliseconds, and jumps in the delay are reported from 60 ms (above 150 ms the result is refused). When only a few clear places agree, their delay is offered for a check by ear.
+- Measured pieces are read exactly on the timeline of the MKV (codec delay of the track, a track that starts later, inexact FFmpeg seeking), so the measured delay matches what mkvmerge applies.
+- When both videos have the same frame rate, only tempo 1:1 is tried, and when no tempo is confirmed, 1:1 stays the suggestion (another tempo would stretch the dub).
+- Batch: a dub file without an audio track in the wanted language is reported as an error instead of giving an output without the dub.
 
 ### Fixed (compared to MKV Master Suite v35)
 - PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
   reliably instead of by chance.
 - 25 → 24 and 25 → 23.976 are no longer confused; the closest conversions are checked by measurement.
 - A jump in the delay (different cut) is detected and refused instead of being stretched or silently ignored.
-- New check of the finished sync at 8 points across the whole movie; unconfirmed results are refused in batch mode.
+- New check of the finished sync across the whole movie; unconfirmed results are refused in batch mode.
 - An FFmpeg error is no longer treated as success; unmeasurable windows no longer count as a 0.000 s delay.
 - Removing duplicate or empty subtitles no longer turns a cover image attachment into a video track; such existing
   tracks are removed by the junk cleaner.

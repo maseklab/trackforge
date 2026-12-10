@@ -1,6 +1,8 @@
 """Generates synthetic test pairs (quality file + dub source) with a KNOWN correct answer.
 
 Every case has a known tempo and delay, so the sync engine can be checked automatically.
+The Czech track of a dub source shares the "music and effects" with the English one (as a real dub does) and has
+its own "speech" on top – since 0.35.0-dev.3 the added track is checked against the good file too (CLAUDE.md 8.5).
 Requires: ffmpeg, mkvmerge, numpy, scipy.
 
 Usage:  python make_media.py <output_folder>
@@ -17,6 +19,7 @@ from scipy.io import wavfile
 SR = 48000
 DUR = 720  # 12 minutes is enough to see drift, short enough to run quickly
 NTSC = 24000 / 1001
+MEDIA_VERSION = "2"   # 2 = Czech track with the shared bed (0.35.0-dev.3); a different version is built again
 
 
 def run(cmd):
@@ -37,7 +40,13 @@ def make_audio(out_dir):
     y = x * env
     y = y / np.max(np.abs(y)) * 0.8
     wavfile.write(os.path.join(out_dir, "good_en.wav"), SR, (y * 32767).astype(np.int16))
-    cz = rng.standard_normal(n).astype(np.float32) * 0.1
+    # Czech: the same bed (music and effects) quieter + its own "speech" (noise with another envelope)
+    rng_cz = np.random.default_rng(11)
+    sp = np.convolve(rng_cz.standard_normal(n).astype(np.float32), np.ones(12) / 12, mode="same")
+    env_cz = np.repeat(rng_cz.uniform(0, 1, DUR * 10) ** 3, SR // 10)[:n]
+    sp = sp * np.convolve(env_cz, np.ones(2400) / 2400, mode="same")
+    cz = 0.6 * y + 0.5 * sp / max(1e-9, float(np.std(sp))) * float(np.std(y))
+    cz = cz / np.max(np.abs(cz)) * 0.8
     wavfile.write(os.path.join(out_dir, "cz_raw.wav"), SR, (cz * 32767).astype(np.int16))
     # cut variant: 0.8 s delay, 1.5 s missing at 60 %
     sr, g = wavfile.read(os.path.join(out_dir, "good_en.wav"))
@@ -94,6 +103,8 @@ def main(out_dir):
     run(["mkvmerge", "-q", "-o", p("cover_dupsubs.mkv"), p("good_2398.mkv"), "--language", "0:cze", p("a.srt"),
          "--language", "0:cze", p("b.srt"), "--attachment-mime-type", "image/jpeg", "--attach-file", p("cover.jpg")])
 
+    with open(p("media_version.txt"), "w", encoding="utf-8") as fh:
+        fh.write(MEDIA_VERSION + "\n")
     print("Expected results (tempo, delay):")
     print("  good_2398 + bad_one      -> 1.000000, -2.500 s")
     print(f"  good_2398 + bad_pal2398  -> {NTSC / 25:.6f}, {-3.2 * 25 / NTSC:.3f} s")

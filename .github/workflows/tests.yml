@@ -118,6 +118,7 @@ jobs:
           path: |
             ${{ runner.temp }}/tw/souhrn.txt
             ${{ runner.temp }}/tw/t*.txt
+            ${{ runner.temp }}/tw/t*.json
           retention-days: 14
           if-no-files-found: ignore
 
@@ -165,8 +166,8 @@ jobs:
           python -B -m compileall -q trackforge_core tests
           python scripts/bump_version.py --check
 
-      - name: Core tests t01, t02, t04
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04
+      - name: Core tests t01, t02, t04, t07
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04,t07
 
       - name: Summary
         if: ${{ !cancelled() }}
@@ -186,5 +187,6 @@ jobs:
           path: |
             ${{ runner.temp }}/tw/souhrn.txt
             ${{ runner.temp }}/tw/t*.txt
+            ${{ runner.temp }}/tw/t*.json
           retention-days: 14
           if-no-files-found: ignore

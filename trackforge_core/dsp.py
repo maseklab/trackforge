@@ -169,3 +169,105 @@ def radar_offset(ag, ab, envelope=False, sr=SR_MEASURE):
         return float((np.argmax(corr) - (len(env_b) - 1)) / 100.0)
     corr = correlate_full(ag, ab)
     return float((np.argmax(corr) - (len(ab) - 1)) / sr)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Anchors (0.35.0-dev.3, CLAUDE.md 8.5 points 1, 2, 15): a robust quality and millisecond resolution
+# ---------------------------------------------------------------------------------------------------
+ENV_STEP_FINE = 40         # onset envelope for anchors: 40 samples = 5 ms → 200 values per second
+
+
+def noise_envelope(x, sr=SR_MEASURE, step=ENV_STEP_FINE, nfft=256, band=(1500.0, 3900.0)):
+    """Laughter, applause and other noise: energy in 1.5–4 kHz × spectral flatness, as onsets (200 values per second).
+    Speech is tonal (low flatness), so the feature follows what both language versions share. None = too short."""
+    x = np.asarray(x, dtype=np.float64)
+    n_frames = (len(x) - nfft) // step
+    if n_frames < 20:
+        return None
+    idx = np.arange(nfft)[None, :] + step * np.arange(n_frames)[:, None]
+    sp = np.abs(np.fft.rfft(x[idx] * np.hanning(nfft)[None, :], axis=1)) ** 2 + 1e-9
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+    sel = (freqs >= band[0]) & (freqs <= band[1])
+    b = sp[:, sel]
+    flat = np.exp(np.mean(np.log(b), axis=1)) / np.mean(b, axis=1)
+    f = np.mean(b, axis=1) * flat
+    f = np.log1p(f / (np.median(f) + 1e-9))
+    return np.maximum(0, np.diff(f, prepend=f[0]))
+
+
+def xcorr_peak(sig_g, sig_b, rate, max_lag=1.5, exclude=0.3):
+    """Cross-correlation of two equally long features with a robust quality. Returns (offset_s, psr, r):
+    offset = how much later the content of sig_g is than in sig_b (positive = the dub has to be delayed more),
+    with parabolic interpolation of the peak (better than one step of the feature);
+    psr = (peak − median) / standard deviation of the correlation outside ±exclude around the peak – noise is
+    about 3–5, a reliable anchor 8 and more (whatever the length of the window or the kind of the signal);
+    r = normalised correlation of the whole window. (None, 0.0, 0.0) = nothing to measure."""
+    a = np.asarray(sig_g, dtype=np.float64)
+    b = np.asarray(sig_b, dtype=np.float64)
+    if len(a) < 20 or len(b) < 20:
+        return None, 0.0, 0.0
+    a = a - np.mean(a)
+    b = b - np.mean(b)
+    if not np.any(a) or not np.any(b):
+        return None, 0.0, 0.0
+    n = len(a) + len(b) - 1
+    nfft = next_fast_len(n)
+    c = np.fft.irfft(np.fft.rfft(a, nfft) * np.conj(np.fft.rfft(b, nfft)), nfft)
+    ml = max(1, min(int(max_lag * rate), len(a) - 1, len(b) - 1))
+    lags = np.concatenate([np.arange(0, ml + 1), np.arange(-ml, 0)])
+    vals = np.concatenate([c[:ml + 1], c[nfft - ml:]])
+    order = np.argsort(lags)
+    lags, vals = lags[order], vals[order]
+    k = int(np.argmax(vals))
+    peak = float(vals[k])
+    if peak <= 0:
+        return None, 0.0, 0.0
+    out = vals[np.abs(lags - lags[k]) > exclude * rate]
+    if len(out) < 10:
+        return None, 0.0, 0.0
+    sd = float(np.std(out))
+    psr = (peak - float(np.median(out))) / sd if sd > 0 else 99.0
+    d = 0.0
+    if 0 < k < len(vals) - 1:
+        y0, y1, y2 = float(vals[k - 1]), peak, float(vals[k + 1])
+        den = y0 - 2.0 * y1 + y2
+        if den < 0:
+            d = max(-0.5, min(0.5, 0.5 * (y0 - y2) / den))
+    r = peak / float(np.sqrt(np.sum(a * a) * np.sum(b * b)))
+    return (float(lags[k]) + d) / rate, float(psr), float(r)
+
+
+def wave_peak(sig_g, sig_b, sr, center, span=0.008, min_r=0.4):
+    """Millisecond refinement of an anchor (8.5 point 15): correlation of the waveforms themselves near `center`
+    (seconds, found from the envelope) with sub-sample interpolation. Only for two recordings of the same sound
+    (the same language, the same music and effects): r = normalised correlation at the peak must be ≥ min_r and the
+    peak must stand out (a periodic sound – a held note – gives several peaks a period apart: then None).
+    Returns (offset_s, r); offset as in xcorr_peak. (None, r) = not refined."""
+    a = np.asarray(sig_g, dtype=np.float64)
+    b = np.asarray(sig_b, dtype=np.float64)
+    n = min(len(a), len(b))
+    if n < sr:
+        return None, 0.0
+    a = a[:n] - np.mean(a[:n])
+    b = b[:n] - np.mean(b[:n])
+    norm = float(np.sqrt(np.sum(a * a) * np.sum(b * b)))
+    if norm <= 0:
+        return None, 0.0
+    nfft = next_fast_len(2 * n - 1)
+    c = np.fft.irfft(np.fft.rfft(a, nfft) * np.conj(np.fft.rfft(b, nfft)), nfft)
+    lo, hi = int(np.floor((center - span) * sr)), int(np.ceil((center + span) * sr))
+    lags = np.arange(lo, hi + 1)
+    vals = c[lags % nfft]
+    k = int(np.argmax(vals))
+    r = float(vals[k]) / norm
+    if r < min_r or k == 0 or k == len(vals) - 1:
+        return None, r
+    # a clear peak: everything further than 1 ms from it is clearly lower
+    far = vals[np.abs(lags - lags[k]) > 0.001 * sr]
+    if len(far) and float(np.max(far)) > 0.8 * float(vals[k]):
+        return None, r
+    y0, y1, y2 = float(vals[k - 1]), float(vals[k]), float(vals[k + 1])
+    den = y0 - 2.0 * y1 + y2
+    d = max(-0.5, min(0.5, 0.5 * (y0 - y2) / den)) if den < 0 else 0.0
+    return (float(lags[k]) + d) / sr, r
+

@@ -18,9 +18,11 @@ python -m trackforge_core [volby] <příkaz> ...
 
   probe SOUBOR...                       stopy souborů tak, jak je čte desktopová aplikace
   roles CESTA... [--no-audio]           komentáře a zvukový popis mezi zvukovými stopami
-  solve DOBRÝ DABING [--points 5|10|15|25] [--mode classic|envelope|optical]
+  solve DOBRÝ DABING [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
+                [--add IDX...] [--keep-good IDX...] [--no-fps]
                                         tempo a posun dabingu + ověření po celé délce filmu
-  verify DOBRÝ DABING --tempo T --delay D [--mode classic|envelope]
+  verify DOBRÝ DABING --tempo T --delay D [--mode classic|envelope] [--rule anchors|legacy]
+                [--add IDX...] [--keep-good IDX...]
                                         ověření zadaného tempa a posunu
   dts scan CESTA... [--report SLOŽKA] [--all]   jádra DTS: kolik souborů, jak velké, kolik místa se ušetří
   dts verify CESTA...                   jádra DTS: úplný důkaz (čte celé soubory)
@@ -28,6 +30,11 @@ python -m trackforge_core [volby] <příkaz> ...
                                         jádra DTS: odebrat samostatné jádro po důkazu a kontrole
 
 solve / verify:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprobe), jinak se vyberou samy
+                 --rule                         anchors (výchozí) nebo legacy (8 oken po 40 s jako do 0.35.0-dev.2)
+                 --add IDX...                   stopy z DABINGU, které se přidají: každá se ověří proti DOBRÉMU
+                 --keep-good IDX...             stopy, které z DOBRÉHO zůstanou (stopa stejného jazyka se ověří
+                                                proti přidávané); výchozí všechny zvukové stopy DOBRÉHO
+                 --no-fps                       nepoužít snímkování videí (solve)
 roles / dts:     --no-recursive                 jinak se ve složkách hledají .mkv i v podsložkách
 Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak PATH)
                  --lang cs|en (textová pole), --progress (procenta na stderr), --pretty, --out SOUBOR,
@@ -79,8 +86,8 @@ Model synchronizace je `t_dobrý = delay + t_dabing / tempo` (sekundy; kladný p
 
 | `status` | Význam |
 |---|---|
-| `verified` | ověření po celé délce filmu prošlo |
-| `unverified` | ověření neprošlo: výsledek odmítnout, nebo nechat rozhodnout člověka |
+| `verified` | ověření po celé délce filmu prošlo, stejně jako kontrola každé přidávané stopy |
+| `unverified` | ověření neprošlo: výsledek odmítnout, nebo nechat rozhodnout člověka; `message.reason` říká proč (viz níže, `added` = přidávaná stopa nesedí, neúspěšné kontroly v `message.checks`); `message.refined` = `true`, když je posun medián několika jednoznačných míst, která se shodují (lepší návrh než radar) |
 | `optical_unverified` | optický režim (střihy v obraze), zvukem neověřeno |
 | `refused_cut` | skok v posunu (jiný sestřih); `message`: `offset_before`, `offset_after`, `around_pct` |
 | `refused_parts` | málo souhlasných měření; `message`: `valid`, `points` |
@@ -88,16 +95,27 @@ Model synchronizace je `t_dobrý = delay + t_dabing / tempo` (sekundy; kladný p
 Dále `tempo`, `delay`, `drift`, `source` (`prescan` = standardní převod snímkování, `radar`), `candidate`
 (`1:1`, `25>23.976`, `24>23.976`, `25>24`, `23.976>25`, `24>25`, `23.976>24`, `nonstandard`), `method`,
 `verification`, `radar` (`all`, `valid`, `win_sec`, `points`, `kind`, `cut_suspect`), `durations`, `pair` (`good`,
-`bad`, `lang`).
+`bad`, `lang`, `lang_bad`), `rule`, `fps` (`good`, `bad` nebo `null`) a `added[]` (`idx`, `lang`, `same_lang_good`).
 
-`verification` (`verify` ho vrací přímo): `passed` a `checks[]` s `role` (`reference` = dvojice, na které se
-synchronizace měřila), `rule` (`legacy`), `passed`, `tol`, `ok`, `measured`, `median`, `jumps` a `points[]` (`pct`,
-`t_good`, `window`, `offset` = odchylka od modelu v sekundách nebo `null`, `quality`, `method`, `psr`, `counted`, `note`).
+`verification` (`verify` ho vrací přímo): `passed` a `checks[]`:
+
+| Pole | Význam |
+|---|---|
+| `role` | `reference` = dvojice, na které se synchronizace měřila; `added` = přidávaná stopa proti referenční stopě kvalitního souboru; `dub_vs_dub` = proti stopě stejného jazyka, která z kvalitního souboru zůstane |
+| `rule` | `anchors`, `anchors_added` nebo `legacy` |
+| `passed`, `reason` | proč neprošlo: `few_anchors`, `jump`, `inconsistent`, `drift`, `spread`, `offset` (viz Měření) |
+| `ok`, `measured`, `total` | jednoznačná místa, která se shodují / jednoznačná místa / změřená místa (`legacy`: body v toleranci / změřené body) |
+| `median`, `tol` | medián odchylky od modelu u míst, která se shodují (s), tolerance kolem něj |
+| `jumps[]` | `pct`, `t`, `before`, `after`, `size` (s), `n_before`, `n_after`, `consistent` (obě části se uvnitř shodují) |
+| `limits` | meze pravidla, změřený `drift` (s) a `long_window` / `long_used`, když se použila dlouhá okna |
+| `track` | index ffprobe kontrolované stopy dabingu |
+| `points[]` | `pct`, `t_good`, `window`, `offset` (odchylka od modelu v sekundách nebo `null`), `quality`, `psr`, `method` (měřený signál: `no_center`, `side`, `full`, `noise`, `…+wave` = zpřesněno průběhem vlny), `counted`, `note` (`low_psr`, `read_error`, `silence`, `before_start`), `extra` (všechny signály místa) |
 
 Události (`events[]`, pole `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
-`prescan.rejected`, `prescan.none`, `verify.result`, `radar.point`, `measure.error`, `radar.cut_suspect`,
-`radar.stable`, `radar.rescue`, `tempo.candidates`, `tempo.nonstandard`, `candidate`, `solve.chosen`. Desktopová
-aplikace z přesně těchto událostí skládá svůj log.
+`prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (u přidávaných stop
+s popiskem `added`), `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`,
+`tempo.same_fps`, `tempo.candidates`, `tempo.nonstandard`, `tempo.fallback_1to1`, `candidate`, `solve.chosen`.
+Desktopová aplikace z přesně těchto událostí skládá svůj log.
 
 ### `dts scan`, `dts verify`, `dts merge`
 
@@ -155,19 +173,43 @@ from trackforge_core.measure import Track
 ctx = Ctx(tools=Tools.find(ffmpeg=r"C:\ffmpeg\bin\ffmpeg.exe"), cancel=lambda: stop_requested,
           progress=lambda x: print(f"{x:.0%}"), on_event=print)
 tracks, result, duration = roles.analyze_file(ctx, "film.mkv")
-sol = sync.solve_sync(ctx, Track("dobry.mkv", 1), Track("dabing.mkv", 1), dur_dobry, dur_dabing,
-                      sync.SolveOptions(mode="envelope"))
+dobry, dabing = Track("dobry.mkv", 1, 6, "eng"), Track("dabing.mkv", 1, 2, "cze")
+sol = sync.solve_sync(ctx, dobry, dabing, dur_dobry, dur_dabing, sync.SolveOptions(mode="envelope"),
+                      fps=(23.976, 25.0), added=[(Track("dabing.mkv", 2, 2, "slo"), None)])
 report = dts.scan(ctx, ["/filmy"])
 ```
 
 Zrušení vyvolá `trackforge_core.Cancelled` a zastaví běžící nástroj; selhání nástroje vyvolá `ToolError`.
 
-## Měření: připraveno na další verze
+## Měření (od 0.35.0-dev.3)
 
-Měření je rozdělené na tři části, aby další verze mohla změnit jednu z nich beze změny volajících:
+**Přesné čtení.** Každý měřený úsek se čte na časové ose kontejneru, tak jak ji vidí `mkvmerge --sync`: FFmpeg skočí
+o pár sekund dřív a přebytek se po dekódování odřízne (samotný skok může skončit o desítky ms vedle, v MKV bez videa
+i o ~200 ms), počítá se se začátkem souboru (stopa s CodecDelay ho posune o −5,333 ms) a stopa, která začíná později,
+dostane na začátek ticho (rozhoduje první paket, ne `start_time`).
 
-| Část | Teď | Plán |
+**Kotvy.** Ověření měří mnoho krátkých oken (20 s, jedno na 40 s filmu, 24 až 60) a počítají se jen místa
+s jednoznačnou shodou: PSR (špička minus medián lomeno směrodatnou odchylkou korelace mimo ±0,3 s) 8 a víc; šum má
+3–5. Každé místo porovná několik signálů po 200 hodnotách za sekundu a vyhraje ten nejjednoznačnější:
+
+| Signál | Co | Kdy |
 |---|---|---|
-| `Signal` – co se měří | `mix="full"` (všechny kanály smíchané do mono), `feature="raw"` nebo `"onset"` | měření bez středového kanálu (`no_center`, `side`, `auto`) |
-| `Rule` – kdy ověření projde | `legacy`: 8 oken po 40 s, 80 / 120 ms, aspoň 75 % změřených bodů | kotvy s odolnou mírou kvality (`psr`, `min_quality`); slabé body se nepočítají (`counted`, `note`) |
-| `Check` – která dvojice stop se ověřuje | `reference` | i přidávaná stopa (`added`) a dabing proti dabingu (`dub_vs_dub`); skoky v `jumps` |
+| `no_center` | všechny kanály kromě středového (dialogy) | 5.1 / 7.1 v obou souborech |
+| `side` | L − R | stereo se stereofonním obsahem v obou souborech |
+| `full` | všechny kanály | stejný jazyk, nebo když nic jiného není |
+| `noise` | energie 1,5–3,9 kHz × spektrální plochost: smích, potlesk | vždy |
+
+Když se průběhy vlny vítězného signálu shodují (stejná nahrávka, r ≥ 0,4, jedna zřetelná špička), místo se zpřesní na
+zlomek milisekundy (`…+wave`). Když krátká okna najdou málo jednoznačných míst (mono sitcom s hudbou jen na začátku
+a na konci), stejná místa se změří ještě okny po 60 s a počítá se jednoznačnější výsledek.
+
+| Pravidlo | Projde, když |
+|---|---|
+| `anchors` (referenční dvojice) | aspoň 5 jednoznačných míst, z nich 75 % do ±40 ms od jejich mediánu, aspoň ve 2 třetinách filmu, medián do 0,5 s, žádný skok nad 150 ms (od 60 ms se hlásí), žádný drift nad 40 ms po filmu (špatné tempo); medián zpřesní posun |
+| `anchors_added` (přidávaná stopa) | totéž s aspoň 3 místy a mediánem do 80 ms (synchronizace už je známá) |
+| `legacy` | 8 oken po 40 s, 80 / 120 ms, aspoň 75 % změřených bodů (jako do 0.35.0-dev.2) |
+
+**Rozhodnutí.** Stejné snímkování obou videí znamená žádný převod: 0. fáze se vynechá a zkouší se jen 1:1. Když
+neprojde žádný kandidát tempa, návrhem zůstane 1:1 – nikdy jiné tempo. Převod snímkování, který 0. fáze našla, ale
+nepotvrdila, zůstane návrhem, když ani radar nic neověří. Každá stopa přidávaná z dabingu se ověří, až projde
+referenční dvojice; když některá nesedí, výsledek je `unverified`.

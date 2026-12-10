@@ -149,6 +149,68 @@ def reason_text(result, lang="cs"):
     return tpl.format(label=label, why=why, audio=audio, why_or_nothing=why or f["_nothing"])
 
 
+# Verification by anchors (trackforge_core.verify, 0.35.0-dev.3): why a check failed, measured signals, roles
+VERIFY_REASON = {
+    "cs": {
+        "few_anchors": "málo jednoznačných míst ({measured} z {total}, potřeba aspoň {need})",
+        "inconsistent": "jednoznačná místa se neshodují (sedí {ok} z {measured})",
+        "spread": "jednoznačná místa jen v jedné části filmu",
+        "offset": "zbytkový posun {median:+.0f} ms je nad mezí {limit:.0f} ms",
+        "jump": "skok v posunu {size:+.0f} ms kolem {pct:.0f} % filmu",
+        "drift": "posun se po filmu mění o {drift:.0f} ms (špatné tempo)",
+        "added": "přidávaná stopa nesedí",
+    },
+    "en": {
+        "few_anchors": "too few clear places ({measured} of {total}, at least {need} needed)",
+        "inconsistent": "the clear places do not agree ({ok} of {measured} fit)",
+        "spread": "clear places only in one part of the film",
+        "offset": "residual offset {median:+.0f} ms is above the limit of {limit:.0f} ms",
+        "jump": "a jump in the offset of {size:+.0f} ms around {pct:.0f} % of the film",
+        "drift": "the offset changes by {drift:.0f} ms along the film (wrong tempo)",
+        "added": "an added track does not fit",
+    },
+}
+
+SIGNAL_NAME = {
+    "cs": {"no_center": "bez středu", "side": "L−R", "full": "celý mix", "noise": "šum / smích"},
+    "en": {"no_center": "without centre", "side": "L−R", "full": "whole mix", "noise": "noise / laughter"},
+}
+
+CHECK_ROLE = {
+    "cs": {"reference": "společná stopa", "added": "přidávaná stopa × kvalitní soubor",
+           "dub_vs_dub": "přidávaná stopa × stopa stejného jazyka"},
+    "en": {"reference": "reference track", "added": "added track × good file",
+           "dub_vs_dub": "added track × track of the same language"},
+}
+
+
+def signal_name(method, lang="cs"):
+    """Measured signal of an anchor ("no_center+wave" = refined by the waveform)."""
+    base, _, wave = (method or "").partition("+")
+    txt = SIGNAL_NAME[_lang(lang)].get(base, base)
+    return txt + (" + vlna" if wave and _lang(lang) == "cs" else " + wave" if wave else "")
+
+
+def check_role_text(role, lang="cs"):
+    return CHECK_ROLE[_lang(lang)].get(role, role)
+
+
+def verify_reason_text(check, lang="cs"):
+    """Why a check failed (check = dict of CheckResult). Empty for a passed check."""
+    code = check.get("reason")
+    if not code:
+        return ""
+    tpl = VERIFY_REASON[_lang(lang)].get(code, code)
+    jumps = check.get("jumps") or [{}]
+    j = max(jumps, key=lambda x: abs(x.get("size", 0.0)))
+    lim = check.get("limits") or {}
+    need = lim.get("min_points") or 0
+    limit = lim.get("max_median") or 0.0
+    return tpl.format(measured=check.get("measured", 0), total=check.get("total", 0), need=need, ok=check.get("ok", 0),
+                      median=(check.get("median") or 0.0) * 1000, limit=limit * 1000, size=j.get("size", 0.0) * 1000,
+                      pct=j.get("pct", 0.0) * 100, drift=(lim.get("drift") or 0.0) * 1000)
+
+
 # DTS cores (trackforge_core.dts): reasons why a file was not merged, and phases of the merge
 DTS_REASON = {
     "cs": {

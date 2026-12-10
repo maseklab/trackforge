@@ -1,11 +1,15 @@
 """Finding tempo and delay of a dub against the good file and deciding whether the result may be used.
 
-The flow is the one of the desktop app since 0.1.0-dev.1 (analyze_and_mux_pair up to the decision):
-  phase 0  – when the length ratio points to another frame rate, standard conversions are tested with the dub
-             stretched beforehand and verified over the whole film,
+The flow of the desktop app since 0.1.0-dev.1 (analyze_and_mux_pair up to the decision):
+  phase 0  – when the length ratio points to another frame rate (and the videos do not have the same one), standard
+             conversions are tested with the dub stretched beforehand and verified over the whole film; a conversion
+             found but not confirmed stays the suggestion when the radar does not verify anything either (8.5 point 4),
   phase 1  – the original radar (fixed / linear offset, detection of a different cut), rescue scan,
-             tempo candidates, refinement with two anchors, verification of every candidate.
-Every step goes out as an event (code + numbers); the desktop app turns them into the same log as before.
+             tempo candidates (only 1:1 when both files have the same frame rate; when nothing is verified, 1:1 wins –
+             8.5 point 7), refinement with two anchors, verification of every candidate,
+  checks   – since 0.35.0-dev.3 verification by anchors (verify.RULE_ANCHORS) refines the delay, and the tracks added
+             from the dub file are checked against the good file too (8.5 point 3).
+Every step goes out as an event (code + numbers); the desktop app turns them into its log.
 Muxing is not here – the result is SyncSolution with status, tempo and delay.
 """
 from dataclasses import asdict, dataclass, field
@@ -13,8 +17,8 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from .context import Cancelled
-from .measure import Model, Signal, measure_point, optical_offset, radar_window
-from .verify import Rule, Verification, reference_check, verify
+from .measure import Model, Signal, Track, measure_point, optical_offset, radar_window
+from .verify import RULE_ANCHORS, Rule, Verification, added_checks, reference_check, verify
 
 FPS_23976 = 24000.0 / 1001.0
 
@@ -44,7 +48,7 @@ class SolveOptions:
     mode: str = "classic"
     prescan: bool = True
     rescue_points: int = 15
-    rule: Rule = Rule()
+    rule: Rule = RULE_ANCHORS
 
     def __post_init__(self):
         if self.mode not in MODES:
@@ -83,6 +87,39 @@ class SyncSolution:
 
 def _signal(mode):
     return Signal(feature="onset" if mode == "envelope" else "raw")
+
+
+def anchors_refinement(ver):
+    """How much the anchors move the delay: always after a passed check; after a failed one only when its few clear
+    places agree with each other (reasons few_anchors and spread – a mono sitcom with music only at the start and the
+    end): then they are a better suggestion for a human than the radar. None = no change."""
+    ref = ver.reference if ver is not None else None
+    if ref is None or ref.median is None or (not str(ref.rule).startswith("anchors") and not ver.passed):
+        return None
+    if ver.passed:
+        return ref.median
+    if ref.reason in ("few_anchors", "spread") and ref.measured >= 2 and ref.ok == ref.measured:
+        return ref.median
+    return None
+
+
+def track_of(path, t):
+    """Track of the core from a track of probe_tracks (dict)."""
+    return Track(path, int(t["idx"]), int(t.get("channels") or 0), t.get("lang_raw") or "und")
+
+
+def added_pairs(path_good, path_bad, kept_good, added):
+    """Tracks added from the dub file for solve_sync(added=…): [(Track, Track of the same language kept from the good
+    file or None)]. kept_good / added: audio tracks of probe_tracks (dicts). Commentary and audio description are never
+    the counterpart (they need not follow the film)."""
+    out = []
+    for t in added:
+        lang = t.get("lang_raw") or "und"
+        same = [g for g in kept_good if (g.get("lang_raw") or "und") == lang and lang != "und"
+                and not g.get("is_comm") and not g.get("is_ad")]
+        same.sort(key=lambda g: (int(g.get("channels") or 0), int(g.get("bit_rate") or 0)), reverse=True)
+        out.append((track_of(path_bad, t), track_of(path_good, same[0]) if same else None))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -229,11 +266,15 @@ def radar_scan(ctx, good, bad, num_points, dur, mode="classic", scan_pass=1):
 # ---------------------------------------------------------------------------------------------------
 # Decision
 # ---------------------------------------------------------------------------------------------------
-def solve_sync(ctx, good, bad, dur_g, dur_b, options=None):
+def solve_sync(ctx, good, bad, dur_g, dur_b, options=None, fps=None, added=None):
     """Tempo and delay of the dub (bad) against the good file and whether verification confirmed them.
-    good / bad: Track of the reference pair. Returns SyncSolution:
-      verified            – verification over the whole film passed
-      unverified          – verification did not confirm it (the caller refuses or asks a human)
+    good / bad: Track of the reference pair. fps: (frame rate of the good file, of the dub file) when known – the same
+    rate means no conversion (only 1:1). added: tracks the caller adds from the dub file, each as (Track, Track of the
+    same language kept from the good file or None); they are checked after the reference pair passed. Returns
+    SyncSolution:
+      verified            – verification over the whole film passed (and every added track agrees)
+      unverified          – verification did not confirm it (the caller refuses or asks a human);
+                            message = {reason, …}: the reason of the reference check, or "added" with the failed checks
       optical_unverified  – optical mode, not verified by sound
       refused_cut         – a jump in the offset (different cut), message = cut_suspect
       refused_parts       – too few consistent points (different parts or cuts), message = {valid, points}"""
@@ -241,151 +282,216 @@ def solve_sync(ctx, good, bad, dur_g, dur_b, options=None):
     dur = min(dur_g, dur_b)
     is_optical = opt.mode == "optical"
     use_envelope = opt.mode == "envelope"
-    num_points = opt.points
-
-    tempo, delay_sec, verification = None, None, None
-    valid_results, all_results, win_sec = [], [], 40.0
-    source, chosen, method = None, None, None
+    same_fps = bool(fps and fps[0] and fps[1] and abs(float(fps[0]) - float(fps[1])) < 0.01)
 
     def _verify(t, d, label=""):
         return verify(ctx, Model(t, d), [reference_check(good, bad, use_envelope, opt.rule)], dur_g, dur_b, label=label)
 
+    def _durations():
+        return {"good": dur_g, "bad": dur_b, "min": dur}
+
+    def _graph(ver, t, d0, win_sec):
+        """Measured places of a verification in the shape of radar points (offset of a window in film time) for the
+        graph: (all, valid). Anchors are valid around their median, points of the rule "legacy" around zero."""
+        ref = ver.reference
+        centre = (ref.median or 0.0) if ref.rule.startswith("anchors") else 0.0
+        pts = [pt for pt in ref.points if pt.offset is not None and pt.counted]
+
+        def conv(pt):
+            t_c = dur * pt.pct + win_sec / 2.0
+            return (pt.pct, t_c * (1.0 - t) + t * (d0 + pt.offset))
+        return [conv(pt) for pt in pts], [conv(pt) for pt in pts if abs(pt.offset - centre) <= ref.tol]
+
     # Phase 0: standard frame-rate conversions, only when the length ratio points to another FPS
     ratio = dur_b / max(1.0, dur_g)
     prescan_candidates = [(n, tp) for n, tp in STANDARD_TEMPOS if abs(1.0 - tp) > 0.005 and abs(ratio - tp) < 0.02]
+    if same_fps and prescan_candidates:
+        ctx.emit("prescan.same_fps", ratio=ratio, fps=float(fps[0]))
+        prescan_candidates = []
+    prescan_fallback = None
     if opt.prescan and not is_optical and prescan_candidates:
         ctx.emit("prescan.start", ratio=ratio, candidates=[n for n, _ in prescan_candidates])
         ps = prescan_tempo(ctx, good, bad, dur_g, dur_b, use_envelope, candidates=prescan_candidates)
-        if ps:
+        if not ps:
+            ctx.emit("prescan.none")
+        else:
             ps_name, ps_tempo, ps_delay, ps_method = ps
             ctx.emit("prescan.found", candidate=ps_name, method=ps_method, delay=ps_delay)
             ver = _verify(ps_tempo, ps_delay)
-            if ver.passed:
-                ref = ver.reference
-                tempo = ps_tempo
-                delay_sec = ps_delay + (ref.median or 0.0)
-                verification = ver
-                source, chosen, method = "prescan", ps_name, ps_method
-
-                # Points for the graph converted to the shape of radar points (window offset in film time)
-                def as_radar_point(pp, r):
-                    t_c = dur * pp + 20.0
-                    return (pp, t_c * (1.0 - tempo) + tempo * (ps_delay + r))
-                measured_pts = [pt for pt in ref.points if pt.offset is not None]
-                all_results = [as_radar_point(pt.pct, pt.offset) for pt in measured_pts]
-                valid_results = [as_radar_point(pt.pct, pt.offset) for pt in measured_pts if abs(pt.offset) <= ref.tol]
-                ctx.emit("prescan.confirmed", tempo=tempo, delay=delay_sec)
-            else:
-                ctx.emit("prescan.rejected")
-        else:
-            ctx.emit("prescan.none")
-
-    radar = {}
-    # Phase 1: the original radar + safeguards
-    if tempo is None:
-        scan = radar_scan(ctx, good, bad, num_points, dur, opt.mode, scan_pass=1)
-        valid_results, all_results, win_sec = scan.valid, scan.all, scan.win_sec
-
-        min_required = max(4, int(num_points * 0.5))
-        if (len(valid_results) < min_required or scan.cut_suspect) and num_points < opt.rescue_points:
-            ctx.emit("radar.rescue", points=opt.rescue_points)
-            scan = radar_scan(ctx, good, bad, opt.rescue_points, dur, opt.mode, scan_pass=2)
-            valid_results, all_results, win_sec = scan.valid, scan.all, scan.win_sec
-            num_points = opt.rescue_points
-
-        radar = {"all": all_results, "valid": valid_results, "win_sec": win_sec, "points": num_points,
-                 "kind": scan.kind, "cut_suspect": scan.cut_suspect, "tempo": 1.0, "delay": 0.0}
-
-        if scan.cut_suspect:
-            return SyncSolution(status=STATUS_REFUSED_CUT, radar=radar, durations={"good": dur_g, "bad": dur_b, "min": dur},
-                                message=dict(scan.cut_suspect))
-
-        min_required = 6 if num_points >= 15 else max(4, int(num_points * 0.5))
-        if len(valid_results) < min_required:
-            return SyncSolution(status=STATUS_REFUSED_PARTS, radar=radar, durations={"good": dur_g, "bad": dur_b, "min": dur},
-                                message={"valid": len(valid_results), "points": num_points})
-
-        valid_results.sort(key=lambda x: x[0])
-
-        slopes = []
-        for i in range(len(valid_results)):
-            for j in range(i + 1, len(valid_results)):
-                p1, o1 = valid_results[i]
-                p2, o2 = valid_results[j]
-                dt = (p2 - p1) * dur
-                if dt > 40:
-                    slopes.append((o2 - o1) / dt)
-
-        median_slope = float(np.median(slopes)) if slopes else 0.0
-        raw_tempo = 1.0 - median_slope
-
-        # Candidates instead of the single "nearest" tempo; verification decides
-        candidates = sorted([(abs(raw_tempo - tp), n, tp) for n, tp in STANDARD_TEMPOS if abs(raw_tempo - tp) < 0.008])
-        if candidates:
-            candidates = [(n, tp) for _, n, tp in candidates[:3]]
-            ctx.emit("tempo.candidates", raw_tempo=raw_tempo, candidates=[n for n, _ in candidates])
-        else:
-            candidates = [("nonstandard", raw_tempo)]
-            ctx.emit("tempo.nonstandard", level="warn", raw_tempo=raw_tempo)
-
-        def solve_delay(cand_tempo):
-            if abs(1.0 - cand_tempo) < 0.0005:
-                return 1.0, float(np.median([o for p, o in valid_results]))
-            coarse = []
-            for p, o in valid_results:
-                t_center = (dur * p) + (win_sec / 2.0)
-                coarse.append(t_center - ((t_center - o) / cand_tempo))
-            d = float(np.median(coarse))
-            if not is_optical:
-                refined = []
-                anchors = [valid_results[len(valid_results) // 3], valid_results[(2 * len(valid_results)) // 3]]
-                for p_anc, _ in anchors:
-                    t_g_anc = dur * p_anc
-                    t_b_pred = (t_g_anc - d) * cand_tempo
-                    if t_b_pred > 5 and (t_b_pred + 60) < dur_b:
-                        res_o = audio_offset(ctx, good, bad, t_g_anc, t_b_pred, 60, mode=opt.mode, pre_tempo=cand_tempo)
-                        if res_o is not None and abs(res_o) < 15.0:
-                            refined.append(d + res_o)
-                if refined:
-                    d = float(np.median(refined))
-            return cand_tempo, d
-
-        best = None
-        for cand_name, cand_tempo in candidates:
-            c_tempo, c_delay = solve_delay(cand_tempo)
-            ctx.emit("candidate", candidate=cand_name, tempo=c_tempo, delay=c_delay)
-            if is_optical:
-                best = (None, cand_name, c_tempo, c_delay, None)
-                break
-            ver = _verify(c_tempo, c_delay, label=cand_name)
+            g_all, g_valid = _graph(ver, ps_tempo, ps_delay, 40.0)
             ref = ver.reference
-            score = (1 if ver.passed else 0, ref.ok, -abs(ref.median or 0.0))
-            if best is None or score > best[0]:
-                best = (score, cand_name, c_tempo, c_delay, ver)
+            radar = {"all": g_all, "valid": g_valid, "win_sec": 40.0, "points": len(ref.points), "kind": "prescan",
+                     "cut_suspect": None, "tempo": ps_tempo, "delay": ps_delay}
+            drift = abs(dur * (1.0 / ps_tempo) - dur)
             if ver.passed:
-                break  # candidates are sorted from the nearest, the first verified one wins
+                delay_sec = ps_delay + (ref.median or 0.0)
+                ctx.emit("prescan.confirmed", tempo=ps_tempo, delay=delay_sec)
+                sol = SyncSolution(status=STATUS_VERIFIED, tempo=ps_tempo, delay=delay_sec, drift=drift, source="prescan",
+                                   candidate=ps_name, method=ps_method, verification=ver, radar=radar,
+                                   durations=_durations())
+                return _finish(ctx, sol, good, bad, dur_g, dur_b, added)
+            # Found, but not confirmed over the whole film. The radar follows; when it does not verify anything
+            # either, this conversion is the better suggestion for a human (8.5 point 4: the radar without stretching
+            # compares pieces that drift apart by 4 % and returns nonsense)
+            ctx.emit("prescan.rejected")
+            refined = anchors_refinement(ver)
+            prescan_fallback = SyncSolution(status=STATUS_UNVERIFIED, tempo=ps_tempo, delay=ps_delay + (refined or 0.0),
+                                            drift=drift, source="prescan", candidate=ps_name, method=ps_method,
+                                            verification=ver, radar=radar, durations=_durations(),
+                                            message={"reason": ref.reason, "candidate": ps_name,
+                                                     "refined": refined is not None})
 
-        _, chosen, tempo, delay_sec, verification = best
-        source = "radar"
-        if verification is not None and verification.passed and verification.reference.median is not None:
-            delay_sec += verification.reference.median
-        ctx.emit("solve.chosen", candidate=chosen, tempo=tempo, delay=delay_sec)
+    sol = _radar_solution(ctx, good, bad, dur_g, dur_b, opt, same_fps, _verify)
+    if prescan_fallback is not None and sol.status != STATUS_VERIFIED:
+        ref_r = sol.verification.reference if sol.verification is not None else None
+        ref_p = prescan_fallback.verification.reference
+        if ref_r is None or ref_p.ok >= ref_r.ok:
+            ctx.emit("prescan.fallback", candidate=prescan_fallback.candidate, radar_status=sol.status)
+            sol = prescan_fallback
+    return _finish(ctx, sol, good, bad, dur_g, dur_b, added)
 
+
+def _radar_solution(ctx, good, bad, dur_g, dur_b, opt, same_fps, _verify):
+    """Phase 1: the original radar with its safeguards, tempo candidates and verification of every candidate."""
+    dur = min(dur_g, dur_b)
+    is_optical = opt.mode == "optical"
+    num_points = opt.points
+    durations = {"good": dur_g, "bad": dur_b, "min": dur}
+
+    scan = radar_scan(ctx, good, bad, num_points, dur, opt.mode, scan_pass=1)
+    valid_results, all_results, win_sec = scan.valid, scan.all, scan.win_sec
+
+    min_required = max(4, int(num_points * 0.5))
+    if (len(valid_results) < min_required or scan.cut_suspect) and num_points < opt.rescue_points:
+        ctx.emit("radar.rescue", points=opt.rescue_points)
+        scan = radar_scan(ctx, good, bad, opt.rescue_points, dur, opt.mode, scan_pass=2)
+        valid_results, all_results, win_sec = scan.valid, scan.all, scan.win_sec
+        num_points = opt.rescue_points
+
+    radar = {"all": all_results, "valid": valid_results, "win_sec": win_sec, "points": num_points,
+             "kind": scan.kind, "cut_suspect": scan.cut_suspect, "tempo": 1.0, "delay": 0.0}
+
+    if scan.cut_suspect:
+        return SyncSolution(status=STATUS_REFUSED_CUT, radar=radar, durations=durations, message=dict(scan.cut_suspect))
+
+    min_required = 6 if num_points >= 15 else max(4, int(num_points * 0.5))
+    if len(valid_results) < min_required:
+        return SyncSolution(status=STATUS_REFUSED_PARTS, radar=radar, durations=durations,
+                            message={"valid": len(valid_results), "points": num_points})
+
+    valid_results.sort(key=lambda x: x[0])
+
+    slopes = []
+    for i in range(len(valid_results)):
+        for j in range(i + 1, len(valid_results)):
+            p1, o1 = valid_results[i]
+            p2, o2 = valid_results[j]
+            dt = (p2 - p1) * dur
+            if dt > 40:
+                slopes.append((o2 - o1) / dt)
+
+    median_slope = float(np.median(slopes)) if slopes else 0.0
+    raw_tempo = 1.0 - median_slope
+
+    # Candidates instead of the single "nearest" tempo; verification decides. The same frame rate of both files
+    # means no conversion: only 1:1 (Blackadder: 24↔23.976 tried for two 25 fps files – 8.5 point 7)
+    candidates = sorted([(abs(raw_tempo - tp), n, tp) for n, tp in STANDARD_TEMPOS if abs(raw_tempo - tp) < 0.008])
+    if same_fps:
+        candidates = [(0.0, "1:1", 1.0)]
+        ctx.emit("tempo.same_fps", raw_tempo=raw_tempo)
+    if candidates:
+        candidates = [(n, tp) for _, n, tp in candidates[:3]]
+        ctx.emit("tempo.candidates", raw_tempo=raw_tempo, candidates=[n for n, _ in candidates])
+    else:
+        candidates = [("nonstandard", raw_tempo)]
+        ctx.emit("tempo.nonstandard", level="warn", raw_tempo=raw_tempo)
+
+    def solve_delay(cand_tempo):
+        if abs(1.0 - cand_tempo) < 0.0005:
+            return 1.0, float(np.median([o for p, o in valid_results]))
+        coarse = []
+        for p, o in valid_results:
+            t_center = (dur * p) + (win_sec / 2.0)
+            coarse.append(t_center - ((t_center - o) / cand_tempo))
+        d = float(np.median(coarse))
+        if not is_optical:
+            refined = []
+            anchors = [valid_results[len(valid_results) // 3], valid_results[(2 * len(valid_results)) // 3]]
+            for p_anc, _ in anchors:
+                t_g_anc = dur * p_anc
+                t_b_pred = (t_g_anc - d) * cand_tempo
+                if t_b_pred > 5 and (t_b_pred + 60) < dur_b:
+                    res_o = audio_offset(ctx, good, bad, t_g_anc, t_b_pred, 60, mode=opt.mode, pre_tempo=cand_tempo)
+                    if res_o is not None and abs(res_o) < 15.0:
+                        refined.append(d + res_o)
+            if refined:
+                d = float(np.median(refined))
+        return cand_tempo, d
+
+    best, tried = None, {}
+    for cand_name, cand_tempo in candidates:
+        c_tempo, c_delay = solve_delay(cand_tempo)
+        ctx.emit("candidate", candidate=cand_name, tempo=c_tempo, delay=c_delay)
+        if is_optical:
+            best = (None, cand_name, c_tempo, c_delay, None)
+            break
+        ver = _verify(c_tempo, c_delay, label=cand_name)
+        ref = ver.reference
+        score = (1 if ver.passed else 0, ref.ok, -abs(ref.median or 0.0))
+        tried[cand_name] = (score, cand_name, c_tempo, c_delay, ver)
+        if best is None or score > best[0]:
+            best = (score, cand_name, c_tempo, c_delay, ver)
+        if ver.passed:
+            break  # candidates are sorted from the nearest, the first verified one wins
+    if best[4] is not None and not best[4].passed and "1:1" in tried and best[1] != "1:1":
+        best = tried["1:1"]     # nothing verified: never another tempo than 1:1 (8.5 point 7)
+        ctx.emit("tempo.fallback_1to1")
+
+    _, chosen, tempo, delay_sec, verification = best
+    refined = anchors_refinement(verification)
+    if refined is not None:
+        delay_sec += refined
+    ctx.emit("solve.chosen", candidate=chosen, tempo=tempo, delay=delay_sec)
+
+    message = None
     if verification is None:
         status = STATUS_OPTICAL
     elif not verification.passed:
         status = STATUS_UNVERIFIED
+        message = {"reason": verification.reference.reason, "refined": refined is not None}
     else:
         status = STATUS_VERIFIED
-
     drift = 0.0 if abs(1.0 - tempo) < 0.0005 else abs(dur * (1.0 / tempo) - dur)
-    if drift == 0.0:
-        tempo = 1.0
-    if abs(delay_sec) < 0.015:
-        delay_sec = 0.0
+    radar.update(tempo=tempo, delay=delay_sec)
+    return SyncSolution(status=status, tempo=tempo, delay=delay_sec, drift=drift, source="radar", candidate=chosen,
+                        verification=verification, radar=radar, durations=durations, message=message)
 
-    radar = {"all": all_results, "valid": valid_results, "win_sec": win_sec, "points": num_points,
-             "kind": radar.get("kind") if radar else "prescan", "cut_suspect": None, "tempo": tempo, "delay": delay_sec}
-    return SyncSolution(status=status, tempo=tempo, delay=delay_sec, drift=drift, source=source, candidate=chosen,
-                        method=method, verification=verification, radar=radar,
-                        durations={"good": dur_g, "bad": dur_b, "min": dur})
+
+def _finish(ctx, sol, good, bad, dur_g, dur_b, added):
+    """Rounding as the desktop app (tempo without drift = 1.0, delay under 15 ms = 0) and checks of the added tracks:
+    the sync was measured on the reference pair, an added track has to agree too (RM DL Blackadder: English with
+    English exact, the Czech track in the same file shifted and cut – 8.5 point 3)."""
+    if sol.tempo is None:
+        return sol
+    if sol.drift == 0.0:
+        sol.tempo = 1.0
+    if abs(sol.delay) < 0.015:
+        sol.delay = 0.0
+    if sol.radar:
+        sol.radar.update(tempo=sol.tempo, delay=sol.delay)
+    if sol.status == STATUS_VERIFIED and added:
+        final = Model(sol.tempo, sol.delay)
+        failed = []
+        for trk, same_good in added:
+            if trk.path == bad.path and trk.idx == bad.idx:
+                continue
+            for r in verify(ctx, final, added_checks(good, trk, same_good), dur_g, dur_b, label="added").checks:
+                sol.verification.checks.append(r)
+                if not r.passed:
+                    failed.append({"track": trk.idx, "lang": trk.lang, "role": r.role, "reason": r.reason,
+                                   "median": r.median, "jumps": r.jumps, "anchors": r.measured, "total": r.total})
+        sol.verification.passed = all(c.passed for c in sol.verification.checks)
+        if failed:
+            sol.status = STATUS_UNVERIFIED
+            sol.message = {"reason": "added", "checks": failed}
+    return sol

@@ -3,7 +3,9 @@
   python -m trackforge_core probe FILE...
   python -m trackforge_core roles PATH... [--no-audio] [--no-recursive]
   python -m trackforge_core solve GOOD BAD [--ref-good IDX --ref-bad IDX] [--points 10] [--mode classic|envelope|optical]
+                                 [--rule anchors|legacy] [--add IDX ...] [--keep-good IDX ...] [--no-fps]
   python -m trackforge_core verify GOOD BAD --tempo T --delay D [--ref-good IDX --ref-bad IDX] [--mode classic|envelope]
+                                 [--rule anchors|legacy] [--add IDX ...] [--keep-good IDX ...]
   python -m trackforge_core dts scan PATH... [--no-recursive] [--report DIR]
   python -m trackforge_core dts verify PATH... [--no-recursive]
   python -m trackforge_core dts merge PATH... [--in-place] [--no-recursive] [--suffix .dts_slouceno]
@@ -115,8 +117,8 @@ def cmd_roles(args, ctx):
 
 
 def _pair(args, ctx):
-    from .measure import Track
     from .probe import auto_pick_reference_pair, get_duration, probe_tracks
+    from .sync import added_pairs, track_of
     tg, tb = probe_tracks(ctx, args.good), probe_tracks(ctx, args.bad)
     if not tg["audio"] or not tb["audio"]:
         raise ValueError("no_audio_tracks")
@@ -128,17 +130,37 @@ def _pair(args, ctx):
         ba = next((a for a in tb["audio"] if a["idx"] == args.ref_bad), None)
         if ga is None or ba is None:
             raise ValueError("reference_track_not_found")
-    good = Track(args.good, ga["idx"], int(ga.get("channels") or 0), ga["lang_raw"])
-    bad = Track(args.bad, ba["idx"], int(ba.get("channels") or 0), ba["lang_raw"])
-    return good, bad, get_duration(ctx, args.good), get_duration(ctx, args.bad)
+    good, bad = track_of(args.good, ga), track_of(args.bad, ba)
+    # Tracks added from the dub file (checked after the sync was found) and tracks kept from the good file
+    add = [a for a in tb["audio"] if a["idx"] in set(args.add or [])]
+    if len(add) != len(set(args.add or [])):
+        raise ValueError("added_track_not_found")
+    keep = tg["audio"] if args.keep_good is None else [a for a in tg["audio"] if a["idx"] in set(args.keep_good)]
+    added = added_pairs(args.good, args.bad, keep, add)
+    return good, bad, get_duration(ctx, args.good), get_duration(ctx, args.bad), added
+
+
+def _rule(args):
+    from .verify import RULE_ANCHORS, RULE_LEGACY
+    return RULE_LEGACY if args.rule == "legacy" else RULE_ANCHORS
+
+
+def _added_json(added):
+    return [{"idx": t.idx, "lang": t.lang, "same_lang_good": s.idx if s is not None else None} for t, s in added]
 
 
 def cmd_solve(args, ctx):
+    from .probe import get_video_fps
     from .sync import SolveOptions, solve_sync
-    good, bad, dur_g, dur_b = _pair(args, ctx)
-    sol = solve_sync(ctx, good, bad, dur_g, dur_b, SolveOptions(points=args.points, mode=args.mode))
+    good, bad, dur_g, dur_b, added = _pair(args, ctx)
+    fps = None if args.no_fps else (get_video_fps(ctx, args.good), get_video_fps(ctx, args.bad))
+    sol = solve_sync(ctx, good, bad, dur_g, dur_b, SolveOptions(points=args.points, mode=args.mode, rule=_rule(args)),
+                     fps=fps, added=added)
     out = _base("solve")
-    out["pair"] = {"good": good.idx, "bad": bad.idx, "lang": good.lang}
+    out["pair"] = {"good": good.idx, "bad": bad.idx, "lang": good.lang, "lang_bad": bad.lang}
+    out["rule"] = _rule(args).name
+    out["fps"] = {"good": fps[0], "bad": fps[1]} if fps else None
+    out["added"] = _added_json(added)
     out.update(sol.to_dict())
     out["events"] = ctx.events
     return out
@@ -146,11 +168,18 @@ def cmd_solve(args, ctx):
 
 def cmd_verify(args, ctx):
     from .measure import Model
-    from .verify import reference_check, verify
-    good, bad, dur_g, dur_b = _pair(args, ctx)
-    ver = verify(ctx, Model(args.tempo, args.delay), [reference_check(good, bad, args.mode == "envelope")], dur_g, dur_b)
+    from .verify import added_checks, reference_check, verify
+    good, bad, dur_g, dur_b, added = _pair(args, ctx)
+    rule = _rule(args)
+    checks = [reference_check(good, bad, args.mode == "envelope", rule)]
+    for trk, same in added:
+        if (trk.path, trk.idx) != (bad.path, bad.idx):
+            checks += added_checks(good, trk, same)
+    ver = verify(ctx, Model(args.tempo, args.delay), checks, dur_g, dur_b)
     out = _base("verify")
-    out["pair"] = {"good": good.idx, "bad": bad.idx, "lang": good.lang}
+    out["pair"] = {"good": good.idx, "bad": bad.idx, "lang": good.lang, "lang_bad": bad.lang}
+    out["rule"] = rule.name
+    out["added"] = _added_json(added)
     out["model"] = {"tempo": args.tempo, "delay": args.delay}
     out.update(ver.to_dict())
     out["events"] = ctx.events
@@ -222,9 +251,18 @@ def build_parser():
         p.add_argument("bad", help="file with the dub")
         p.add_argument("--ref-good", type=int, help="ffprobe index of the reference track in GOOD (default: automatic)")
         p.add_argument("--ref-bad", type=int, help="ffprobe index of the reference track in BAD (default: automatic)")
+        p.add_argument("--rule", choices=("anchors", "legacy"), default="anchors",
+                       help="verification: anchors (default since 0.35.0-dev.3) or legacy (8 windows of 40 s as before)")
+        p.add_argument("--add", type=int, nargs="+", metavar="IDX",
+                       help="ffprobe indexes of tracks in BAD that will be added (each is checked against GOOD)")
+        p.add_argument("--keep-good", type=int, nargs="*", metavar="IDX",
+                       help="ffprobe indexes of tracks kept from GOOD (a track of the same language is the counterpart "
+                            "of an added track; default: all audio tracks of GOOD)")
         if name == "solve":
             p.add_argument("--points", type=int, default=10, choices=(5, 10, 15, 25))
             p.add_argument("--mode", choices=("classic", "envelope", "optical"), default="classic")
+            p.add_argument("--no-fps", action="store_true",
+                           help="do not use the frame rates of the videos (same rate = only 1:1)")
         else:
             p.add_argument("--tempo", type=float, required=True)
             p.add_argument("--delay", type=float, required=True, help="seconds, positive = delay the dub")
