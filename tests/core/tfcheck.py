@@ -157,6 +157,14 @@ def ensure_measure_media(work):
     return d
 
 
+def ensure_witness_media(work):
+    """Synthetic files of make_witness_media.py (the witness of DTS cores, 0.35.0-dev.3)."""
+    d = os.path.join(work, "witness")
+    if not os.path.exists(os.path.join(d, "w_hdgap.mkv")) or _media_version(d) != "1":
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_witness_media.py"), d], check=True)
+    return d
+
+
 def ensure_roles_media(work):
     d = os.path.join(work, "roles")
     if not os.path.exists(os.path.join(d, "roles.mkv")):
@@ -167,7 +175,7 @@ def ensure_roles_media(work):
 
 def ensure_dts_media(work, sample):
     d = os.path.join(work, "dts")
-    if not os.path.exists(os.path.join(d, "partial.mkv")):          # newest fixture: an older set is built again
+    if not os.path.exists(os.path.join(d, "witness_gap.mkv")) or _media_version(d) != "2":   # an older set is built again
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_dts_media.py"), sample, d], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return d

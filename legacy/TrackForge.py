@@ -4455,7 +4455,8 @@ class TrackForgeApp:
             "takže je jádro v souboru dvakrát. Sloučení tu kopii bezztrátově odstraní – přehrávač, který umí jen DTS, přehraje jádro z DTS-HD.\n"
             "   • Analýza čte jen hlavičky (rychlá): kolik souborů vyhovuje, kolik zabírají a kolik místa se uvolní.\n"
             "   • Před sloučením se soubor celý přečte: samostatné jádro musí být bit po bitu stejné jako jádro uvnitř DTS-HD.\n"
-            "     Když se ověří jen některá jádra souboru, odeberou se jen ta; jádro se stejným zvukem, ale posunuté v čase, zůstane.\n"
+            "     Když se ověří jen některá jádra souboru, odeberou se jen ta. Jádro se stejným zvukem, ale posunuté v čase, posoudí svědek –\n"
+            "     jiná stopa téhož jazyka (AC3, E-AC3…): navrhne odebrat jádro, nebo posunout DTS-HD; provede se až po vašem potvrzení.\n"
             "   • Výsledek se celý přečte a porovná s originálem (obraz, zvuky, titulky, kapitoly, přílohy, tagy). Nic jiného se nemění.\n"
             "Párování jako v HB Clusteru: stejný jazyk, jádro 5.1 k DTS-HD 5.1 i 7.1, stereo DTS (komentář) se k 5.1 / 7.1 nepáruje.")).pack(anchor="w")
         row = tk.Frame(f_top)
@@ -4496,6 +4497,7 @@ class TrackForgeApp:
         self.tv_dts.tag_configure("done", background="#d4edda")
         self.tv_dts.tag_configure("refused", background="#fff3cd")
         self.tv_dts.tag_configure("error", background="#f8d7da")
+        self.tv_dts.tag_configure("waiting", background="#d6e9f8")
         self.tv_dts.tag_configure("warn", foreground="#a05a00")
         self.tv_dts.bind("<Button-1>", self.dts_on_click)
         self.tv_dts.bind("<space>", self.dts_on_space)
@@ -4504,7 +4506,8 @@ class TrackForgeApp:
         f_act.pack(fill="x", padx=12, pady=4)
         tk.Label(f_act, justify="left", fg="#555555", text=(
             "Rámce: „sedí“ = jádro a DTS-HD mají podle statistik mkvmerge stejný počet rámců; jiný údaj ukáže rozdíl. Rozhodne až důkaz při slučování.\n"
-            "Zeleně = sloučeno · žlutě = nesloučeno (důkaz nebo kontrola nepotvrdily přesnou kopii) · červeně = chyba.")).pack(anchor="w")
+            "Zeleně = sloučeno · žlutě = nesloučeno (důkaz nebo kontrola nepotvrdily přesnou kopii) · červeně = chyba · "
+            "modře = čeká na potvrzení návrhu svědka (vyberte soubor a potvrďte).")).pack(anchor="w")
         self.dts_inplace_var = tk.BooleanVar(value=False)
         tk.Checkbutton(f_act, variable=self.dts_inplace_var,
                        text="Přepsat původní soubory až po úspěšné kontrole (jinak se vedle uloží kopie s koncovkou .dts_slouceno.mkv; "
@@ -4517,6 +4520,9 @@ class TrackForgeApp:
         self.btn_dts_merge = tk.Button(btns, text="💾 SLOUČIT ZAŠKRTNUTÉ", command=self.start_dts_merge,
                                        bg="#d9534f", fg="white", font=("Arial", 10, "bold"), cursor="hand2")
         self.btn_dts_merge.pack(side="right", padx=4, ipadx=8)
+        self.btn_dts_confirm = tk.Button(btns, text="✔ POTVRDIT NÁVRH SVĚDKA (vybraný soubor)", command=self.dts_confirm_selected,
+                                         bg="#0275d8", fg="white", font=("Arial", 9, "bold"), cursor="hand2")
+        self.btn_dts_confirm.pack(side="right", padx=4, ipadx=4)
 
     def dts_on_click(self, event):
         iid = self.tv_dts.identify_row(event.y)
@@ -4543,7 +4549,7 @@ class TrackForgeApp:
 
     def dts_set_busy(self, busy):
         st = "disabled" if busy else "normal"
-        for b in (self.btn_dts_scan, self.btn_dts_merge):
+        for b in (self.btn_dts_scan, self.btn_dts_merge, self.btn_dts_confirm):
             b.config(state=st)
         self.btn_global_cancel.config(state="normal" if busy else "disabled")
 
@@ -4639,9 +4645,10 @@ class TrackForgeApp:
         self.log(f"📄 Protokol analýzy: {paths['md']}")
 
     def start_dts_merge(self):
-        todo = [(iid, it) for iid, it in self.dts_items.items() if it["checked"] and not it["done"]]
+        todo = [(iid, it) for iid, it in self.dts_items.items() if it["checked"] and not it["done"] and not it.get("proposals")]
         if not todo:
-            messagebox.showinfo("Jádra DTS", "Není zaškrtnutý žádný soubor (nejdřív spusťte analýzu).", parent=self.root)
+            messagebox.showinfo("Jádra DTS", "Není zaškrtnutý žádný soubor ke sloučení (nejdřív spusťte analýzu; soubory, které "
+                                "čekají na potvrzení, potvrďte tlačítkem u souboru).", parent=self.root)
             return
         in_place = self.dts_inplace_var.get()
         fb = tfc_dts.fmt_bytes
@@ -4650,12 +4657,77 @@ class TrackForgeApp:
         where = ("PŘEPÍŠE původní soubory – až po úspěšné kontrole výsledku." if in_place else
                  "Výsledek se uloží jako kopie .dts_slouceno.mkv vedle originálu, originál zůstane (místo se uvolní až po jeho smazání).")
         msg = (f"Sloučí se {len(todo)} souborů ({fb(total_size)}), uvolní se přibližně {fb(total_saving)}.\n\n"
-               f"Každý soubor se před sloučením i po něm celý přečte a zkontroluje (zhruba 3× čtení a 1× zápis jeho velikosti).\n\n"
+               f"Každý soubor se před sloučením i po něm celý přečte a zkontroluje (zhruba 3× čtení a 1× zápis jeho velikosti).\n"
+               f"Soubory s posunutým jádrem počkají na potvrzení návrhu svědka – nic se v nich nezmění.\n\n"
                f"{where}\nPokračovat?")
         if not messagebox.askyesno("Sloučit jádra DTS?", msg, parent=self.root):
             return
+        self._dts_start_worker(todo, in_place, accept=None)
+
+    def dts_confirm_selected(self):
+        """Confirmation of the witness's proposal for the selected file: the file is read and proven again and the
+        proposal is carried out only when the new measurement proposes exactly the same."""
+        sel = self.tv_dts.selection()
+        it = self.dts_items.get(sel[0]) if sel else None
+        if not it or not it.get("proposals") or it.get("done"):
+            messagebox.showinfo("Jádra DTS", "Vyberte v seznamu soubor ve stavu „čeká na potvrzení“ (modře).", parent=self.root)
+            return
+        in_place = self.dts_inplace_var.get()
+        props = "\n".join("• " + tfc_texts.dts_proposal_text(p, "cs") for p in it["proposals"])
+        where = ("Původní soubor se PŘEPÍŠE – až po úspěšné kontrole výsledku." if in_place else
+                 "Výsledek se uloží jako kopie .dts_slouceno.mkv vedle originálu, originál zůstane.")
+        msg = (f"{it['name']}\n\nNávrh svědka:\n{props}\n\nSoubor se znovu celý přečte, ověří a změří; návrh se provede, jen když "
+               f"ho nové měření potvrdí stejně. Ostatní ověřená jádra souboru se odeberou zároveň.\n\n{where}\nPokračovat?")
+        if not messagebox.askyesno("Potvrdit návrh svědka?", msg, parent=self.root):
+            return
+        self._dts_start_worker([(sel[0], it)], in_place, accept=list(it["proposals"]))
+
+    def _dts_log_result(self, fs, r):
+        """Log of one file: the proof, the witness and what was done."""
+        fb = tfc_dts.fmt_bytes
+        for pr in r.proof:
+            edge = (f", navíc na kraji {pr['lead_extra'] + pr['trail_extra']}" if pr["lead_extra"] + pr["trail_extra"] else "")
+            line = (f"   🔎 Jádro [{pr['core']}]: {pr['matched']} z {pr['core_frames']} rámců bit po bitu stejných jako v DTS-HD [{pr['hd']}]"
+                    f"{edge}{', jiných ' + str(pr['mismatched']) if pr['mismatched'] else ''}")
+            if not pr["ok"]:
+                if pr.get("verdict") == "core_shifted" and pr.get("shift_ms") is not None:
+                    line += f" – stejný zvuk, ale {tfc_texts.dts_shift_text(pr['shift_ms'], 'cs')} než v DTS-HD"
+                elif pr.get("verdict") == "core_segments":
+                    line += (" – stejný zvuk, posun se mění po částech filmu (proti DTS-HD): "
+                             + tfc_texts.dts_segments_text(pr.get("segments"), fs.duration, "cs"))
+                elif pr.get("found_pct", 0) >= 99:
+                    line += " – stejné rámce, ale časy nesedí a posun není stálý"
+                else:
+                    line += f" – jiná stopa (v DTS-HD je jen {pr.get('found_pct', 0):.0f} % jeho rámců)"
+            self.log(line)
+        for w in r.witness:
+            if w.get("witness") is None:
+                self.log(f"   👁️ Jádro [{w['core']}]: {tfc_texts.dts_witness_reason_text(w.get('reason'), 'cs')} – zůstává, jak je.")
+                continue
+            vals = ""
+            if w.get("hd_ms") is not None:
+                vals = (f": DTS-HD {w['hd_ms']:+.1f} ms, jádro {w['core_ms']:+.1f} ms (z {w.get('agree', 0)} míst"
+                        + (f", vlastní posun svědka {w['bias_ms']:+.1f} ms odečten" if w.get("bias_known") else "") + ")").replace(".", ",")
+            prop = tfc_dts.proposal_of(w)
+            tail = ("návrh: " + tfc_texts.dts_proposal_text(prop, "cs")) if prop else tfc_texts.dts_witness_reason_text(w.get("reason"), "cs")
+            self.log(f"   👁️ Svědek [{w['witness']}] {(w.get('witness_codec') or '').upper()} {w.get('witness_channels') or ''}ch{vals} → {tail}")
+        if r.default_moved:
+            self.log(f"   🏷️ Výchozí stopou je teď DTS-HD [{', '.join(str(i) for i in r.default_moved)}] (předtím samostatné jádro).")
+        for a in r.applied:
+            self.log(f"   ✔ Proveden potvrzený návrh svědka: {tfc_texts.dts_proposal_text(a, 'cs')}.")
+        if r.status == "merged" and r.skipped:
+            for sk in r.skipped:
+                self.log(f"   ⚠️ Jádro [{sk['core']}] ({sk['lang']}) zůstává: {tfc_texts.dts_reason_text(sk['reason'], 'cs')}"
+                         + (f" ({tfc_texts.dts_shift_text(sk['shift_ms'], 'cs')})" if sk.get("shift_ms") is not None else "") + ".")
+        if r.status == "merged":
+            part = f" {len(r.proof) - len(r.skipped)} z {len(r.proof)} jader" if r.skipped else ""
+            self.log(f"   ✅ Sloučeno{part}: {r.out_path} · uvolněno {fb(r.saved)} · {r.seconds:.0f} s")
+
+    def _dts_start_worker(self, todo, in_place, accept=None):
+        """Merge of the files in todo [(iid, item)]; accept = the proposals the user confirmed (one file)."""
         self.cancel_flag = False
         self.dts_set_busy(True)
+        fb = tfc_dts.fmt_bytes
 
         def _set_state(iid, text, tag=None):
             def _u():
@@ -4669,7 +4741,7 @@ class TrackForgeApp:
                 self.log(f"   ⏳ {tfc_texts.dts_phase_text(ev['phase'], 'cs')}…")
 
         def _worker():
-            merged = refused = errors = 0
+            merged = refused = errors = waiting = 0
             saved = 0
             try:
                 ctx = self.core_ctx(on_event=_ev)
@@ -4677,37 +4749,30 @@ class TrackForgeApp:
                     if self.cancel_flag:
                         raise CancelException()
                     fs = it["scan"]
-                    self.log(f"\n💾 [{n}/{len(todo)}] {os.path.basename(fs.path)} – samostatná jádra: {len(fs.pairs)}, uvolní se ≈ {fb(fs.saving)}")
+                    self.log(f"\n💾 [{n}/{len(todo)}] {os.path.basename(fs.path)} – samostatná jádra: {len(fs.pairs)}, uvolní se ≈ {fb(fs.saving)}"
+                             + (" – potvrzený návrh svědka" if accept else ""))
                     _set_state(iid, "⏳ probíhá…")
                     try:
-                        r = tfc_dts.merge_file(ctx, fs.path, in_place=in_place, pairs=fs.pairs)
+                        r = tfc_dts.merge_file(ctx, fs.path, in_place=in_place, pairs=fs.pairs, accept_witness=accept or False)
                     except CoreCancelled:
                         raise CancelException()
-                    for pr in r.proof:
-                        edge = (f", navíc na kraji {pr['lead_extra'] + pr['trail_extra']}" if pr["lead_extra"] + pr["trail_extra"] else "")
-                        line = (f"   🔎 Jádro [{pr['core']}]: {pr['matched']} z {pr['core_frames']} rámců bit po bitu stejných jako v DTS-HD [{pr['hd']}]"
-                                f"{edge}{', jiných ' + str(pr['mismatched']) if pr['mismatched'] else ''}")
-                        if not pr["ok"]:
-                            if pr.get("shift_ms") is not None:
-                                line += f" – stejný zvuk, ale {tfc_texts.dts_shift_text(pr['shift_ms'], 'cs')} než v DTS-HD"
-                            elif pr.get("found_pct", 0) >= 99:
-                                line += " – stejné rámce, ale časy nesedí a posun není stálý (např. v jádru chybí rámec)"
-                            else:
-                                line += f" – jiná stopa (v DTS-HD je jen {pr.get('found_pct', 0):.0f} % jeho rámců)"
-                        self.log(line)
-                    if r.default_moved:
-                        self.log(f"   🏷️ Výchozí stopou je teď DTS-HD [{', '.join(str(i) for i in r.default_moved)}] (předtím samostatné jádro).")
-                    if r.status == "merged" and r.skipped:
-                        for sk in r.skipped:
-                            self.log(f"   ⚠️ Jádro [{sk['core']}] ({sk['lang']}) zůstává: {tfc_texts.dts_reason_text(sk['reason'], 'cs')}"
-                                     + (f" ({tfc_texts.dts_shift_text(sk['shift_ms'], 'cs')})" if sk.get("shift_ms") is not None else "") + ".")
+                    self._dts_log_result(fs, r)
                     if r.status == "merged":
                         merged += 1
                         saved += r.saved
                         it["done"] = True
+                        it["proposals"] = []
                         part = f" {len(r.proof) - len(r.skipped)} z {len(r.proof)} jader" if r.skipped else ""
-                        self.log(f"   ✅ Sloučeno{part}: {r.out_path} · uvolněno {fb(r.saved)} · {r.seconds:.0f} s")
                         _set_state(iid, f"✔ sloučeno{part}, −{fb(r.saved)}", "done")
+                    elif r.status == "waiting":
+                        waiting += 1
+                        it["proposals"] = list(r.proposals)
+                        txt = "; ".join(tfc_texts.dts_proposal_text(p, "cs") for p in r.proposals)
+                        if accept:
+                            self.log("   ⏸ Nové měření navrhuje něco jiného než potvrzený návrh – nic se nezměnilo, potvrďte znovu.")
+                        else:
+                            self.log(f"   ⏸ Čeká na potvrzení (vyberte soubor a „Potvrdit návrh svědka“): {txt}")
+                        _set_state(iid, f"⏸ čeká na potvrzení: {txt}", "waiting")
                     elif r.status == "nothing":
                         it["done"] = True
                         self.log("   – Nic ke sloučení.")
@@ -4715,7 +4780,7 @@ class TrackForgeApp:
                     elif r.status == "refused":
                         refused += 1
                         why = tfc_texts.dts_reason_text(r.reason, "cs")
-                        detail = "" if r.reason in ("core_differs", "core_shifted") else (f" ({r.detail[:200]})" if r.detail else "")
+                        detail = "" if r.reason in ("core_differs", "core_shifted", "core_segments") else (f" ({r.detail[:200]})" if r.detail else "")
                         self.log(f"   ⛔ Nesloučeno: {why}{detail} – originál beze změny.")
                         _set_state(iid, f"nesloučeno: {why}", "refused")
                     else:
@@ -4728,6 +4793,7 @@ class TrackForgeApp:
                 self.log("🛑 Slučování přerušeno (rozpracovaný soubor zůstal beze změny).")
             finally:
                 self.log(f"\n💾 Jádra DTS: sloučeno {merged} z {len(todo)} souborů, uvolněno {fb(saved)}"
+                         + (f"; čeká na potvrzení {waiting}" if waiting else "")
                          + (f"; nesloučeno {refused}" if refused else "") + (f"; chyby {errors}" if errors else "") + ".")
                 self.root.after(0, lambda: self.dts_set_busy(False))
 

@@ -1,5 +1,7 @@
 """DTS cores – merge: mkvmerge without the proven core track(s), full check of the result, new file or in place.
-A file with several pairs where only some pass the proof is merged partly: the other cores stay (MergeResult.skipped)."""
+A file with several pairs where only some pass the proof is merged partly: the other cores stay (MergeResult.skipped).
+A pair whose core has the same sound at another time is judged by the witness (witness.py); its proposal is carried out
+only when confirmed (accept_witness), otherwise the whole file waits for the confirmation and nothing is written."""
 import json
 import os
 import shutil
@@ -13,6 +15,7 @@ from ..probe import safe_float
 from .model import CHECK_TOL_OTHER, CHECK_TOL_VIDEO, EDGE_MAX, IGNORED_FORMAT_TAGS, VIDEO_NORMALIZE, DtsError, MergeResult
 from .proof import _ffprobe_full, ffmpeg_has_bsf, hash_streams, prove
 from .scan import scan, scan_file
+from .witness import accepted, assess, proposal_of
 
 
 def _mkvmerge_json(ctx, path):
@@ -23,16 +26,22 @@ def _mkvmerge_json(ctx, path):
     return json.loads(t[t.find("{"):t.rfind("}") + 1])
 
 
-def _same_packets(a, b, tol, shift_tol=0.0011):
+def _same_packets(a, b, tol, shift_tol=0.0011, expect=0.0):
     """Same frames (size + MD5) in the same order; times may differ only by rounding (mkvmerge re-times audio
-    frames to whole milliseconds), never by a shift of the whole stream."""
+    frames to whole milliseconds), never by a shift of the whole stream. expect = the confirmed shift of the stream
+    (seconds, mkvmerge --sync); with a negative one mkvmerge leaves out the frames that would start before 0."""
+    if expect and len(b) < len(a):
+        k = len(a) - len(b)
+        if any(x[0] + expect > 0.0015 for x in a[:k]):
+            return False, f"frames {len(a)} != {len(b)}"
+        a = a[k:]
     if len(a) != len(b):
         return False, f"frames {len(a)} != {len(b)}"
     deltas = []
     for k, (x, y) in enumerate(zip(a, b)):
         if x[1] != y[1] or x[2] != y[2]:
             return False, f"frame {k} differs"
-        d = y[0] - x[0]
+        d = y[0] - x[0] - expect
         if abs(d) > tol:
             return False, f"frame {k} time {x[0]:.3f} != {y[0]:.3f}"
         deltas.append(d)
@@ -73,9 +82,11 @@ def output_path(path, suffix=".dts_slouceno"):
     return stem + suffix + (ext or ".mkv")
 
 
-def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_MAX, pairs=None):
-    """Proof → mkvmerge without the separate core(s) → full check → new file or replaced original.
-    Returns MergeResult (never raises except Cancelled)."""
+def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_MAX, pairs=None, accept_witness=False):
+    """Proof → (witness) → mkvmerge without the separate core(s) → full check → new file or replaced original.
+    accept_witness: False = a proposal of the witness only waits (status "waiting", nothing written), True = carry out
+    every proposal, a list of proposals = only these (what the user confirmed). Returns MergeResult (never raises
+    except Cancelled)."""
     t0 = time.time()
     res = MergeResult(path=path, in_place=in_place)
     tmpdir = None
@@ -112,21 +123,49 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
         ctx.emit("dts.merge.phase", path=path, phase="proof")
         proofs, h_orig, _ = prove(ctx, path, pairs, edge_max=edge_max, streams=streams, tmpdir=tmpdir)
         res.proof = proofs
-        res.skipped = [{"hd": p.hd.idx, "core": p.core.idx, "lang": p.core.lang,
-                        "reason": "core_shifted" if cmpr.get("shift_ms") is not None else "core_differs",
-                        "shift_ms": cmpr.get("shift_ms")}
-                       for p, cmpr in zip(pairs, proofs) if not cmpr["ok"]]
-        good = [p for p, cmpr in zip(pairs, proofs) if cmpr["ok"]]
+        duration = safe_float((info.get("format") or {}).get("duration"), 0.0)
+        good, shifts = [], {}
+        for n, (p, cmpr) in enumerate(zip(pairs, proofs)):
+            if cmpr["ok"]:
+                good.append(p)
+                continue
+            w = None
+            if cmpr.get("verdict") in ("core_shifted", "core_segments"):
+                # 1b) the same sound at another time: which track is out of sync – the witness
+                ctx.emit("dts.merge.phase", path=path, phase="witness")
+                w = assess(ctx, path, streams, duration, p, cmpr, h_orig.get(f"hdcore{n}"), h_orig.get(f"s{p.core.idx}"),
+                           pairs=pairs)
+                res.witness.append(w)
+            prop = proposal_of(w)
+            if prop and accepted(prop, accept_witness):
+                good.append(p)
+                res.applied.append(prop)
+                if prop["action"] == "shift_hd":
+                    shifts[p.hd.idx] = prop["sync_ms"]
+                continue
+            if prop:
+                res.proposals.append(prop)
+            res.skipped.append({"hd": p.hd.idx, "core": p.core.idx, "lang": p.core.lang,
+                                "reason": "needs_confirmation" if prop else cmpr.get("verdict") or "core_differs",
+                                "shift_ms": cmpr.get("shift_ms"), "segments": cmpr.get("segments") or [],
+                                "witness_reason": (w or {}).get("reason")})
+        if res.proposals:
+            # nothing is written until the proposal is confirmed; then the whole file is done in one go
+            res.status, res.reason = "waiting", "needs_confirmation"
+            ctx.emit("dts.merge.waiting", path=path, proposals=len(res.proposals))
+            return res
         if not good:
-            code = "core_shifted" if {s["reason"] for s in res.skipped} == {"core_shifted"} else "core_differs"
+            codes = {s["reason"] for s in res.skipped}
+            code = codes.pop() if len(codes) == 1 else "core_differs"
             raise DtsError(code, json.dumps([c for c in proofs if not c["ok"]]))
-        if res.skipped:
-            pairs = good
-            need = st.st_size - sum(p.saving for p in pairs) + 64 * 1024 * 1024
+        if res.skipped or res.applied:
+            need = st.st_size - sum(p.saving for p in good) + 64 * 1024 * 1024
             free = shutil.disk_usage(folder).free
             if free < need:
                 raise DtsError("no_space", f"free {free} < need {need}")
-            ctx.emit("dts.merge.partial", path=path, merged=len(good), skipped=len(res.skipped))
+            if res.skipped:
+                ctx.emit("dts.merge.partial", path=path, merged=len(good), skipped=len(res.skipped))
+        pairs = good
         core_idx = [p.core.idx for p in pairs]
 
         # 2) mkvmerge without the core tracks
@@ -142,6 +181,8 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
             if p.core.default and not p.hd.default:
                 cmd += ["--default-track-flag", f"{id_of[p.hd.idx]}:1"]
                 res.default_moved.append(p.hd.idx)
+        for hd_idx, ms in shifts.items():
+            cmd += ["--sync", f"{id_of[hd_idx]}:{ms}"]
         cmd.append(path)
         ctx.emit("dts.merge.phase", path=path, phase="mux")
         ctx.run(cmd)
@@ -174,7 +215,7 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
         types = {s["index"]: s.get("codec_type") for s in streams}
         for old_i, new_i in pairs_map:
             tol = CHECK_TOL_VIDEO if types.get(old_i) == "video" else CHECK_TOL_OTHER
-            same, why = _same_packets(h_orig[f"s{old_i}"], h_new[f"s{new_i}"], tol)
+            same, why = _same_packets(h_orig[f"s{old_i}"], h_new[f"s{new_i}"], tol, expect=shifts.get(old_i, 0) / 1000.0)
             if not same:
                 problems.append(f"stream {old_i}: {why}")
         if problems:
@@ -233,17 +274,19 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
                  seconds=round(res.seconds, 1))
 
 
-def merge(ctx, targets, in_place=False, recursive=True, suffix=".dts_slouceno", workers=4):
-    """Analysis + merge of every file with a pair. Returns {"results": [MergeResult], "totals": {...}}."""
+def merge(ctx, targets, in_place=False, recursive=True, suffix=".dts_slouceno", workers=4, accept_witness=False):
+    """Analysis + merge of every file with a pair. accept_witness as in merge_file (True = the command line
+    --accept-witness). Returns {"results": [MergeResult], "totals": {...}}."""
     rep = scan(ctx, targets, recursive=recursive, workers=workers)
     todo = [f for f in rep["files"] if f.pairs and not f.error]
     results = []
     for n, f in enumerate(todo, 1):
         ctx.check()
         ctx.emit("dts.merge.file", i=n, n=len(todo), path=f.path)
-        results.append(merge_file(ctx, f.path, in_place=in_place, suffix=suffix, pairs=f.pairs))
+        results.append(merge_file(ctx, f.path, in_place=in_place, suffix=suffix, pairs=f.pairs, accept_witness=accept_witness))
     tot = {"files": len(todo), "merged": sum(1 for r in results if r.status == "merged"),
            "partial": sum(1 for r in results if r.status == "merged" and r.skipped),
+           "waiting": sum(1 for r in results if r.status == "waiting"),
            "refused": sum(1 for r in results if r.status == "refused"), "errors": sum(1 for r in results if r.status == "error"),
            "saved": sum(r.saved for r in results if r.status == "merged")}
     return {"scan": rep, "results": results, "totals": tot}

@@ -26,8 +26,8 @@ python -m trackforge_core [options] <command> ...
                 [--add IDX...] [--keep-good IDX...]
                                         verification of a given tempo and delay
   dts scan PATH... [--report DIR] [--all]   DTS cores: how many files, how big, how much space is saved
-  dts verify PATH...                    DTS cores: full proof (reads whole files)
-  dts merge PATH... [--in-place] [--suffix .dts_slouceno]
+  dts verify PATH...                    DTS cores: full proof and the witness for a shifted core (reads whole files)
+  dts merge PATH... [--in-place] [--suffix .dts_slouceno] [--accept-witness]
                                         DTS cores: remove the separate core after the proof and check
 
 solve / verify:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe index), otherwise chosen automatically
@@ -131,8 +131,19 @@ inside it.
    (FFmpeg bitstream filter `dca_core`), in the same order and at the same time (±3 ms: MKV keeps whole milliseconds
    and rounds every track on its own; a DTS frame lasts 10.67 ms). The core may be shorter; at most 2 extra frames are
    allowed, only at the very start or end. A core with the same sound at a constant other time is reported with its
-   shift (`core_shifted`) – one of the two tracks is out of sync, so it is left as it is. Anything else, or a read
-   error, refuses the core.
+   shift (`core_shifted`), with a shift that changes along the film by parts – e.g. a frame missing in one of the
+   tracks – with the parts and their shifts (`core_segments`). Anything else, or a read error, refuses the core.
+2b. **Witness** (since 0.35.0-dev.3, only for `core_shifted` and `core_segments`): the proof knows exactly how the two
+   tracks differ, not which of them is right. Another track of the same language in the file (AC-3, E-AC-3, TrueHD…,
+   not a commentary or description; 5.1 first) is the witness: DTS-HD and the core are measured against it at 16 places
+   of 20 s (the anchors of the measurement below, refined to a fraction of a ms). The places must repeat the shift known
+   from the proof (±2 ms), else the witness is not trusted. A witness may have a constant offset of its own (raw AC-3:
+   +5.3 ms of the encoder): where the core and DTS-HD agree, it is measured and taken off; elsewhere up to 6 ms is
+   tolerated and a shift that small cannot be decided. Proposals: DTS-HD agrees, the core does not → **remove the
+   core** (nothing moves); the core agrees, DTS-HD does not and the shift is constant → **shift DTS-HD** with
+   `mkvmerge --sync` (no re-encoding; frames that would start before 0 are left out) and remove the core, which is then
+   an exact copy. Otherwise nothing changes. A proposal is carried out only when confirmed (`--accept-witness`; the
+   desktop app: a button at the file) – until then the file waits (`waiting`) and nothing is written.
 3. **Merge** with mkvmerge, only the proven cores: in a file with several pairs where only some pass, the others stay
    (`skipped`). Everything else stays: picture, other audio, subtitles, chapters, attachments, global tags, track names
    and flags. If the core was the default track, DTS-HD gets the Default flag.
@@ -151,18 +162,29 @@ carry the AC3 core, so there is nothing to merge). `files[]` (with pairs or erro
 `bit_rate`, `frames`, `bytes`, `default`, `title`), `saving`, `saving_estimated`, `frames_equal`, `frames_diff`).
 `--report DIR` writes `dts_report.md`, `dts_report.csv` and `dts_report.json`.
 
-`dts verify`: `files[]` with `path`, `pairs`, `ok`, `error` and `proof[]`: `hd`, `core`, `ok`, `matched`,
-`mismatched`, `core_frames`, `hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`, `found_pct`
-(% of the core frames whose content is anywhere in DTS-HD) and `shift_ms` (constant shift, core time − DTS-HD time,
-positive = the separate core plays later; `null` = no shift or not the same sound).
+`dts verify`: `files[]` with `path`, `pairs`, `ok`, `error`, `proof[]` and `witness[]`. `proof[]`: `hd`, `core`, `ok`,
+`verdict` (`ok`, `core_shifted`, `core_segments`, `core_differs`), `matched`, `mismatched`, `core_frames`,
+`hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`, `found_pct` (% of the core frames whose
+content is anywhere in DTS-HD), `shift_ms` (constant shift, core time − DTS-HD time, positive = the separate core plays
+later; `null` = no shift or not the same sound), `segments` (`start`, `end` in s of the core, `shift_ms`, `frames`) and
+`cover_pct`. `witness[]` (for `core_shifted` / `core_segments`): `hd`, `core`, `lang`, `witness` (index or `null`),
+`witness_codec`, `witness_channels`, `decision` (`remove_core`, `shift_hd` or `null`), `reason` (`no_witness`,
+`witness_few_points`, `witness_unreliable`, `witness_unclear`, `hd_segments`, `shift_unproven`), `sync_ms`, `drop_ms`,
+`bias_ms` / `bias_known` (own offset of the witness), `hd_ms` / `core_ms` (how much later the track plays than the
+witness, the offset taken off), `measured`, `agree`, `places[]`, `seconds`.
 
-`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `partial`, `refused`, `errors`, `saved`) and `results[]`:
-`path`, `status` (`merged` – also when only some cores were removed –, `nothing`, `refused`, `error`, `cancelled`),
-`reason`, `detail`, `out_path`, `in_place`, `size_before`, `size_after`, `saved`, `pairs`, `proof`, `default_moved`,
-`skipped` (cores left in the file: `hd`, `core`, `lang`, `reason`, `shift_ms`), `seconds`. Reasons: `no_pairs`,
-`probe_failed`, `ffmpeg_without_dca_core`, `output_exists`, `no_space`, `read_error`, `core_differs`, `core_shifted`,
-`track_map_failed`, `mux_failed`, `read_error_output`, `check_streams`, `check_packets`, `check_meta`,
-`check_chapters`, `check_tags`, `check_attachments`, `source_changed`, `tool_failed`, `os_error`.
+`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `partial`, `waiting`, `refused`, `errors`, `saved`) and
+`results[]`: `path`, `status` (`merged` – also when only some cores were removed –, `waiting` – a proposal of the
+witness waits for a confirmation, nothing written –, `nothing`, `refused`, `error`, `cancelled`), `reason`, `detail`,
+`out_path`, `in_place`, `size_before`, `size_after`, `saved`, `pairs`, `proof`, `witness`, `proposals` (waiting:
+`hd`, `core`, `lang`, `action`, `witness`, for `shift_hd` also `sync_ms` and `drop_ms`), `applied` (carried out),
+`default_moved`, `skipped` (cores left in the file: `hd`, `core`, `lang`, `reason`, `shift_ms`, `segments`,
+`witness_reason`), `seconds`. Reasons: `no_pairs`, `probe_failed`, `ffmpeg_without_dca_core`, `output_exists`,
+`no_space`, `read_error`, `core_differs`, `core_shifted`, `core_segments`, `needs_confirmation`, `track_map_failed`,
+`mux_failed`, `read_error_output`, `check_streams`, `check_packets`, `check_meta`, `check_chapters`, `check_tags`,
+`check_attachments`, `source_changed`, `tool_failed`, `os_error`. From Python: `dts.merge_file(ctx, path,
+accept_witness=…)` – `True` = every proposal, a list = only these proposals (the new measurement must propose exactly
+the same).
 
 ## From Python
 

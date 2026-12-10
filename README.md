@@ -36,7 +36,9 @@ re-encoded.
 - **Clean-up:** ASS → SRT, empty and duplicate subtitles, junk metadata (encoding details and the sync status are kept –
   see [MKV tags](docs/tags.md)), attachments and cover-art tracks, AC3 fallback track, stream check.
 - **Duplicate DTS cores:** finds movies where the DTS core is stored a second time as a separate track next to DTS-HD
-  (HandBrake does this), shows how much space it takes and removes the copy after a bit-exact proof.
+  (HandBrake does this), shows how much space it takes and removes the copy after a bit-exact proof. When the copy is
+  shifted in time, another track of the same language decides which track is off; the proposal waits for your
+  confirmation.
 - **Library check:** `tools/check_dub_sync.py` measures the dub sync of finished movies without changing them,
   `tools/fix_dub_sync.py` fixes it into a copy.
 - **Core and command line:** the computing part is a Python package without a window

@@ -229,7 +229,10 @@ def main():
     c.check("E15b proof: single frames 2 ms off (whole-ms rounding per track) pass, 4 ms off is refused",
             cmp_(hd, jit)["ok"] and cmp_(hd, jit)["matched"] == 100 and not cmp_(hd, far)["ok"])
     shifted = [(round(t + 0.069, 3), z, h) for t, z, h in fr(100)]
-    fs_ = dts.find_shift
+    def fs_(hd_, core_):
+        """found_pct and shift_ms of find_shift (since 0.35.0-dev.3 it also returns segments, tested in t08)"""
+        r = dts.find_shift(hd_, core_)
+        return {"found_pct": r["found_pct"], "shift_ms": r["shift_ms"]}
     c.check("E15c same frames 69 ms later = shift +69 ms (from the content), other frames = no shift, a few found = no shift",
             not cmp_(hd, shifted)["ok"] and fs_(hd, shifted) == {"found_pct": 100.0, "shift_ms": 69.0}
             and fs_(hd, fr(100, bad=range(100))) == {"found_pct": 0.0, "shift_ms": None}

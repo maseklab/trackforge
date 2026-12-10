@@ -5,10 +5,11 @@ name: Tests
 # parts that need it are skipped here (t05 and the DTS cores tab in t06); they run on the author's machine.
 #
 #   checks   compile, version check (scripts/bump_version.py --check), pyflakes on the core and the tests
-#   core     tests/core t01–t06 + regression: Ubuntu 24.04, Python 3.12 with Tk 8.6 under xvfb, FFmpeg and
+#   core     tests/core t01–t08 + regression: Ubuntu 24.04, Python 3.12 with Tk 8.6 under xvfb, FFmpeg and
 #            MKVToolNix from apt (the same environment as the Docker test runner and the development cloud)
 #   windows  the platform of the desktop app: Windows, Python 3.10, files checked out with CRLF line endings;
-#            compile, version check, t01, t02 and t04 (FFmpeg and MKVToolNix from Chocolatey, newer than on Linux)
+#            compile, version check, t01, t02, t04, t07 and t08 (FFmpeg and MKVToolNix from Chocolatey, newer than on
+#            Linux)
 #
 # The output of every test is kept as an artifact for 14 days; the summary is shown on the page of the run.
 
@@ -166,8 +167,8 @@ jobs:
           python -B -m compileall -q trackforge_core tests
           python scripts/bump_version.py --check
 
-      - name: Core tests t01, t02, t04, t07
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04,t07
+      - name: Core tests t01, t02, t04, t07, t08
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04,t07,t08
 
       - name: Summary
         if: ${{ !cancelled() }}

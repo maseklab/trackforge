@@ -25,8 +25,8 @@ python -m trackforge_core [volby] <příkaz> ...
                 [--add IDX...] [--keep-good IDX...]
                                         ověření zadaného tempa a posunu
   dts scan CESTA... [--report SLOŽKA] [--all]   jádra DTS: kolik souborů, jak velké, kolik místa se ušetří
-  dts verify CESTA...                   jádra DTS: úplný důkaz (čte celé soubory)
-  dts merge CESTA... [--in-place] [--suffix .dts_slouceno]
+  dts verify CESTA...                   jádra DTS: úplný důkaz a svědek u posunutého jádra (čte celé soubory)
+  dts merge CESTA... [--in-place] [--suffix .dts_slouceno] [--accept-witness]
                                         jádra DTS: odebrat samostatné jádro po důkazu a kontrole
 
 solve / verify:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprobe), jinak se vyberou samy
@@ -130,8 +130,17 @@ najdou jádro uvnitř DTS-HD.
    (bitstream filtr FFmpeg `dca_core`), ve stejném pořadí a ve stejném čase (±3 ms: MKV ukládá celé milisekundy a každou
    stopu zaokrouhluje zvlášť; rámec DTS trvá 10,67 ms). Jádro smí být kratší; navíc smí mít nejvýš 2 rámce a jen na
    samém začátku nebo konci. Jádro se stejným zvukem v jiném, stále stejně posunutém čase se ohlásí i s posunem
-   (`core_shifted`) – jedna ze stop má jinou synchronizaci, proto zůstane, jak je. Cokoli jiného nebo chyba čtení
-   jádro odmítne.
+   (`core_shifted`), s posunem, který se po filmu mění po částech – třeba když v jedné ze stop chybí rámec –, i s částmi
+   a jejich posuny (`core_segments`). Cokoli jiného nebo chyba čtení jádro odmítne.
+2b. **Svědek** (od 0.35.0-dev.3, jen u `core_shifted` a `core_segments`): důkaz přesně ví, jak se obě stopy liší, ne
+   která z nich je správně. Svědkem je jiná stopa téhož jazyka v souboru (AC-3, E-AC-3, TrueHD…, ne komentář ani popis;
+   přednostně 5.1): DTS-HD i jádro se proti ní změří na 16 místech po 20 s (kotvy měření níže, zpřesněné na zlomek ms).
+   Místa musí zopakovat posun známý z důkazu (±2 ms), jinak se svědkovi nevěří. Svědek může mít vlastní stálý posun
+   (surové AC-3: +5,3 ms kodéru): kde jádro a DTS-HD souhlasí, změří se a odečte; jinde se toleruje do 6 ms a tak malý
+   posun rozhodnout nejde. Návrhy: DTS-HD sedí, jádro ne → **odebrat jádro** (nic se neposouvá); jádro sedí, DTS-HD ne
+   a posun je stálý → **posunout DTS-HD** přes `mkvmerge --sync` (bez překódování; rámce, které by začínaly před 0, se
+   vynechají) a odebrat jádro, které je pak přesná kopie. Jinak se nic nemění. Návrh se provede jen po potvrzení
+   (`--accept-witness`; okenní aplikace: tlačítko u souboru) – do té doby soubor čeká (`waiting`) a nic se nezapíše.
 3. **Sloučení** přes mkvmerge, jen ověřená jádra: když má soubor víc dvojic a projdou jen některé, ostatní jádra zůstanou
    (`skipped`). Všechno ostatní zůstane: obraz, ostatní zvuk, titulky, kapitoly, přílohy, globální tagy, názvy
    a příznaky stop. Pokud bylo výchozí stopou jádro, dostane příznak Default stopa DTS-HD.
@@ -150,18 +159,28 @@ slučovat). `files[]` (s páry nebo chybou, `--all` = všechny): `path`, `size`,
 `default`, `title`), `saving`, `saving_estimated`, `frames_equal`, `frames_diff`). `--report SLOŽKA` zapíše
 `dts_report.md`, `dts_report.csv` a `dts_report.json`.
 
-`dts verify`: `files[]` s `path`, `pairs`, `ok`, `error` a `proof[]`: `hd`, `core`, `ok`, `matched`, `mismatched`,
-`core_frames`, `hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`, `found_pct` (% rámců jádra,
-jejichž obsah je kdekoli v DTS-HD) a `shift_ms` (stálý posun, čas jádra − čas DTS-HD, kladný = samostatné jádro hraje
-později; `null` = bez posunu nebo jiný zvuk).
+`dts verify`: `files[]` s `path`, `pairs`, `ok`, `error`, `proof[]` a `witness[]`. `proof[]`: `hd`, `core`, `ok`,
+`verdict` (`ok`, `core_shifted`, `core_segments`, `core_differs`), `matched`, `mismatched`, `core_frames`,
+`hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`, `found_pct` (% rámců jádra, jejichž obsah je
+kdekoli v DTS-HD), `shift_ms` (stálý posun, čas jádra − čas DTS-HD, kladný = samostatné jádro hraje později; `null` =
+bez posunu nebo jiný zvuk), `segments` (`start`, `end` v s jádra, `shift_ms`, `frames`) a `cover_pct`. `witness[]`
+(u `core_shifted` / `core_segments`): `hd`, `core`, `lang`, `witness` (index nebo `null`), `witness_codec`,
+`witness_channels`, `decision` (`remove_core`, `shift_hd` nebo `null`), `reason` (`no_witness`, `witness_few_points`,
+`witness_unreliable`, `witness_unclear`, `hd_segments`, `shift_unproven`), `sync_ms`, `drop_ms`, `bias_ms` /
+`bias_known` (vlastní posun svědka), `hd_ms` / `core_ms` (o kolik později stopa hraje než svědek, po odečtení jeho
+posunu), `measured`, `agree`, `places[]`, `seconds`.
 
-`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `partial`, `refused`, `errors`, `saved`) a `results[]`:
-`path`, `status` (`merged` – i když se odebrala jen některá jádra –, `nothing`, `refused`, `error`, `cancelled`),
-`reason`, `detail`, `out_path`, `in_place`, `size_before`, `size_after`, `saved`, `pairs`, `proof`, `default_moved`,
-`skipped` (jádra, která v souboru zůstala: `hd`, `core`, `lang`, `reason`, `shift_ms`), `seconds`. Důvody: `no_pairs`,
-`probe_failed`, `ffmpeg_without_dca_core`, `output_exists`, `no_space`, `read_error`, `core_differs`, `core_shifted`,
-`track_map_failed`, `mux_failed`, `read_error_output`, `check_streams`, `check_packets`, `check_meta`,
-`check_chapters`, `check_tags`, `check_attachments`, `source_changed`, `tool_failed`, `os_error`.
+`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `partial`, `waiting`, `refused`, `errors`, `saved`)
+a `results[]`: `path`, `status` (`merged` – i když se odebrala jen některá jádra –, `waiting` – návrh svědka čeká na
+potvrzení, nic se nezapsalo –, `nothing`, `refused`, `error`, `cancelled`), `reason`, `detail`, `out_path`, `in_place`,
+`size_before`, `size_after`, `saved`, `pairs`, `proof`, `witness`, `proposals` (čekající: `hd`, `core`, `lang`,
+`action`, `witness`, u `shift_hd` i `sync_ms` a `drop_ms`), `applied` (provedené), `default_moved`, `skipped` (jádra,
+která v souboru zůstala: `hd`, `core`, `lang`, `reason`, `shift_ms`, `segments`, `witness_reason`), `seconds`. Důvody:
+`no_pairs`, `probe_failed`, `ffmpeg_without_dca_core`, `output_exists`, `no_space`, `read_error`, `core_differs`,
+`core_shifted`, `core_segments`, `needs_confirmation`, `track_map_failed`, `mux_failed`, `read_error_output`,
+`check_streams`, `check_packets`, `check_meta`, `check_chapters`, `check_tags`, `check_attachments`, `source_changed`,
+`tool_failed`, `os_error`. Z Pythonu: `dts.merge_file(ctx, cesta, accept_witness=…)` – `True` = každý návrh, seznam
+= jen tyto návrhy (nové měření musí navrhnout přesně totéž).
 
 ## Z Pythonu
 

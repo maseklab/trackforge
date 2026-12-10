@@ -8,10 +8,13 @@
                                  [--rule anchors|legacy] [--add IDX ...] [--keep-good IDX ...]
   python -m trackforge_core dts scan PATH... [--no-recursive] [--report DIR]
   python -m trackforge_core dts verify PATH... [--no-recursive]
-  python -m trackforge_core dts merge PATH... [--in-place] [--no-recursive] [--suffix .dts_slouceno]
+  python -m trackforge_core dts merge PATH... [--in-place] [--no-recursive] [--suffix .dts_slouceno] [--accept-witness]
 
 Only `dts merge` writes: a new file next to the original, or with --in-place the original is replaced after the
-full check passed. Everything else only reads.
+full check passed. Everything else only reads. When the separate core has the same sound as DTS-HD at another time,
+another track of the same language (the witness) decides which track is out of sync; its proposal (remove the core, or
+shift DTS-HD and remove the core) is carried out only with --accept-witness, otherwise the file waits (status
+"waiting", nothing is written).
 
 Exit code 0 = the command ran (the result, including a refusal, is in the JSON), 1 = error (also a file or folder
 that does not exist: code not_found), 2 = wrong arguments, 130 = cancelled. Tool paths: --ffmpeg, --ffprobe, --mkvmerge, --mkvextract, --mkvpropedit (otherwise PATH).
@@ -202,18 +205,22 @@ def cmd_dts(args, ctx):
         files = []
         for f in dts.list_media(args.paths, recursive=not args.no_recursive):
             fs = dts.scan_file(ctx, f)
-            item = {"path": f, "pairs": len(fs.pairs), "error": fs.error, "proof": [], "ok": None}
+            item = {"path": f, "pairs": len(fs.pairs), "error": fs.error, "proof": [], "witness": [], "ok": None}
             if fs.pairs and not fs.error:
                 try:
-                    item["proof"], _h, _s = dts.prove(ctx, f, fs.pairs)
+                    item["proof"], hashes, streams = dts.prove(ctx, f, fs.pairs)
                     item["ok"] = all(p["ok"] for p in item["proof"])
+                    item["witness"] = [dts.assess(ctx, f, streams, fs.duration, pr, cm, hashes.get(f"hdcore{n}"),
+                                                  hashes.get(f"s{pr.core.idx}"), pairs=fs.pairs)
+                                       for n, (pr, cm) in enumerate(zip(fs.pairs, item["proof"]))
+                                       if cm.get("verdict") in ("core_shifted", "core_segments")]
                 except dts.DtsError as e:
                     item.update(ok=False, error=e.code, detail=e.detail)
             files.append(item)
         out["files"] = files
         return out
     rep = dts.merge(ctx, args.paths, in_place=args.in_place, recursive=not args.no_recursive, suffix=args.suffix,
-                    workers=args.workers or 4)
+                    workers=args.workers or 4, accept_witness=bool(args.accept_witness))
     out = _base("dts merge")
     out["scan_totals"] = rep["scan"]["totals"]
     out["totals"] = rep["totals"]
@@ -275,7 +282,7 @@ def build_parser():
     q.add_argument("--no-recursive", action="store_true")
     q.add_argument("--report", help="folder for dts_report.md / .csv / .json")
     q.add_argument("--all", action="store_true", help="list also files without a pair")
-    q = dsub.add_parser("verify", help="full proof only (reads whole files, writes nothing)")
+    q = dsub.add_parser("verify", help="full proof only, with the witness for a shifted core (reads, writes nothing)")
     q.add_argument("paths", nargs="+")
     q.add_argument("--no-recursive", action="store_true")
     q = dsub.add_parser("merge", help="remove the separate core after a full proof; new file or --in-place")
@@ -283,6 +290,8 @@ def build_parser():
     q.add_argument("--no-recursive", action="store_true")
     q.add_argument("--in-place", action="store_true", help="replace the original after the check passed")
     q.add_argument("--suffix", default=".dts_slouceno", help="suffix of the new file (without --in-place)")
+    q.add_argument("--accept-witness", action="store_true",
+                   help="carry out the proposals of the witness (remove a shifted core / shift DTS-HD); else they wait")
     return ap
 
 

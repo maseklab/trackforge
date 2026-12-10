@@ -5,13 +5,18 @@ FFmpeg cannot encode DTS-HD, so a short sample is needed: a raw DTS-HD MA stream
 film (the sample never goes into the repository):
     ffmpeg -ss 1200 -i film.mkv -t 60 -map 0:a:0 -c copy -f dts sample.dts
 
-Requires: ffmpeg (dca_core, libx264, libx265, libsvtav1, mpeg2video, dca), mkvmerge.
+Since 0.35.0-dev.3 also files for the witness (CLAUDE.md 8.6): the same sound encoded into AC-3 next to a shifted core,
+a shifted DTS-HD and a core without one frame in the middle – the merge waits for a confirmation of the witness.
+
+Requires: ffmpeg (dca_core, libx264, libx265, libsvtav1, mpeg2video, dca, ac3), mkvmerge.
 Usage:  python make_dts_media.py <sample.dts> <output_folder>
-Prints the expected result per file (pairs; merge: merged / refused + reason).
+Prints the expected result per file (pairs; merge: merged / refused / waiting + reason).
 """
 import os
 import subprocess
 import sys
+
+MEDIA_VERSION = "2"    # 2 = files for the witness (0.35.0-dev.3)
 
 
 def run(cmd):
@@ -20,6 +25,18 @@ def run(cmd):
 
 def ff(*args):
     run(["ffmpeg", "-v", "error", "-y", *args])
+
+
+def dts_frames(data):
+    """Raw DTS core (16-bit big endian, as FFmpeg writes it) split into frames by the sync word and FSIZE."""
+    out, i = [], 0
+    while i + 10 <= len(data):
+        if data[i:i + 4] != b"\x7f\xfe\x80\x01":
+            raise ValueError(f"no DTS sync word at byte {i}")
+        size = ((int.from_bytes(data[i + 4:i + 8], "big") >> 4) & 0x3FFF) + 1
+        out.append(data[i:i + size])
+        i += size
+    return out
 
 
 def count_packets(path):
@@ -50,6 +67,11 @@ def main(sample, out_dir):
     ff("-i", p("core.dts"), "-c", "copy", "-frames:a", str(n - 200), "-f", "dts", p("core_short.dts"))
     with open(p("core.dts"), "rb") as fh:
         core = bytearray(fh.read())
+    frames = dts_frames(bytes(core))
+    if len(frames) != n:
+        raise SystemExit(f"core: {len(frames)} frames, DTS-HD {n}")
+    with open(p("core_gap.dts"), "wb") as fh:         # one frame missing in the middle (Sleeping Beauty, 8.6)
+        fh.write(b"".join(frames[:n // 2] + frames[n // 2 + 1:]))
     frame = len(core) // n
     pos = (n // 2) * frame + frame // 2           # one byte in the middle of the audio data of one frame
     core[pos] ^= 0x5A
@@ -63,6 +85,7 @@ def main(sample, out_dir):
             fh.write(f"{i * 512 / 48.0 + (2.0 if i % 25 == 12 else 0.0):.3f}\n")
     ff("-i", p("hd.dts"), "-ac", "2", "-c:a", "dca", "-strict", "-2", "-b:a", "768k", p("dts20.dts"))
     ff("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", str(dur), "-c:a", "ac3", "-b:a", "192k", p("cz.ac3"))
+    ff("-i", p("hd.dts"), "-ac", "6", "-c:a", "ac3", "-b:a", "640k", "-f", "ac3", p("witness.ac3"))   # the same sound, AC-3
     with open(p("sub.srt"), "w", encoding="utf-8") as fh:
         fh.write("1\n00:00:01,000 --> 00:00:03,000\nAhoj\n\n2\n00:00:30,000 --> 00:00:32,000\nSvete\n")
     with open(p("chapters.txt"), "w", encoding="utf-8") as fh:
@@ -107,6 +130,10 @@ def main(sample, out_dir):
         glob=("--disable-lacing",))           # every frame its own timestamp (laced frames get derived ones)
     mkv("core_shifted.mkv", "v_h264.mkv", [HD, ("core.dts", "eng", False, "", ["--sync", "0:69"])])
     mkv("partial.mkv", "v_h264.mkv", [HD, CORE, ("hd.dts", "cze", False, "CZ"), ("core_bad.dts", "cze", False, "CZ")])
+    WIT = ("witness.ac3", "eng", False, "AC-3")
+    mkv("witness_core_shifted.mkv", "v_h264.mkv", [HD, ("core.dts", "eng", False, "", ["--sync", "0:69"]), WIT], extras=False)
+    mkv("witness_hd_shifted.mkv", "v_h264.mkv", [("hd.dts", "eng", True, "", ["--sync", "0:69"]), CORE, WIT], extras=False)
+    mkv("witness_gap.mkv", "v_h264.mkv", [HD, ("core_gap.dts", "eng", False, ""), WIT], extras=False)
 
     expected = {
         "pair_h264.mkv": (1, "merged", None),
@@ -125,10 +152,15 @@ def main(sample, out_dir):
         "core_jitter.mkv": (1, "merged", None),
         "core_shifted.mkv": (1, "refused", "core_shifted"),
         "partial.mkv": (2, "merged", None),
+        "witness_core_shifted.mkv": (1, "waiting", "needs_confirmation"),
+        "witness_hd_shifted.mkv": (1, "waiting", "needs_confirmation"),
+        "witness_gap.mkv": (1, "waiting", "needs_confirmation"),
     }
     for f in os.listdir(out_dir):
         if f.endswith((".dts", ".ac3", ".srt", ".txt", ".xml")) or f.startswith("v_"):
             os.remove(p(f))
+    with open(p("media_version.txt"), "w", encoding="utf-8") as fh:
+        fh.write(MEDIA_VERSION + "\n")
     print(f"Sample: {n} DTS-HD frames. Expected (pairs, merge status, reason):")
     for k, v in expected.items():
         print(f"  {k:20} {v}")
