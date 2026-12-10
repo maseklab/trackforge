@@ -1,0 +1,122 @@
+"""t06 – the desktop app with a real window: starts, builds all tabs (including Jádra DTS), the tab Jádra DTS analyses
+and merges the DTS test files through the same functions as the buttons (the confirmation is answered yes).
+
+Linux: needs a display (xvfb-run). Windows: runs only with --gui (a window appears for a few seconds).
+Optionally saves screenshots (--shots folder, ImageMagick `import`)."""
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+from tfcheck import REPO, Checker, args, ensure_dts_media
+
+
+def main():
+    a = args(__doc__, lambda ap: (ap.add_argument("--gui", action="store_true"), ap.add_argument("--shots")))
+    c = Checker("t06_gui_smoke")
+    if os.name == "nt" and not a.gui:
+        c.skip("all", "on Windows only with --gui (a window would appear)")
+        return c.done()
+    if os.name != "nt" and not os.environ.get("DISPLAY"):
+        c.skip("all", "no display (run under xvfb-run)")
+        return c.done()
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+    except ImportError:
+        c.skip("all", "tkinter is not installed")
+        return c.done()
+    have_dts = bool(a.dts_sample and os.path.exists(a.dts_sample))
+    target = os.path.join(a.work, "t06_dts")
+    if have_dts:
+        src = ensure_dts_media(a.work, a.dts_sample)
+        shutil.rmtree(target, ignore_errors=True)
+        os.makedirs(target)
+        for f in ("pair_h264.mkv", "two_langs.mkv", "core_differs.mkv", "default_core.mkv"):
+            shutil.copy(os.path.join(src, f), os.path.join(target, f))
+    messagebox.askyesno = lambda *x, **k: True
+    messagebox.showinfo = messagebox.showwarning = messagebox.showerror = lambda *x, **k: None
+
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("tf_gui_app", os.path.join(REPO, "legacy", "TrackForge.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root = tk.Tk()
+    errors = []
+    root.report_callback_exception = lambda *e: errors.append(e)
+    app = mod.TrackForgeApp(root)
+    log = []
+    orig_log = app.log
+    app.log = lambda t: (log.append(t), orig_log(t))
+    tabs = [app.notebook.tab(t, "text").strip() for t in app.notebook.tabs()]
+    c.check("A1 window with 11 tabs, Jádra DTS is tab 9", len(tabs) == 11 and tabs[8] == "💾 9. Jádra DTS", str(tabs))
+    for t in app.notebook.tabs():
+        app.notebook.select(t)
+        root.update()
+    c.check("A2 every tab shows without an error", not errors, str(errors[:1]))
+
+    def shot(name):
+        if a.shots and shutil.which("import"):
+            os.makedirs(a.shots, exist_ok=True)
+            subprocess.run(["import", "-window", "root", os.path.join(a.shots, name)], capture_output=True)
+
+    # The app's worker threads talk to the window through root.after – that needs a running mainloop,
+    # so the steps run as callbacks inside mainloop (polling every 200 ms).
+    state = {"step": "start", "t0": time.time(), "result": {}}
+
+    def poll():
+        st = state["step"]
+        el = time.time() - state["t0"]
+        if st == "start":
+            if not have_dts:
+                state["step"] = "end"
+            else:
+                app.notebook.select(app.tab_dts)
+                app.dts_target_var.set(target)
+                app.start_dts_scan()
+                state.update(step="scan", t0=time.time())
+        elif st == "scan":
+            if app.btn_dts_scan["state"] == "normal" and app.dts_items:
+                state["result"]["scan"] = (len(app.dts_items), all(it["checked"] for it in app.dts_items.values()),
+                                           app.lbl_dts_summary.cget("text"))
+                shot("dts_analyza.png")
+                app.start_dts_merge()
+                state.update(step="merge", t0=time.time())
+            elif el > 60:
+                state["result"]["scan"] = None
+                state["step"] = "end"
+        elif st == "merge":
+            if app.btn_dts_merge["state"] == "normal" and any("Jádra DTS: sloučeno" in x for x in log):
+                state["result"]["merge"] = [app.tv_dts.set(iid, "state") for iid in app.dts_items]
+                shot("dts_slouceno.png")
+                state["step"] = "end"
+            elif el > 180:
+                state["result"]["merge"] = None
+                state["step"] = "end"
+        if state["step"] == "end":
+            root.after(200, root.quit)
+            return
+        root.after(200, poll)
+
+    root.after(300, poll)
+    root.mainloop()
+    res = state["result"]
+    if have_dts:
+        sc = res.get("scan")
+        c.check("B1 analysis in the tab: 4 files listed and pre-checked", sc is not None and sc[0] == 4 and sc[1], str(sc))
+        c.check("B2 summary line with the saving", sc is not None and "uvolní se" in sc[2], str(sc))
+        states = res.get("merge") or []
+        c.check("B3 merge in the tab: 3 merged, 1 refused (core differs)", sum(s.startswith("✔") for s in states) == 3
+                and sum(s.startswith("nesloučeno") for s in states) == 1, str(states))
+        c.check("B4 log with numbers (frames proven, saved size)", any("bit po bitu stejných" in x for x in log)
+                and any("uvolněno" in x for x in log))
+    else:
+        c.skip("B1-B4 tab Jádra DTS", "no DTS-HD MA sample (--dts-sample)")
+    c.check("C1 no error in the window callbacks", not errors, str(errors[:1]))
+    root.destroy()
+    return c.done()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

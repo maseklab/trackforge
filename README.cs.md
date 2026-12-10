@@ -8,6 +8,7 @@
 <p align="center">
   <a href="README.md">English</a> · <b>Česky</b> ·
   <a href="docs/cs/tags.md">Tagy MKV</a> ·
+  <a href="docs/cs/core.md">Jádro a příkazová řádka</a> ·
   <a href="CHANGELOG.md">Historie změn</a>
 </p>
 
@@ -33,8 +34,12 @@ stopy. Obraz ani původní stopy se znovu nepřevádějí.
 - **Dávka** pro seriály a ruční „chirurg“ pro složité případy.
 - **Úklid:** ASS → SRT, prázdné a duplicitní titulky, zbytečná metadata (údaje o převodu a stav synchronizace zůstanou –
   viz [Tagy MKV](docs/cs/tags.md)), přílohy a obrázkové stopy s obalem, záložní AC3 stopa, kontrola stop.
+- **Zdvojená jádra DTS:** najde filmy, kde je jádro DTS uložené podruhé jako samostatná stopa vedle DTS-HD (tak to dělá
+  HandBrake), ukáže, kolik místa zabírá, a kopii odebere po důkazu, že je bit po bitu stejná.
 - **Kontrola knihovny:** `tools/check_dub_sync.py` změří synchronizaci dabingu u hotových filmů, aniž by je měnil,
   `tools/fix_dub_sync.py` ji opraví do kopie.
+- **Jádro a příkazová řádka:** výpočetní část je balík v Pythonu bez okna (`python -m trackforge_core`, výstup
+  v JSON) – viz [Jádro a příkazová řádka](docs/cs/core.md).
 
 ## Jak to vzniklo
 
@@ -45,7 +50,7 @@ prošla revizí, opravami a přejmenováním; čísla verzí na ni navazují, ta
 
 | Část | Poznámka |
 |---|---|
-| **Python 3.10+** | s Tkinterem; knihovny: `pip install -r requirements.txt` (numpy, scipy) |
+| **Python 3.10+** | s Tkinterem; knihovna: `pip install -r requirements.txt` (numpy) |
 | **[FFmpeg](https://ffmpeg.org/)** (`ffmpeg`, `ffprobe`) | rozbor a převod zvuku |
 | **[MKVToolNix](https://mkvtoolnix.download/)** 57+ (`mkvmerge`, `mkvextract`, `mkvpropedit`) | skládání, vytažení stop, příznaky a tagy |
 | Java + [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) | nepovinné, jen záloha pro vynucené PGS titulky |
@@ -55,6 +60,7 @@ Desktopová aplikace je dělaná pro Windows; cesty k nástrojům se nastavují 
 ## Dokumentace
 
 - **[Tagy MKV](docs/cs/tags.md)** – které globální tagy TrackForge zapisuje a zachovává (společné s HB Clusterem a budoucím přehledem knihovny).
+- **[Jádro a příkazová řádka](docs/cs/core.md)** – `trackforge_core`: příkazy, pole JSON, kódy výsledků.
 - **[Historie změn](CHANGELOG.md)** (anglicky)
 
 ## Soukromí
@@ -64,8 +70,8 @@ synchronizace nikdy nemění zdrojové filmy – výsledek je vždy nový soubor
 
 ## Plánovaný vývoj
 
-- **Jedno jádro** – synchronizace, role stop a úklid jako balík v Pythonu bez okna, s příkazovou řádkou a výstupem
-  v JSON. Stejné jádro bude pro některé kontroly používat i [HB Cluster](https://github.com/maseklab/hb-cluster).
+- **Jedno jádro** – synchronizace, role stop a slučování jader DTS už běží ve společném jádře (`trackforge_core`); úklid,
+  titulky a skládání přijdou. Stejné jádro bude pro některé kontroly používat i [HB Cluster](https://github.com/maseklab/hb-cluster).
 - **Webové rozhraní** – stejné technologie a vzhled jako HB Cluster, jako Docker obraz i jako aplikace pro Windows.
 - **Chirurg s obrazem vedle sebe** a posunem po snímcích, **synchronizace titulků** podle řeči.
 - **Přehled knihovny** napojený na Radarr: filmy bez ověřeného dabingu, staré presety převodu (z tagů MKV).
@@ -92,7 +98,7 @@ majetkem svých autorů a řídí se vlastními licencemi:
 - [FFmpeg / FFprobe](https://ffmpeg.org/) – LGPL-2.1+ nebo GPL-2.0+ (podle sestavení)
 - [MKVToolNix](https://mkvtoolnix.download/) (`mkvmerge`, `mkvextract`, `mkvpropedit`) – GPL-2.0
 - [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) (nepovinné) – Apache-2.0
-- Python a jeho knihovny (NumPy, SciPy) – PSF / BSD-3-Clause
+- Python a NumPy (SciPy jen pro testy) – PSF / BSD-3-Clause
 
 Úplný seznam s názvy licencí a odkazy na zdrojové kódy je v souboru **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**.
 

@@ -36,6 +36,13 @@ project uses Semantic Versioning.
 
 - Batch tab: the analysis engine settings (number of points, radar mode) are now visible there; they are shared with tab 1 and saved in the configuration. The episode list and the result preview are separated by a bar that can be dragged to change their height; the position is remembered.
 
+- `trackforge_core`: the sync measurement, track roles and reading of tracks as a Python package without a window. The desktop app and `tools/track_roles.py` now use it; their results are the same as before.
+- Command line `python -m trackforge_core` (`probe`, `roles`, `solve`, `verify`, `dts`) with JSON output, result codes and Czech or English texts – see `docs/core.md`.
+- Desktop app: new tab "DTS cores": finds movies where the DTS core is stored a second time as a separate track next to DTS-HD (HandBrake does this), shows how many files it is and how much space a merge saves, and saves the analysis as Markdown, CSV and JSON. The separate core is removed only after a bit-exact proof; the result is checked frame by frame against the original and goes into a new file or replaces the original.
+
+### Changed
+- The desktop app no longer needs SciPy: the core does the same computation with numpy. SciPy is only used by the tests (`tests/requirements.txt`).
+
 ### Fixed (compared to MKV Master Suite v35)
 - PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
   reliably instead of by chance.

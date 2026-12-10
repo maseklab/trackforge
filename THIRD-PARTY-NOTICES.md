@@ -21,6 +21,6 @@ MKVToolNix projects. All product names and trademarks belong to their respective
 |---|---|
 | [Python](https://www.python.org/) with Tkinter (Tcl/Tk) | PSF License; Tcl/Tk under its BSD-style license |
 | [NumPy](https://numpy.org/) | BSD-3-Clause |
-| [SciPy](https://scipy.org/) | BSD-3-Clause |
+| [SciPy](https://scipy.org/) – only for the tests | BSD-3-Clause |
 
 Their own dependencies are installed by `pip` from PyPI under their respective licenses.

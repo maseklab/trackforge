@@ -8,6 +8,7 @@
 <p align="center">
   <b>English</b> · <a href="README.cs.md">Česky</a> ·
   <a href="docs/tags.md">MKV tags</a> ·
+  <a href="docs/core.md">Core &amp; command line</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -34,8 +35,12 @@ re-encoded.
 - **Batch mode** for TV series and a manual "surgeon" for difficult cases.
 - **Clean-up:** ASS → SRT, empty and duplicate subtitles, junk metadata (encoding details and the sync status are kept –
   see [MKV tags](docs/tags.md)), attachments and cover-art tracks, AC3 fallback track, stream check.
+- **Duplicate DTS cores:** finds movies where the DTS core is stored a second time as a separate track next to DTS-HD
+  (HandBrake does this), shows how much space it takes and removes the copy after a bit-exact proof.
 - **Library check:** `tools/check_dub_sync.py` measures the dub sync of finished movies without changing them,
   `tools/fix_dub_sync.py` fixes it into a copy.
+- **Core and command line:** the computing part is a Python package without a window
+  (`python -m trackforge_core`, JSON output) – see [Core & command line](docs/core.md).
 
 ## How it started
 
@@ -46,7 +51,7 @@ fixed and renamed; the version numbers continue from it, so the first TrackForge
 
 | Part | Notes |
 |---|---|
-| **Python 3.10+** | with Tkinter; libraries: `pip install -r requirements.txt` (numpy, scipy) |
+| **Python 3.10+** | with Tkinter; library: `pip install -r requirements.txt` (numpy) |
 | **[FFmpeg](https://ffmpeg.org/)** (`ffmpeg`, `ffprobe`) | audio analysis and conversion |
 | **[MKVToolNix](https://mkvtoolnix.download/)** 57+ (`mkvmerge`, `mkvextract`, `mkvpropedit`) | mux, track extraction, flags and tags |
 | Java + [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) | optional, only a fallback for forced PGS subtitles |
@@ -56,6 +61,7 @@ The desktop app is made for Windows; the tool paths are set in the app.
 ## Documentation
 
 - **[MKV tags](docs/tags.md)** – the global tags TrackForge writes and keeps (shared with HB Cluster and a future library overview).
+- **[Core & command line](docs/core.md)** – `trackforge_core`: commands, JSON fields, result codes.
 - **[Changelog](CHANGELOG.md)**
 
 ## Privacy
@@ -65,8 +71,9 @@ never modifies the source movies – the result is always a new file.
 
 ## Roadmap
 
-- **One engine** – sync, track roles and clean-up as a Python package without a window, with a command line and JSON
-  output. [HB Cluster](https://github.com/maseklab/hb-cluster) will use the same engine for some of its checks.
+- **One engine** – sync, track roles and merging of DTS cores already run in the shared core (`trackforge_core`);
+  clean-up, subtitles and the mux follow. [HB Cluster](https://github.com/maseklab/hb-cluster) will use the same
+  engine for some of its checks.
 - **Web interface** – the same technology and look as HB Cluster, as a Docker image and as a Windows app.
 - **Side-by-side surgeon** with frame stepping, **subtitle sync** by speech.
 - **Library overview** connected to Radarr: movies without a verified dub, old encoding presets (read from the MKV tags).
@@ -93,7 +100,7 @@ remain the property of their authors and are covered by their own licenses:
 - [FFmpeg / FFprobe](https://ffmpeg.org/) – LGPL-2.1+ or GPL-2.0+ (depends on the build)
 - [MKVToolNix](https://mkvtoolnix.download/) (`mkvmerge`, `mkvextract`, `mkvpropedit`) – GPL-2.0
 - [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) (optional) – Apache-2.0
-- Python and its libraries (NumPy, SciPy) – PSF / BSD-3-Clause
+- Python and NumPy (SciPy only for the tests) – PSF / BSD-3-Clause
 
 The full list with license names and links to the source code is in **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**.
 

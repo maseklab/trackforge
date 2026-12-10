@@ -14,6 +14,8 @@ Synchronizuje pouze místa, kde verze zůstat musí:
   - VERSION
   - zálohu FALLBACK_VERSION v legacy/TrackForge.py (program čte verzi za běhu ze souboru VERSION,
     záloha platí, jen když soubor chybí)
+  - __version__ v trackforge_core/__init__.py (jádro má verzi v sobě – HB Cluster ho kopíruje bez souboru VERSION
+    a podle ní pozná, kterou kopii má)
 Kontroluje navíc, že se do programu nevrátil pevný literál APP_VERSION = "…" a že CHANGELOG.md má sekci
 verze X.Y.Z, ke které vývoj směřuje. Zachovává konce řádků (CRLF / LF) i BOM.
 Stejný postup jako scripts/bump_version.py v HB Clusteru.
@@ -53,6 +55,7 @@ def _rules(ver: str):
     """(soubor, vzor, náhrada, kolikrát se vzor musí najít)"""
     return [
         ("legacy/TrackForge.py", re.compile(r'^(FALLBACK_VERSION\s*=\s*")' + ANY_VER + r'(")', re.M), r'\g<1>' + ver + r'\g<2>', 1),
+        ("trackforge_core/__init__.py", re.compile(r'^(__version__\s*=\s*")' + ANY_VER + r'(")', re.M), r'\g<1>' + ver + r'\g<2>', 1),
     ]
 
 

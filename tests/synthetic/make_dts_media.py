@@ -1,0 +1,128 @@
+"""Builds MKV files with a DTS-HD track and its separate DTS core (as HandBrake / MakeMKV write them) and variants
+with a KNOWN answer for trackforge_core.dts (analysis, proof, merge).
+
+FFmpeg cannot encode DTS-HD, so a short sample is needed: a raw DTS-HD MA stream, e.g. one minute cut from your own
+film (the sample never goes into the repository):
+    ffmpeg -ss 1200 -i film.mkv -t 60 -map 0:a:0 -c copy -f dts sample.dts
+
+Requires: ffmpeg (dca_core, libx264, libx265, libsvtav1, mpeg2video, dca), mkvmerge.
+Usage:  python make_dts_media.py <sample.dts> <output_folder>
+Prints the expected result per file (pairs; merge: merged / refused + reason).
+"""
+import os
+import subprocess
+import sys
+
+
+def run(cmd):
+    subprocess.run(cmd, check=True)
+
+
+def ff(*args):
+    run(["ffmpeg", "-v", "error", "-y", *args])
+
+
+def count_packets(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=nb_read_packets",
+                          "-of", "csv=p=0", path], capture_output=True, text=True).stdout.strip()
+    return int(out.splitlines()[0])
+
+
+def main(sample, out_dir):
+    os.environ.setdefault("SVT_LOG", "1")
+    os.makedirs(out_dir, exist_ok=True)
+    p = lambda name: os.path.join(out_dir, name)  # noqa: E731
+    dur = 60
+    # Pictures: the codecs of a library (mkvmerge may add parameter sets to HEVC / H.264 / AV1 key frames)
+    ff("-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24", "-t", str(dur), "-c:v", "libx264", "-preset", "ultrafast",
+       "-pix_fmt", "yuv420p", "-bf", "2", p("v_h264.mkv"))
+    ff("-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24", "-t", str(dur), "-c:v", "libx265", "-preset", "ultrafast",
+       "-x265-params", "log-level=none", "-pix_fmt", "yuv420p", p("v_hevc.mkv"))
+    ff("-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24", "-t", str(dur), "-c:v", "libsvtav1", "-preset", "12",
+       "-pix_fmt", "yuv420p", p("v_av1.mkv"))
+    ff("-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24", "-t", str(dur), "-c:v", "mpeg2video", "-q:v", "8", p("v_mpeg2.mkv"))
+
+    ff("-i", sample, "-t", str(dur), "-c", "copy", "-f", "dts", p("hd.dts"))
+    ff("-i", p("hd.dts"), "-c", "copy", "-bsf:a", "dca_core", "-f", "dts", p("core.dts"))
+    n = count_packets(p("hd.dts"))
+    ff("-i", p("hd.dts"), "-c", "copy", "-frames:a", str(n - 1), "-f", "dts", p("hd_short1.dts"))
+    ff("-i", p("hd.dts"), "-c", "copy", "-frames:a", str(n - 3), "-f", "dts", p("hd_short3.dts"))
+    ff("-i", p("core.dts"), "-c", "copy", "-frames:a", str(n - 200), "-f", "dts", p("core_short.dts"))
+    with open(p("core.dts"), "rb") as fh:
+        core = bytearray(fh.read())
+    frame = len(core) // n
+    pos = (n // 2) * frame + frame // 2           # one byte in the middle of the audio data of one frame
+    core[pos] ^= 0x5A
+    with open(p("core_bad.dts"), "wb") as fh:
+        fh.write(core)
+    ff("-i", p("hd.dts"), "-ac", "2", "-c:a", "dca", "-strict", "-2", "-b:a", "768k", p("dts20.dts"))
+    ff("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", str(dur), "-c:a", "ac3", "-b:a", "192k", p("cz.ac3"))
+    with open(p("sub.srt"), "w", encoding="utf-8") as fh:
+        fh.write("1\n00:00:01,000 --> 00:00:03,000\nAhoj\n\n2\n00:00:30,000 --> 00:00:32,000\nSvete\n")
+    with open(p("chapters.txt"), "w", encoding="utf-8") as fh:
+        fh.write("CHAPTER01=00:00:00.000\nCHAPTER01NAME=Zacatek\nCHAPTER02=00:00:30.000\nCHAPTER02NAME=Pulka\n")
+    with open(p("tags.xml"), "w", encoding="utf-8") as fh:
+        fh.write('<?xml version="1.0"?><Tags><Tag><Targets/><Simple><Name>ENCODING_PRESET</Name><String>test</String></Simple>'
+                 '<Simple><Name>AUDIO_SYNC_CHECK</Name><String>verified</String></Simple></Tag></Tags>')
+    with open(p("note.txt"), "w", encoding="utf-8") as fh:
+        fh.write("attachment\n")
+
+    def mkv(name, video, audios, extras=True):
+        cmd = ["mkvmerge", "-q", "-o", p(name)]
+        if extras:
+            cmd += ["--chapters", p("chapters.txt"), "--global-tags", p("tags.xml"),
+                    "--attachment-mime-type", "text/plain", "--attach-file", p("note.txt")]
+        cmd += ["--default-track-flag", "0:1", p(video)]
+        for src, lang, default, title in audios:
+            cmd += ["--language", f"0:{lang}", "--default-track-flag", f"0:{1 if default else 0}"]
+            if title:
+                cmd += ["--track-name", f"0:{title}"]
+            cmd.append(p(src))
+        if extras:
+            cmd += ["--language", "0:cze", "--default-track-flag", "0:0", p("sub.srt")]
+        run(cmd)
+
+    HD, CORE = ("hd.dts", "eng", True, "Surround"), ("core.dts", "eng", False, "Surround")
+    mkv("pair_h264.mkv", "v_h264.mkv", [HD, CORE, ("cz.ac3", "cze", False, "")])
+    mkv("pair_hevc.mkv", "v_hevc.mkv", [HD, CORE])
+    mkv("pair_av1.mkv", "v_av1.mkv", [HD, CORE])
+    mkv("pair_mpeg2.mkv", "v_mpeg2.mkv", [HD, CORE])
+    mkv("default_core.mkv", "v_h264.mkv", [("hd.dts", "eng", False, ""), ("core.dts", "eng", True, "")])
+    mkv("two_langs.mkv", "v_h264.mkv", [HD, CORE, ("hd.dts", "cze", False, "CZ"), ("core.dts", "cze", False, "CZ")])
+    mkv("core_differs.mkv", "v_h264.mkv", [HD, ("core_bad.dts", "eng", False, "")])
+    mkv("core_extra1.mkv", "v_h264.mkv", [("hd_short1.dts", "eng", True, ""), CORE])
+    mkv("core_extra3.mkv", "v_h264.mkv", [("hd_short3.dts", "eng", True, ""), CORE])
+    mkv("core_short.mkv", "v_h264.mkv", [HD, ("core_short.dts", "eng", False, "")])
+    mkv("stereo_dts.mkv", "v_h264.mkv", [HD, ("dts20.dts", "eng", False, "Commentary")], extras=False)
+    mkv("hd_only.mkv", "v_h264.mkv", [HD], extras=False)
+    mkv("core_only.mkv", "v_h264.mkv", [CORE], extras=False)
+
+    expected = {
+        "pair_h264.mkv": (1, "merged", None),
+        "pair_hevc.mkv": (1, "merged", None),
+        "pair_av1.mkv": (1, "merged", None),
+        "pair_mpeg2.mkv": (1, "merged", None),
+        "default_core.mkv": (1, "merged", None),
+        "two_langs.mkv": (2, "merged", None),
+        "core_differs.mkv": (1, "refused", "core_differs"),
+        "core_extra1.mkv": (1, "merged", None),
+        "core_extra3.mkv": (1, "refused", "core_differs"),
+        "core_short.mkv": (1, "merged", None),
+        "stereo_dts.mkv": (0, "nothing", "no_pairs"),
+        "hd_only.mkv": (0, "nothing", "no_pairs"),
+        "core_only.mkv": (0, "nothing", "no_pairs"),
+    }
+    for f in os.listdir(out_dir):
+        if f.endswith((".dts", ".ac3", ".srt", ".txt", ".xml")) or f.startswith("v_"):
+            os.remove(p(f))
+    print(f"Sample: {n} DTS-HD frames. Expected (pairs, merge status, reason):")
+    for k, v in expected.items():
+        print(f"  {k:20} {v}")
+    return expected
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        print(__doc__)
+        sys.exit(2)
+    main(sys.argv[1], sys.argv[2])

@@ -1,0 +1,166 @@
+"""Shared helpers of the core tests: OK / FAIL / SKIP lines and a summary (as the HB Cluster tests), paths,
+loading the desktop app headless (also the frozen reference 0.35.0-dev.1) and synthetic media."""
+import argparse
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import time
+import types
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SYNTH = os.path.join(REPO, "tests", "synthetic")
+if REPO not in sys.path:
+    sys.path.insert(0, REPO)
+
+
+class Checker:
+    def __init__(self, name):
+        self.name = name
+        self.ok = self.fail = self.skipped = 0
+        self.t0 = time.time()
+        self.failed = []
+
+    def check(self, label, cond, detail=""):
+        if cond:
+            self.ok += 1
+            print(f"OK   {label}", flush=True)
+        else:
+            self.fail += 1
+            self.failed.append(label)
+            print(f"FAIL {label}" + (f" – {detail}" if detail else ""), flush=True)
+        return bool(cond)
+
+    def skip(self, label, why):
+        self.skipped += 1
+        print(f"SKIP {label} – {why}", flush=True)
+
+    def info(self, text):
+        print(f"     {text}", flush=True)
+
+    def done(self):
+        print(f"== {self.name}: OK={self.ok} FAIL={self.fail} SKIP={self.skipped} t={time.time() - self.t0:.0f}s", flush=True)
+        return 1 if self.fail else 0
+
+
+def args(desc, extra=None):
+    ap = argparse.ArgumentParser(description=desc)
+    ap.add_argument("--work", default=os.environ.get("TF_TEST_WORK", os.path.join(os.path.expanduser("~"), "tf_test_work")),
+                    help="working folder for synthetic media and outputs (created when missing)")
+    ap.add_argument("--ref", default=os.environ.get("TF_REF_LEGACY"),
+                    help="frozen desktop app to compare with (default: git show f0211a2:legacy/TrackForge.py)")
+    ap.add_argument("--dts-sample", default=os.environ.get("TF_DTS_SAMPLE"),
+                    help="raw DTS-HD MA stream for the DTS tests (see tests/synthetic/make_dts_media.py)")
+    if extra:
+        extra(ap)
+    a = ap.parse_args()
+    os.makedirs(a.work, exist_ok=True)
+    return a
+
+
+REF_COMMIT = "f0211a2"   # 0.35.0-dev.1 – the last desktop app with its own copies of the computations
+
+
+def ref_legacy(a):
+    """Path of the frozen desktop app 0.35.0-dev.1 (results of the core must agree with it)."""
+    if a.ref and os.path.exists(a.ref):
+        return a.ref
+    out = os.path.join(a.work, "TrackForge_0.35.0-dev.1.py")
+    if not os.path.exists(out):
+        r = subprocess.run(["git", "-C", REPO, "show", f"{REF_COMMIT}:legacy/TrackForge.py"], capture_output=True,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+        if r.returncode != 0 or not r.stdout:
+            return None
+        with open(out, "wb") as fh:
+            fh.write(r.stdout)
+    return out
+
+
+def load_suite(path, name):
+    """Loads the desktop app without the Tk window (as tests/synthetic/run_legacy.py)."""
+    for mod in ["tkinter", "tkinter.filedialog", "tkinter.ttk", "tkinter.messagebox", "tkinter.scrolledtext"]:
+        if mod not in sys.modules or not getattr(sys.modules[mod], "_tf_stub", False):
+            m = types.ModuleType(mod)
+            m._tf_stub = True
+            m.ScrolledText = object
+            m.LabelFrame = object
+            sys.modules[mod] = m
+    for sub in ["filedialog", "ttk", "messagebox"]:
+        setattr(sys.modules["tkinter"], sub, sys.modules["tkinter." + sub])
+    spec = importlib.util.spec_from_file_location(name, path)
+    suite = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(suite)
+    return suite
+
+
+class Var:
+    def __init__(self, v):
+        self.v = v
+
+    def get(self):
+        return self.v
+
+    def set(self, v):
+        self.v = v
+
+
+def make_app(suite, log=None):
+    cls = getattr(suite, "TrackForgeApp")
+    app = cls.__new__(cls)
+    app.cancel_flag = False
+    app.current_proc = None
+    app.last_radar_debug = None
+    app.ffmpeg_var = Var(shutil.which("ffmpeg") or "ffmpeg")
+    app.ffprobe_var = Var(shutil.which("ffprobe") or "ffprobe")
+    app.mkvmerge_var = Var(shutil.which("mkvmerge") or "mkvmerge")
+    app.mkvextract_var = Var(shutil.which("mkvextract") or "mkvextract")
+    app.mkvpropedit_var = Var(shutil.which("mkvpropedit") or "mkvpropedit")
+    app.bdsup2sub_var = Var("")
+    app.temp_dir_var = Var("")
+    app.default_flag_mode = Var("Vypnout u všech stop (vše NE)")
+    for n in ["post_forced_pgs", "post_ass_to_srt", "post_dedup_subs", "post_clean_empty", "post_clean_junk", "post_ac3_fallback"]:
+        setattr(app, n, Var(False))
+    app.post_verify_integrity = Var(True)
+    app.style_enabled = Var(False)
+    app.ass_remove_fonts = Var(True)
+    app.ac3_fallback_mode = Var("640k (AC3)")
+    app.progress_var = Var(0)
+    lines = []
+    app.log = (lambda t: lines.append(t)) if log is None else log
+    app._lines = lines
+    return app
+
+
+def ensure_sync_media(work):
+    d = os.path.join(work, "sync")
+    if not os.path.exists(os.path.join(d, "bad_cut.mkv")):
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_media.py"), d], check=True)
+    return d
+
+
+def ensure_roles_media(work):
+    d = os.path.join(work, "roles")
+    if not os.path.exists(os.path.join(d, "roles.mkv")):
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_roles_media.py"), d], check=True,
+                       stdout=subprocess.DEVNULL)
+    return d
+
+
+def ensure_dts_media(work, sample):
+    d = os.path.join(work, "dts")
+    if not os.path.exists(os.path.join(d, "two_langs.mkv")):
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_dts_media.py"), sample, d], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return d
+
+
+def cli(*argv, cwd=None):
+    """Runs python -m trackforge_core …; returns (exit code, parsed JSON or None, stderr)."""
+    import json
+    r = subprocess.run([sys.executable, "-m", "trackforge_core", *argv], capture_output=True, cwd=cwd or REPO)
+    try:
+        data = json.loads(r.stdout.decode("utf-8"))
+    except ValueError:
+        data = None
+    return r.returncode, data, r.stderr.decode("utf-8", "ignore")

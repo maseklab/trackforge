@@ -18,10 +18,7 @@ import bisect
 import struct
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from fractions import Fraction
 import numpy as np
-from scipy import signal
-from scipy.io import wavfile
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 from tkinter.scrolledtext import ScrolledText
@@ -31,9 +28,41 @@ if os.name == 'nt':
 else:
     CREATE_NO_WINDOW = 0
 
+# Společné jádro TrackForge (trackforge_core, bez okna) leží v kořeni repozitáře vedle složky legacy – stejně jako
+# soubor VERSION. Měření, rozhodnutí a rozbor stop počítá jen jádro; bez něj program nespustíme (žádná záloha na staré
+# výpočty, výsledky aplikace, příkazové řádky a HB Clusteru se nesmí rozjet).
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+for _core_dir in (_APP_DIR, os.path.dirname(_APP_DIR)):
+    if os.path.isfile(os.path.join(_core_dir, "trackforge_core", "__init__.py")):
+        if _core_dir not in sys.path:
+            sys.path.insert(0, _core_dir)
+        break
+try:
+    from trackforge_core import __version__ as CORE_VERSION
+    from trackforge_core import dts as tfc_dts
+    from trackforge_core import measure as tfc_measure
+    from trackforge_core import probe as tfc_probe
+    from trackforge_core import roles as tfc_roles
+    from trackforge_core import sync as tfc_sync
+    from trackforge_core import texts as tfc_texts
+    from trackforge_core.context import Cancelled as CoreCancelled
+    from trackforge_core.context import Ctx as CoreCtx
+    from trackforge_core.context import Tools as CoreTools
+except ImportError as _core_err:
+    _core_msg = ("Chybí společné jádro trackforge_core. Má ležet v kořeni repozitáře TrackForge vedle složky legacy "
+                 f"(stáhněte celé repo).\n\n{_core_err}")
+    try:
+        _r = tk.Tk()
+        _r.withdraw()
+        messagebox.showerror("TrackForge", _core_msg)
+        _r.destroy()
+    except Exception:
+        pass
+    raise ImportError(_core_msg) from _core_err
+
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.1"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.2"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -75,19 +104,9 @@ def is_technical_name(name):
     words = [w for w in re.findall(r"[^\W\d_]+", str(name).lower())]
     return all(w in TECH_NAME_WORDS for w in words)
 
-# Přesné hodnoty snímkování (NTSC film = 24000/1001, ne zaokrouhlené 23.976)
-FPS_23976 = 24000.0 / 1001.0
-
-# Standardní převody snímkování: (název, tempo). tempo = cílové FPS / FPS zdroje dabingu
-STANDARD_TEMPOS = [
-    ("1:1 (Stejné FPS)", 1.0),
-    ("25 -> 23.976 FPS (Zpomalení)", FPS_23976 / 25.0),
-    ("24 -> 23.976 FPS (Zpomalení)", FPS_23976 / 24.0),
-    ("25 -> 24 FPS (Zpomalení)", 24.0 / 25.0),
-    ("23.976 -> 25 FPS (Zrychlení)", 25.0 / FPS_23976),
-    ("24 -> 25 FPS (Zrychlení)", 25.0 / 24.0),
-    ("23.976 -> 24 FPS (Zrychlení)", 24.0 / FPS_23976),
-]
+# Přesné hodnoty snímkování a standardní převody jsou ve společném jádře (trackforge_core.sync); tady jen české názvy
+FPS_23976 = tfc_sync.FPS_23976
+STANDARD_TEMPOS = [(tfc_texts.tempo_name(code, "cs"), tempo) for code, tempo in tfc_sync.STANDARD_TEMPOS]
 
 # Kodeky, které v MKV představují obrázek (obal/cover), ne skutečné video
 PICTURE_CODEC_MARKERS = ["MJPEG", "JPEG", "PNG", "BMP", "GIF", "WEBP", "TIFF"]
@@ -103,229 +122,35 @@ def is_picture_video_track(mkv_track):
     return any(m in codec_txt for m in PICTURE_CODEC_MARKERS)
 
 # =========================================================================
-# ROZPOZNÁNÍ KOMENTÁŘŮ A STOP PRO NEVIDOMÉ (AD)
-# Stejné jádro jako tools/track_roles.py (při změně upravit obojí).
+# ROZPOZNÁNÍ KOMENTÁŘŮ A STOP PRO NEVIDOMÉ (AD) – výpočet je ve společném jádře (trackforge_core.roles),
+# tady jen české texty výsledků (stejné věty jako dřív).
 # =========================================================================
-ROLES_SR = 8000
-ROLES_FRAME = 800          # 100 ms
-ROLES_WIN = 40.0           # délka jednoho úseku v sekundách
-ROLES_POINTS = 8           # počet úseků 10–90 % filmu
-
-ROLES_RE_COMMENT = re.compile(r"(?i)(commentary|koment[aá][rř]|director|re[zž]is[eé]r|filmmaker|crew|\bcast\b)")
-ROLES_RE_SCORE = re.compile(r"(?i)(isolated\s*(score|music)|music\s*only|score\s*only|jen\s*hudba)")
-ROLES_RE_AD = re.compile(r"(?i)(audio\s*desc|descriptive|described|\bAD\b|nevidom|audio\s*popis|audiopopis|popis\s*(d[eě]je|obrazu)|visually\s*impaired)")
-
-ROLES_TEXT = {
-    "main": "hlavní stopa",
-    "same": "stejný mix",
-    "commentary": "komentář",
-    "ad": "popis pro nevidomé",
-    "score": "jen hudba",
-    "other": "jiný dabing / mix",
-    "unknown": "nelze určit",
-}
+ROLES_TEXT = tfc_texts.ROLE_TEXT["cs"]
+roles_label_role = tfc_roles.label_role
 
 
-# ---------------------------------------------------------------------------
-# Měření
-# ---------------------------------------------------------------------------
-def _roles_band(x, lo, hi):
-    X = np.fft.rfft(x)
-    f = np.fft.rfftfreq(len(x), 1.0 / ROLES_SR)
-    X[(f < lo) | (f > hi)] = 0
-    return np.fft.irfft(X, len(x))
-
-
-def _roles_frames_db(x):
-    n = (len(x) // ROLES_FRAME) * ROLES_FRAME
-    e = np.mean(x[:n].reshape(-1, ROLES_FRAME) ** 2, axis=1)
-    return 10 * np.log10(e + 1e-3)
-
-
-def _roles_onset(x, step=80):
-    n = (len(x) // step) * step
-    e = np.sqrt(np.mean(x[:n].reshape(-1, step) ** 2, axis=1))
-    s = np.maximum(0, np.diff(e, prepend=e[0]))
-    return s - s.mean()
-
-
-def _roles_lag(a, b, max_lag=2.0):
-    """Posun b proti a ve vzorcích (kladný = b je pozdě)."""
-    oa, ob = _roles_onset(a), _roles_onset(b)
-    n = 1 << int(np.ceil(np.log2(len(oa) + len(ob))))
-    c = np.fft.irfft(np.fft.rfft(ob, n) * np.conj(np.fft.rfft(oa, n)), n)
-    ml = int(max_lag * 100)
-    lags = np.concatenate([np.arange(0, ml + 1), np.arange(-ml, 0)])
-    v = np.concatenate([c[:ml + 1], c[-ml:]])
-    return int(lags[int(np.argmax(v))] * 80)
-
-
-def _roles_extract(ffmpeg, path, start, idxs, tmp, creationflags=0):
-    """Jedním průchodem FFmpegu vytáhne stejný úsek ze všech zadaných stop (mono, 8 kHz)."""
-    cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{ROLES_WIN:.3f}", "-i", path]
-    outs = []
-    for i in idxs:
-        o = os.path.join(tmp, f"a{i}.raw")
-        cmd += ["-map", f"0:{i}", "-ac", "1", "-ar", str(ROLES_SR), "-f", "s16le", o]
-        outs.append(o)
-    subprocess.run(cmd, capture_output=True, creationflags=creationflags)
-    res = []
-    for o in outs:
-        a = np.fromfile(o, dtype=np.int16).astype(np.float32) if os.path.exists(o) else None
-        res.append(a if a is not None and len(a) > ROLES_SR * 5 else None)
-        if os.path.exists(o):
-            os.remove(o)
-    return res
-
-
-def roles_compare(main, other):
-    """Srovná stejný úsek dvou stop. Vrací metriky, nebo None, když je úsek tichý / nepoužitelný.
-    match = podíl úseků, kde stopa zní stejně jako hlavní (celé pásmo i pásmo řeči do 3 dB),
-    extra = podíl úseků, kde je v pásmu řeči o 8 dB a víc hlasitější než hlavní stopa (řeč navíc)."""
-    if main is None or other is None:
-        return None
-    lag = _roles_lag(main, other)
-    if lag > 0:
-        other = other[lag:]
-    elif lag < 0:
-        main = main[-lag:]
-    n = min(len(main), len(other))
-    main, other = main[:n], other[:n]
-    mf, of = _roles_frames_db(main), _roles_frames_db(other)
-    ms, os_ = _roles_frames_db(_roles_band(main, 300, 3400)), _roles_frames_db(_roles_band(other, 300, 3400))
-    floor_m, floor_o = np.percentile(mf, 20), np.percentile(of, 20)
-    active = (mf > floor_m + 6) | (of > floor_o + 6)
-    if active.sum() < 20:
-        return None
-    both = (mf > floor_m + 6) & (of > floor_o + 6)
-    gain = float(np.median((mf - of)[both])) if both.sum() > 10 else 0.0
-    of, os_ = of + gain, os_ + gain
-    d_full, d_sp = of - mf, os_ - ms
-    match = float(np.mean((np.abs(d_full[active]) <= 3) & (np.abs(d_sp[active]) <= 3)))
-    extra = float(np.mean(d_sp[active] >= 8))
-    return {"match": match, "extra": extra, "lag_ms": lag / ROLES_SR * 1000}
-
-
-def roles_classify(m):
-    """Z průměrných metrik určí, jak stopa zní. Vrací (role, jistota, důvod)."""
-    why = f"shoda s hlavní stopou {m['match'] * 100:.0f} %, řeč navíc {m['extra'] * 100:.0f} %"
-    if m["match"] >= 0.80 and m["extra"] < 0.04:
-        return "same", "vysoká", "zní stejně jako hlavní stopa (jiný formát, kopie, fallback); " + why
-    if m["extra"] >= 0.04 and m["match"] >= 0.60:
-        return "ad", ("vysoká" if m["extra"] >= 0.08 else "střední"), "stejný film + řeč navíc v pauzách; " + why
-    if m["extra"] >= 0.04:
-        return "commentary", ("vysoká" if m["extra"] >= 0.08 and m["match"] < 0.45 else "střední"), \
-            "film je potlačený a přes něj mluví někdo jiný; " + why
-    return "other", "střední", "jiný zvuk se stejnou stavbou (jiný dabing nebo jiný mix); " + why
-
-
-def roles_label_role(t):
-    """Role podle označení stopy (příznak nebo název), nebo None."""
-    title = t.get("title") or ""
-    if t.get("comment") or ROLES_RE_COMMENT.search(title):
-        return "commentary"
-    if t.get("visual_impaired") or ROLES_RE_AD.search(title):
-        return "ad"
-    if ROLES_RE_SCORE.search(title):
-        return "score"
-    return None
-
-
-def _roles_is_lossless(t):
-    c = (t.get("codec") or "").lower()
-    return 1 if c in ("truehd", "mlp", "flac") or c.startswith("pcm") or (c == "dts" and not t.get("bit_rate")) else 0
-
-
-def roles_analyze_tracks(ffmpeg, path, tracks, duration, use_audio=True, creationflags=0, cancel=None, progress=None):
-    """tracks: seznam dictů idx, lang, codec, channels, bit_rate, title, comment, visual_impaired.
-    Vrací {idx: výsledek}; výsledek obsahuje role, label, audio, confidence, reason, mismatch, propose."""
-    lab = {t["idx"]: roles_label_role(t) for t in tracks}
-    aud = {t["idx"]: (None, "-", "") for t in tracks}
-    by_lang = {}
-    for t in tracks:
-        by_lang.setdefault(t.get("lang") or "und", []).append(t)
-
-    jobs = []
-    for lang, ts in by_lang.items():
-        plain = [t for t in ts if lab[t["idx"]] is None]
-        if not plain:
-            continue  # všechny stopy jazyka jsou označené, není s čím porovnat
-        main = sorted(plain, key=lambda t: (-_roles_is_lossless(t), -(t.get("bit_rate") or 0), -(t.get("channels") or 0), t["idx"]))[0]
-        aud[main["idx"]] = ("main", "-", "hlavní stopa jazyka")
-        others = [t for t in ts if t["idx"] != main["idx"]]
-        if others and use_audio and duration and duration > 120:
-            jobs.append((main, others))
-
-    if jobs:
-        tmp = tempfile.mkdtemp(prefix="tf_roles_")
-        workers = max(1, min(ROLES_POINTS, os.cpu_count() or 2))
-        try:
-            points = list(enumerate(np.linspace(0.10, 0.90, ROLES_POINTS)))
-            for jn, (main, others) in enumerate(jobs):
-                idxs = [main["idx"]] + [t["idx"] for t in others]
-
-                def _one(pn_p, jn=jn, idxs=idxs):
-                    """Jeden úsek ve vlastním FFmpegu – úseky běží souběžně na všech jádrech."""
-                    pn, p = pn_p
-                    if cancel and cancel():
-                        return None
-                    d = os.path.join(tmp, f"j{jn}p{pn}")
-                    os.makedirs(d, exist_ok=True)
-                    return _roles_extract(ffmpeg, path, p * duration, idxs, d, creationflags)
-
-                acc = {t["idx"]: [] for t in others}
-                with ThreadPoolExecutor(max_workers=workers) as ex:
-                    for pn, data in enumerate(ex.map(_one, points)):
-                        if cancel and cancel():
-                            raise KeyboardInterrupt
-                        for t, d in zip(others, data[1:]):
-                            r = roles_compare(data[0], d)
-                            if r:
-                                acc[t["idx"]].append(r)
-                        if progress:
-                            progress((jn * ROLES_POINTS + pn + 1) / (len(jobs) * ROLES_POINTS))
-                for t in others:
-                    rs = acc[t["idx"]]
-                    if len(rs) < 3:
-                        aud[t["idx"]] = ("unknown", "-", "zvuk se nepodařilo změřit")
-                    else:
-                        m = {k: float(np.median([r[k] for r in rs])) for k in rs[0]}
-                        aud[t["idx"]] = roles_classify(m)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    out = {}
-    for t in tracks:
-        i = t["idx"]
-        lr = lab[i]
-        ar, conf, why = aud[i]
-        r = {"label": lr, "audio": ar, "mismatch": False, "propose": False}
-        if lr:
-            ltxt = f"označeno jako {ROLES_TEXT[lr]}"
-            if ar == lr:
-                r.update(role=lr, confidence="jistá", reason=f"{ltxt} a zvuk to potvrzuje; {why}", propose=True)
-            elif ar in ("commentary", "ad"):
-                r.update(role=lr, confidence="vysoká", mismatch=True, propose=True,
-                         reason=f"{ltxt}, ale zní spíš jako {ROLES_TEXT[ar]}; {why}")
-            elif ar == "same":
-                r.update(role="same", confidence="vysoká", mismatch=True,
-                         reason=f"{ltxt}, ale zní stejně jako hlavní stopa – nejspíš chybný název; {why}")
-            elif ar == "other":
-                r.update(role=lr, confidence="střední", propose=(lr != "score"),
-                         reason=f"{ltxt}; zvuk to jasně nepotvrdil (možná tichý komentář nebo jiný mix); {why}")
-            else:
-                r.update(role=lr, confidence="podle názvu", propose=(lr != "score"),
-                         reason=f"{ltxt}; zvukem neověřeno ({why or 'není s čím porovnat'})")
-        else:
-            if ar in ("commentary", "ad"):
-                r.update(role=ar, confidence=conf, mismatch=True, propose=True,
-                         reason=f"NEOZNAČENO, podle zvuku {ROLES_TEXT[ar]}; {why}")
-            elif ar:
-                r.update(role=ar, confidence=conf, reason=why)
-            else:
-                r.update(role="unknown", confidence="-", reason="jediná stopa jazyka" if len(by_lang.get(t.get("lang") or "und", [])) == 1 else "neměřeno")
-        out[i] = r
+def roles_result_cs(r):
+    """Výsledek jádra → slovník aplikace: jistota a důvod česky (role, příznaky a čísla beze změny)."""
+    out = dict(r)
+    out["confidence"] = tfc_texts.confidence_text(r["confidence"], "cs")
+    out["reason"] = tfc_texts.reason_text(r, "cs")
     return out
+
+
+def audio_track_label(t):
+    """Popisek zvukové stopy v seznamech (jako dřív v get_tracks)."""
+    flags = (" [DEFAULT]" if t.get("is_default") else "") + (" [AD-Popis]" if t.get("is_ad") else "") + \
+            (" [KOMENTÁŘ]" if t.get("is_comm") else "")
+    br, est = int(t.get("bit_rate") or 0), int(t.get("bit_rate_est") or 0)
+    kbps = f"{br//1000}kbps" if br > 0 else (f"≈{est//1000}kbps VBR" if est else "VBR")
+    return f"[{t['idx']}] {t['lang_raw'].upper()}{flags} | {t.get('channels')}ch {t.get('codec', '')} ({kbps}) | {t.get('title_raw', '')}"
+
+
+def subs_track_label(t):
+    """Popisek titulkové stopy v seznamech (jako dřív v get_tracks)."""
+    flags = (" [FORCED]" if t.get("forced") else "") + (" [DEFAULT]" if t.get("is_default") else "") + \
+            (" [SDH]" if t.get("is_sdh") else "")
+    return f"[{t['idx']}] {t['lang_raw'].upper()}{flags} | {t.get('codec', '')} | {t.get('title_raw', '')}"
 
 
 # =========================================================================
@@ -1679,180 +1504,36 @@ class TrackForgeApp:
     # METADATA & MKV/FFPROBE ANALÝZA (DETEKCE [DEFAULT] A [AD-POPIS])
     # =========================================================================
     def get_mkvmerge_info(self, filepath):
-        try:
-            cmd = [self.mkvmerge_var.get(), "-J", filepath]
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='ignore', creationflags=CREATE_NO_WINDOW)
-            out = proc.stdout
-            start = out.find('{')
-            end = out.rfind('}') + 1
-            if start != -1 and end != -1:
-                return json.loads(out[start:end])
-        except Exception as e:
-            self.log(f"⚠️ Varování mkvmerge -J: {e}")
-        return {}
+        return tfc_probe.mkvmerge_info(self.core_ctx(), filepath)
 
     def estimate_audio_bitrates(self, filepath, idxs, duration, windows=4, length=30.0):
-        """Odhad průměrného datového toku zvuků, které ho v souboru nemají uvedený (DTS-HD MA, TrueHD, FLAC bez
-        statistik mkvmerge). Kopíruje 4 krátké úseky bez dekódování (rychlé skoky v souboru) a sečte velikost dat.
-        Výsledek se pamatuje podle souboru a jeho změny. Vrací {idx: bit/s}."""
-        if not idxs or not duration or duration < 120:
-            return {}
-        try:
-            key = (os.path.normcase(os.path.abspath(filepath)), os.path.getmtime(filepath), tuple(idxs))
-        except OSError:
-            return {}
-        cache = self.__dict__.setdefault("_br_cache", {})
-        if key in cache:
-            return cache[key]
-        tmp = tempfile.mkdtemp(prefix="tf_br_")
-        total = {i: 0 for i in idxs}
-        span = 0.0
-        try:
-            for w in range(windows):
-                start = duration * (0.12 + 0.76 * w / max(1, windows - 1))
-                cmd = [self.ffmpeg_var.get(), "-v", "error", "-y", "-ss", f"{start:.2f}", "-t", f"{length:.2f}", "-i", filepath]
-                outs = {}
-                for i in idxs:
-                    outs[i] = os.path.join(tmp, f"w{w}_{i}.bin")
-                    cmd += ["-map", f"0:{i}", "-c", "copy", "-f", "data", outs[i]]
-                subprocess.run(cmd, capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=60)
-                for i, o in outs.items():
-                    if os.path.exists(o):
-                        total[i] += os.path.getsize(o)
-                span += length
-        except Exception:
-            return {}
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        res = {i: int(b * 8 / span) for i, b in total.items() if b > 0}
-        cache[key] = res
-        return res
+        """Odhad průměrného datového toku zvuků bez uvedeného toku (výpočet v jádře, mezipaměť v aplikaci)."""
+        return tfc_probe.estimate_audio_bitrates(self.core_ctx(), filepath, idxs, duration,
+                                                 cache=self.__dict__.setdefault("_br_cache", {}), windows=windows, length=length)
 
     def get_tracks(self, filepath):
-        cmd = [self.ffprobe_var.get(), "-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", filepath]
+        """Stopy souboru (jádro: ffprobe + mkvmerge -J) a k nim popisky pro seznamy."""
         try:
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, encoding='utf-8', errors='ignore', creationflags=CREATE_NO_WINDOW)
-            probe = json.loads(proc.stdout)
-            streams = probe.get('streams', [])
-            # Zvuky bez uvedeného datového toku (bezztrátové / VBR bez statistik): odhad z několika úseků
-            no_br = []
-            for s in streams:
-                if s.get('codec_type') == 'audio':
-                    t_ = {k.lower(): v for k, v in s.get('tags', {}).items()}
-                    if int(safe_float(s.get('bit_rate', 0), 0)) == 0 and int(safe_float(t_.get('bps', 0), 0)) == 0:
-                        no_br.append(s['index'])
-            br_est = self.estimate_audio_bitrates(filepath, no_br, safe_float(probe.get('format', {}).get('duration', 0), 0)) if no_br else {}
-
-            mkv_info = self.get_mkvmerge_info(filepath)
-            mkv_v_tracks = [t for t in mkv_info.get('tracks', []) if t['type'] == 'video']
-            mkv_a_tracks = [t for t in mkv_info.get('tracks', []) if t['type'] == 'audio']
-            mkv_s_tracks = [t for t in mkv_info.get('tracks', []) if t['type'] == 'subtitles']
-
-            # Obrázkové "video" stopy (cover art jako V_MJPEG apod.) se do výstupu nikdy nepřenášejí
-            mkv_v_real = [t['id'] for t in mkv_v_tracks if not is_picture_video_track(t)]
-            mkv_v = mkv_v_real if mkv_v_real else [t['id'] for t in mkv_v_tracks]
-            audio_tracks, sub_tracks = [], []
-            a_rel, s_rel = 0, 0
-            v_ffprobe_id = None
-
-            for s in streams:
-                idx = s['index']
-                c_type = s.get('codec_type', '')
-                if c_type == 'video' and v_ffprobe_id is None and not s.get('disposition', {}).get('attached_pic', 0):
-                    v_ffprobe_id = idx
-
-                tags = {k.lower(): v for k, v in s.get('tags', {}).items()}
-                disp = s.get('disposition', {})
-                lang = normalize_lang(tags.get('language', 'und'))
-                title = tags.get('title', '')
-                codec = s.get('codec_name', '')
-
-                if c_type == 'audio':
-                    channels = s.get('channels', 2)
-                    bit_rate = int(safe_float(s.get('bit_rate', 0), 0))
-                    if bit_rate == 0 and 'bps' in tags:
-                        bit_rate = int(safe_float(tags.get('bps', 0), 0))
-                    bit_rate_est = br_est.get(idx, 0) if bit_rate == 0 else 0
-                    kbps_str = f"{bit_rate//1000}kbps" if bit_rate > 0 else (f"≈{bit_rate_est//1000}kbps VBR" if bit_rate_est else "VBR")
-
-                    mkv_t = mkv_a_tracks[a_rel] if a_rel < len(mkv_a_tracks) else {}
-                    mkv_id = mkv_t.get('id', idx)
-                    mkv_props = mkv_t.get('properties', {})
-
-                    is_default = 1 if (disp.get('default', 0) == 1 or mkv_props.get('default_track') is True) else 0
-                    is_ad = 1 if (disp.get('visual_impaired', 0) == 1 or (mkv_props.get('flag_visual_impaired') is True or mkv_props.get('visual_impaired_track') is True) or re.search(r'(?i)\b(ad|audio description|descriptive|nevidom)\b', title)) else 0
-                    is_comm = 1 if (disp.get('comment', 0) == 1 or mkv_props.get('flag_commentary') is True or re.search(r'(?i)\b(commentary|koment[aá][rř])\b', title)) else 0
-
-                    flags_str = ""
-                    if is_default: flags_str += " [DEFAULT]"
-                    if is_ad: flags_str += " [AD-Popis]"
-                    if is_comm: flags_str += " [KOMENTÁŘ]"
-
-                    label = f"[{idx}] {lang.upper()}{flags_str} | {channels}ch {codec} ({kbps_str}) | {title}"
-                    audio_tracks.append({
-                        "idx": idx, "mkv_id": mkv_id, "label": label, "lang_raw": lang,
-                        "title_raw": title, "channels": channels, "bit_rate": bit_rate, "codec": codec,
-                        "bit_rate_est": bit_rate_est,
-                        "is_default": is_default, "is_ad": is_ad, "is_comm": is_comm
-                    })
-                    a_rel += 1
-
-                elif c_type == 'subtitle':
-                    mkv_t = mkv_s_tracks[s_rel] if s_rel < len(mkv_s_tracks) else {}
-                    mkv_id = mkv_t.get('id', idx)
-                    mkv_props = mkv_t.get('properties', {})
-
-                    forced = 1 if (disp.get('forced', 0) == 1 or mkv_props.get('forced_track') is True or 'forced' in title.lower()) else 0
-                    is_default = 1 if (disp.get('default', 0) == 1 or mkv_props.get('default_track') is True) else 0
-                    is_comm_s = 1 if (disp.get('comment', 0) == 1 or mkv_props.get('flag_commentary') is True or re.search(r'(?i)(commentary|koment[aá][rř])', title)) else 0
-                    frames = int(safe_float(next((v for k, v in tags.items() if k.startswith('number_of_frames')), 0), 0))
-                    is_sdh = 1 if (disp.get('hearing_impaired', 0) == 1 or (mkv_props.get('flag_hearing_impaired') is True or mkv_props.get('hearing_impaired_track') is True) or 'sdh' in title.lower()) else 0
-
-                    flags_str = ""
-                    if forced: flags_str += " [FORCED]"
-                    if is_default: flags_str += " [DEFAULT]"
-                    if is_sdh: flags_str += " [SDH]"
-
-                    label = f"[{idx}] {lang.upper()}{flags_str} | {codec} | {title}"
-                    sub_tracks.append({
-                        "idx": idx, "mkv_id": mkv_id, "label": label, "lang_raw": lang,
-                        "title_raw": title, "codec": codec, "forced": forced, "is_default": is_default, "is_sdh": is_sdh,
-                        "is_comm": is_comm_s, "frames": frames
-                    })
-                    s_rel += 1
-
-            return {
-                "audio": audio_tracks,
-                "subs": sub_tracks,
-                "mkv_v": mkv_v if mkv_v else [v_ffprobe_id if v_ffprobe_id is not None else 0]
-            }
-        except Exception:
-            return {"audio": [], "subs": [], "mkv_v": [0]}
+            res = tfc_probe.probe_tracks(self.core_ctx(), filepath, br_cache=self.__dict__.setdefault("_br_cache", {}))
+        except CoreCancelled:
+            raise CancelException()
+        for a in res["audio"]:
+            a["label"] = audio_track_label(a)
+        for t in res["subs"]:
+            t["label"] = subs_track_label(t)
+        return res
 
     def get_duration(self, filepath):
         try:
-            cmd = [self.ffprobe_var.get(), "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", filepath]
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True, creationflags=CREATE_NO_WINDOW)
-            return float(proc.stdout.strip())
+            return tfc_probe.get_duration(self.core_ctx(), filepath)
+        except CoreCancelled:
+            raise CancelException()
         except Exception as e:
             # Dříve se tiše vracelo 300 s, což rozhodilo celé měření. Teď je to jasná chyba.
             raise RuntimeError(f"Nelze zjistit délku souboru '{os.path.basename(filepath)}' (ffprobe): {e}")
 
     def get_video_fps(self, filepath):
-        try:
-            cmd = [
-                self.ffprobe_var.get(), "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=r_frame_rate",
-                "-of", "default=noprint_wrappers=1:nokey=1", filepath
-            ]
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True, creationflags=CREATE_NO_WINDOW)
-            rate_str = proc.stdout.strip()
-            if "/" in rate_str:
-                num, den = rate_str.split("/")
-                return float(num) / float(den)
-            return float(rate_str)
-        except Exception:
-            return None
+        return tfc_probe.get_video_fps(self.core_ctx(), filepath)
 
     # =========================================================================
     # SPOLEČNÝ PANEL POST-PROCESSINGU A PŘÍZNAKU DEFAULT
@@ -2437,6 +2118,7 @@ class TrackForgeApp:
         self.tab_junk = ttk.Frame(self.notebook)
         self.tab_roles = ttk.Frame(self.notebook)
         self.tab_fallback = ttk.Frame(self.notebook)
+        self.tab_dts = ttk.Frame(self.notebook)
         self.tab_cleaner = ttk.Frame(self.notebook)
         self.tab_settings = ttk.Frame(self.notebook)
 
@@ -2448,8 +2130,9 @@ class TrackForgeApp:
         self.notebook.add(self.tab_junk, text=" 🧼 6. Čistič Bordelu, AC3 Fallback & Integrita ")
         self.notebook.add(self.tab_roles, text=" 🎙️ 7. Komentáře a AD ")
         self.notebook.add(self.tab_fallback, text=" 🔊 8. Fallback stopy ")
-        self.notebook.add(self.tab_cleaner, text=" 🧹 9. Čistič Prázdných Titulků ")
-        self.notebook.add(self.tab_settings, text=" ⚙️ 10. Cesty a Nastavení ")
+        self.notebook.add(self.tab_dts, text=" 💾 9. Jádra DTS ")
+        self.notebook.add(self.tab_cleaner, text=" 🧹 10. Čistič Prázdných Titulků ")
+        self.notebook.add(self.tab_settings, text=" ⚙️ 11. Cesty a Nastavení ")
 
         self.build_tab_single()
         self.build_tab_batch()
@@ -2459,6 +2142,7 @@ class TrackForgeApp:
         self.build_tab_junk()
         self.build_tab_roles()
         self.build_tab_fallback()
+        self.build_tab_dts()
         self.build_tab_cleaner()
         self.build_tab_settings()
 
@@ -2482,6 +2166,8 @@ class TrackForgeApp:
         self.console.pack(fill="both", expand=True, pady=2)
 
         self.log(f"✅ {APP_NAME} {APP_VERSION} připraven.")
+        if CORE_VERSION != APP_VERSION:
+            self.log(f"⚠️ Společné jádro trackforge_core má verzi {CORE_VERSION}, program {APP_VERSION} – aktualizujte celé repo.")
 
     def clear_log(self):
         self.console.config(state=tk.NORMAL)
@@ -4317,20 +4003,17 @@ class TrackForgeApp:
             self.roles_toggle(iid, it["propose"] if proposals else False)
 
     def roles_analyze_file(self, mkv_file, use_audio=True, progress=None):
-        """Vrátí (zvukové stopy z get_tracks, výsledky podle ffprobe indexu)."""
+        """Vrátí (zvukové stopy z get_tracks, výsledky podle ffprobe indexu). Výpočet je v jádře (trackforge_core.roles)."""
         tracks = self.get_tracks(mkv_file).get("audio", [])
         if len(tracks) < 2:
             return tracks, {}
         dur = self.get_duration(mkv_file) if use_audio else 0
-        conv = [{"idx": a["idx"], "lang": a["lang_raw"], "codec": a.get("codec", ""), "channels": int(a.get("channels") or 0),
-                 "bit_rate": int(a.get("bit_rate") or 0), "title": a.get("title_raw", ""),
-                 "comment": bool(a.get("is_comm")), "visual_impaired": bool(a.get("is_ad"))} for a in tracks]
         try:
-            res = roles_analyze_tracks(self.ffmpeg_var.get(), mkv_file, conv, dur, use_audio=use_audio,
-                                       creationflags=CREATE_NO_WINDOW, cancel=lambda: self.cancel_flag, progress=progress)
-        except KeyboardInterrupt:
+            res = tfc_roles.analyze_roles(self.core_ctx(progress=progress), mkv_file, tfc_roles.tracks_from_probe(tracks), dur,
+                                          use_audio=use_audio)
+        except CoreCancelled:
             raise CancelException()
-        return tracks, res
+        return tracks, {i: roles_result_cs(r) for i, r in res.items()}
 
     def roles_set_busy(self, busy):
         st = "disabled" if busy else "normal"
@@ -4758,6 +4441,283 @@ class TrackForgeApp:
     # -------------------------------------------------------------------------
     # ZÁLOŽKA 9: ČISTIČ PRÁZDNÝCH TITULKŮ
     # -------------------------------------------------------------------------
+    # -------------------------------------------------------------------------
+    # ZÁLOŽKA 9: JÁDRA DTS – samostatná stopa jádra vedle DTS-HD: analýza a bezztrátové sloučení (trackforge_core.dts)
+    # -------------------------------------------------------------------------
+    def build_tab_dts(self):
+        self.dts_items = {}
+        self.dts_report = None
+        f_top = tk.LabelFrame(self.tab_dts, text="💾 Jádra DTS: samostatná stopa jádra vedle DTS-HD – analýza a bezztrátové sloučení",
+                              font=("Arial", 10, "bold"), padx=12, pady=6)
+        f_top.pack(fill="x", padx=12, pady=6)
+        tk.Label(f_top, justify="left", text=(
+            "DTS-HD MA / HRA v sobě jádro DTS nese. HandBrake nebo MakeMKV z něj umí udělat ještě samostatnou stopu jen s jádrem,\n"
+            "takže je jádro v souboru dvakrát. Sloučení tu kopii bezztrátově odstraní – přehrávač, který umí jen DTS, přehraje jádro z DTS-HD.\n"
+            "   • Analýza čte jen hlavičky (rychlá): kolik souborů vyhovuje, kolik zabírají a kolik místa se uvolní.\n"
+            "   • Před sloučením se soubor celý přečte: samostatné jádro musí být bit po bitu stejné jako jádro uvnitř DTS-HD.\n"
+            "   • Výsledek se celý přečte a porovná s originálem (obraz, zvuky, titulky, kapitoly, přílohy, tagy). Nic jiného se nemění.\n"
+            "Párování jako v HB Clusteru: stejný jazyk, jádro 5.1 k DTS-HD 5.1 i 7.1, stereo DTS (komentář) se k 5.1 / 7.1 nepáruje.")).pack(anchor="w")
+        row = tk.Frame(f_top)
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text="Cíl (soubor nebo složka):").pack(side="left")
+        self.dts_target_var = tk.StringVar()
+        tk.Entry(row, textvariable=self.dts_target_var, width=60).pack(side="left", padx=5, fill="x", expand=True)
+        tk.Button(row, text="Vybrat soubor", command=lambda: self.cleaner_browse_into(self.dts_target_var, True)).pack(side="left", padx=3)
+        tk.Button(row, text="Vybrat složku", command=lambda: self.cleaner_browse_into(self.dts_target_var, False)).pack(side="left", padx=3)
+        r2 = tk.Frame(f_top)
+        r2.pack(fill="x")
+        self.dts_recursive_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(r2, variable=self.dts_recursive_var, text="Včetně podsložek").pack(side="left")
+        self.btn_dts_scan = tk.Button(r2, text="🔍 ANALYZOVAT", command=self.start_dts_scan, bg="green", fg="white",
+                                      font=("Arial", 10, "bold"), cursor="hand2")
+        self.btn_dts_scan.pack(side="right", ipadx=10)
+        self.lbl_dts_summary = tk.Label(f_top, text="Zatím neanalyzováno.", justify="left", fg="#0055aa", font=("Arial", 9, "bold"))
+        self.lbl_dts_summary.pack(anchor="w", pady=(4, 0))
+
+        f_list = tk.Frame(self.tab_dts)
+        f_list.pack(fill="both", expand=True, padx=12, pady=2)
+        cols = ("pairs", "size", "saving", "frames", "state")
+        self.tv_dts = ttk.Treeview(f_list, columns=cols, show="tree headings", height=12, selectmode="browse")
+        self.tv_dts.heading("#0", text="Soubor / sloučit")
+        self.tv_dts.column("#0", width=380, stretch=True)
+        for c, t, w in (("pairs", "DTS-HD ← samostatné jádro", 300), ("size", "Velikost", 90), ("saving", "Uvolní se", 90),
+                        ("frames", "Rámce", 110), ("state", "Stav", 260)):
+            self.tv_dts.heading(c, text=t, anchor="w")
+            self.tv_dts.column(c, width=w, stretch=(c == "state"), anchor="w")
+        ysb = ttk.Scrollbar(f_list, orient="vertical", command=self.tv_dts.yview)
+        xsb = ttk.Scrollbar(f_list, orient="horizontal", command=self.tv_dts.xview)
+        self.tv_dts.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+        self.tv_dts.grid(row=0, column=0, sticky="nsew")
+        ysb.grid(row=0, column=1, sticky="ns")
+        xsb.grid(row=1, column=0, sticky="ew")
+        f_list.rowconfigure(0, weight=1)
+        f_list.columnconfigure(0, weight=1)
+        self.tv_dts.tag_configure("done", background="#d4edda")
+        self.tv_dts.tag_configure("refused", background="#fff3cd")
+        self.tv_dts.tag_configure("error", background="#f8d7da")
+        self.tv_dts.tag_configure("warn", foreground="#a05a00")
+        self.tv_dts.bind("<Button-1>", self.dts_on_click)
+        self.tv_dts.bind("<space>", self.dts_on_space)
+
+        f_act = tk.Frame(self.tab_dts)
+        f_act.pack(fill="x", padx=12, pady=4)
+        tk.Label(f_act, justify="left", fg="#555555", text=(
+            "Rámce: „sedí“ = jádro a DTS-HD mají podle statistik mkvmerge stejný počet rámců; jiný údaj ukáže rozdíl. Rozhodne až důkaz při slučování.\n"
+            "Zeleně = sloučeno · žlutě = nesloučeno (důkaz nebo kontrola nepotvrdily přesnou kopii) · červeně = chyba.")).pack(anchor="w")
+        self.dts_inplace_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(f_act, variable=self.dts_inplace_var,
+                       text="Přepsat původní soubory až po úspěšné kontrole (jinak se vedle uloží kopie s koncovkou .dts_slouceno.mkv; "
+                            "zdroje a torrenty nepřepisujte)").pack(anchor="w")
+        btns = tk.Frame(f_act)
+        btns.pack(fill="x", pady=3)
+        tk.Button(btns, text="☑ Zaškrtnout vše", command=lambda: self.dts_set_checks(True)).pack(side="left", padx=2)
+        tk.Button(btns, text="☐ Odškrtnout vše", command=lambda: self.dts_set_checks(False)).pack(side="left", padx=2)
+        tk.Button(btns, text="📄 Uložit protokol analýzy", command=self.dts_save_report).pack(side="left", padx=8)
+        self.btn_dts_merge = tk.Button(btns, text="💾 SLOUČIT ZAŠKRTNUTÉ", command=self.start_dts_merge,
+                                       bg="#d9534f", fg="white", font=("Arial", 10, "bold"), cursor="hand2")
+        self.btn_dts_merge.pack(side="right", padx=4, ipadx=8)
+
+    def dts_on_click(self, event):
+        iid = self.tv_dts.identify_row(event.y)
+        if iid in self.dts_items and self.tv_dts.identify_column(event.x) == "#0":
+            self.dts_toggle(iid)
+            return "break"
+
+    def dts_on_space(self, _event):
+        sel = self.tv_dts.selection()
+        if sel and sel[0] in self.dts_items:
+            self.dts_toggle(sel[0])
+        return "break"
+
+    def dts_toggle(self, iid, value=None):
+        it = self.dts_items[iid]
+        if it.get("done"):
+            return
+        it["checked"] = (not it["checked"]) if value is None else value
+        self.tv_dts.item(iid, text=("☑ " if it["checked"] else "☐ ") + it["name"])
+
+    def dts_set_checks(self, value):
+        for iid in self.dts_items:
+            self.dts_toggle(iid, value)
+
+    def dts_set_busy(self, busy):
+        st = "disabled" if busy else "normal"
+        for b in (self.btn_dts_scan, self.btn_dts_merge):
+            b.config(state=st)
+        self.btn_global_cancel.config(state="normal" if busy else "disabled")
+
+    @staticmethod
+    def dts_frames_text(p):
+        if p.frames_equal is None:
+            return "?"
+        if p.frames_equal:
+            return "sedí"
+        return f"jádro {p.frames_diff:+d}"
+
+    def dts_summary_text(self, tot, seconds):
+        fb = tfc_dts.fmt_bytes
+        pct = 100.0 * tot["saving"] / tot["bytes_with_pairs"] if tot["bytes_with_pairs"] else 0.0
+        pct_txt = f"{pct:.1f}".replace(".", ",")
+        txt = (f"Prohledáno {tot['files']} souborů ({fb(tot['bytes'])}) za {seconds:.0f} s · se samostatným jádrem DTS: "
+               f"{tot['files_with_pairs']} souborů ({fb(tot['bytes_with_pairs'])}) · uvolní se {fb(tot['saving'])} "
+               f"({pct_txt} % jejich velikosti)")
+        extra = []
+        if tot["frames_mismatch_pairs"]:
+            extra.append(f"počet rámců nesedí u {tot['frames_mismatch_pairs']} dvojic")
+        if tot["saving_estimated_files"]:
+            extra.append(f"u {tot['saving_estimated_files']} souborů odhad z datového toku")
+        if tot["truehd_ac3_files"]:
+            extra.append(f"jen pro přehled: TrueHD + AC3 v {tot['truehd_ac3_files']} souborech (AC3 {fb(tot['truehd_ac3_bytes'])}, sloučit nejde)")
+        if tot["errors"]:
+            extra.append(f"nečitelné soubory: {tot['errors']}")
+        return txt + ("\n" + " · ".join(extra) if extra else "")
+
+    def start_dts_scan(self):
+        target = self.dts_target_var.get().strip()
+        if not target or not os.path.exists(target):
+            messagebox.showwarning("Jádra DTS", "Vyberte soubor nebo složku.", parent=self.root)
+            return
+        recursive = self.dts_recursive_var.get()
+        self.cancel_flag = False
+        self.dts_set_busy(True)
+        self.tv_dts.delete(*self.tv_dts.get_children())
+        self.dts_items = {}
+        self.lbl_dts_summary.config(text="⏳ Hledám soubory…")
+
+        def _ev(ev):
+            if ev.get("code") == "dts.scan.file" and (ev["i"] % 20 == 0 or ev["i"] == ev["n"]):
+                self.root.after(0, lambda i=ev["i"], n=ev["n"]: self.lbl_dts_summary.config(text=f"⏳ Analýza {i} / {n} souborů…"))
+            elif ev.get("code") == "dts.scan.file" and ev.get("error"):
+                self.log(f"   ⚠️ {os.path.basename(ev['path'])}: nejde přečíst ({ev['error'][:120]})")
+
+        def _worker():
+            try:
+                self.log(f"\n💾 Jádra DTS – analýza: {target}")
+                ctx = self.core_ctx(progress=lambda x: self.progress_var.set(x * 100), on_event=_ev)
+                rep = tfc_dts.scan(ctx, [target], recursive=recursive, workers=4)
+                self.dts_report = (rep, [target] if os.path.isdir(target) else [])
+                tot = rep["totals"]
+                summary = self.dts_summary_text(tot, rep["seconds"])
+                self.log("   " + summary.replace("\n", "\n   "))
+
+                def _fill():
+                    for fs in rep["files"]:
+                        if not fs.pairs:
+                            continue
+                        name = os.path.relpath(fs.path, target) if os.path.isdir(target) else os.path.basename(fs.path)
+                        pairs = ", ".join(f"[{p.hd.idx}] {p.hd.profile} {p.hd.channels}ch ← [{p.core.idx}] DTS {p.core.channels}ch {p.core.lang}"
+                                          for p in fs.pairs)
+                        frames = ", ".join(self.dts_frames_text(p) for p in fs.pairs)
+                        saving = tfc_dts.fmt_bytes(fs.saving) + (" (odhad)" if any(p.saving_estimated for p in fs.pairs) else "")
+                        warn = any(p.frames_equal is False for p in fs.pairs)
+                        iid = self.tv_dts.insert("", "end", text="☑ " + name, values=(pairs, tfc_dts.fmt_bytes(fs.size), saving, frames, "čeká"),
+                                                 tags=("warn",) if warn else ())
+                        self.dts_items[iid] = {"scan": fs, "checked": True, "name": name, "done": False}
+                    self.lbl_dts_summary.config(text=summary)
+                self.root.after(0, _fill)
+            except CoreCancelled:
+                self.log("🛑 Analýza přerušena.")
+                self.root.after(0, lambda: self.lbl_dts_summary.config(text="Analýza přerušena."))
+            except Exception as e:
+                self.log(f"❌ Analýza selhala: {e}")
+            finally:
+                self.root.after(0, lambda: self.dts_set_busy(False))
+                self.root.after(0, lambda: self.progress_var.set(100))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def dts_save_report(self):
+        if not self.dts_report:
+            messagebox.showinfo("Jádra DTS", "Nejdřív spusťte analýzu.", parent=self.root)
+            return
+        folder = filedialog.askdirectory(title="Kam uložit protokol (dts_report.md / .csv / .json)?", parent=self.root)
+        if not folder:
+            return
+        rep, roots = self.dts_report
+        paths = tfc_dts.write_report(rep, folder, roots=roots)
+        self.log(f"📄 Protokol analýzy: {paths['md']}")
+
+    def start_dts_merge(self):
+        todo = [(iid, it) for iid, it in self.dts_items.items() if it["checked"] and not it["done"]]
+        if not todo:
+            messagebox.showinfo("Jádra DTS", "Není zaškrtnutý žádný soubor (nejdřív spusťte analýzu).", parent=self.root)
+            return
+        in_place = self.dts_inplace_var.get()
+        fb = tfc_dts.fmt_bytes
+        total_size = sum(it["scan"].size for _, it in todo)
+        total_saving = sum(it["scan"].saving for _, it in todo)
+        where = ("PŘEPÍŠE původní soubory – až po úspěšné kontrole výsledku." if in_place else
+                 "Výsledek se uloží jako kopie .dts_slouceno.mkv vedle originálu, originál zůstane (místo se uvolní až po jeho smazání).")
+        msg = (f"Sloučí se {len(todo)} souborů ({fb(total_size)}), uvolní se přibližně {fb(total_saving)}.\n\n"
+               f"Každý soubor se před sloučením i po něm celý přečte a zkontroluje (zhruba 3× čtení a 1× zápis jeho velikosti).\n\n"
+               f"{where}\nPokračovat?")
+        if not messagebox.askyesno("Sloučit jádra DTS?", msg, parent=self.root):
+            return
+        self.cancel_flag = False
+        self.dts_set_busy(True)
+
+        def _set_state(iid, text, tag=None):
+            def _u():
+                self.tv_dts.set(iid, "state", text)
+                if tag:
+                    self.tv_dts.item(iid, tags=(tag,))
+            self.root.after(0, _u)
+
+        def _ev(ev):
+            if ev.get("code") == "dts.merge.phase":
+                self.log(f"   ⏳ {tfc_texts.dts_phase_text(ev['phase'], 'cs')}…")
+
+        def _worker():
+            merged = refused = errors = 0
+            saved = 0
+            try:
+                ctx = self.core_ctx(on_event=_ev)
+                for n, (iid, it) in enumerate(todo, 1):
+                    if self.cancel_flag:
+                        raise CancelException()
+                    fs = it["scan"]
+                    self.log(f"\n💾 [{n}/{len(todo)}] {os.path.basename(fs.path)} – samostatná jádra: {len(fs.pairs)}, uvolní se ≈ {fb(fs.saving)}")
+                    _set_state(iid, "⏳ probíhá…")
+                    try:
+                        r = tfc_dts.merge_file(ctx, fs.path, in_place=in_place, pairs=fs.pairs)
+                    except CoreCancelled:
+                        raise CancelException()
+                    for pr in r.proof:
+                        edge = (f", navíc na kraji {pr['lead_extra'] + pr['trail_extra']}" if pr["lead_extra"] + pr["trail_extra"] else "")
+                        self.log(f"   🔎 Jádro [{pr['core']}]: {pr['matched']} z {pr['core_frames']} rámců bit po bitu stejných jako v DTS-HD [{pr['hd']}]"
+                                 f"{edge}{', jiných ' + str(pr['mismatched']) if pr['mismatched'] else ''}")
+                    if r.default_moved:
+                        self.log(f"   🏷️ Výchozí stopou je teď DTS-HD [{', '.join(str(i) for i in r.default_moved)}] (předtím samostatné jádro).")
+                    if r.status == "merged":
+                        merged += 1
+                        saved += r.saved
+                        it["done"] = True
+                        self.log(f"   ✅ Sloučeno: {r.out_path} · uvolněno {fb(r.saved)} · {r.seconds:.0f} s")
+                        _set_state(iid, f"✔ sloučeno, −{fb(r.saved)}", "done")
+                    elif r.status == "nothing":
+                        it["done"] = True
+                        self.log("   – Nic ke sloučení.")
+                        _set_state(iid, "nic ke sloučení")
+                    elif r.status == "refused":
+                        refused += 1
+                        why = tfc_texts.dts_reason_text(r.reason, "cs")
+                        self.log(f"   ⛔ Nesloučeno: {why}" + (f" ({r.detail[:200]})" if r.detail else "") + " – originál beze změny.")
+                        _set_state(iid, f"nesloučeno: {why}", "refused")
+                    else:
+                        errors += 1
+                        why = tfc_texts.dts_reason_text(r.reason, "cs")
+                        self.log(f"   ❌ Chyba: {why}" + (f" ({r.detail[:200]})" if r.detail else "") + " – originál beze změny.")
+                        _set_state(iid, f"chyba: {why}", "error")
+                    self.progress_var.set(n / len(todo) * 100)
+            except CancelException:
+                self.log("🛑 Slučování přerušeno (rozpracovaný soubor zůstal beze změny).")
+            finally:
+                self.log(f"\n💾 Jádra DTS: sloučeno {merged} z {len(todo)} souborů, uvolněno {fb(saved)}"
+                         + (f"; nesloučeno {refused}" if refused else "") + (f"; chyby {errors}" if errors else "") + ".")
+                self.root.after(0, lambda: self.dts_set_busy(False))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def build_tab_cleaner(self):
         f_clean = tk.LabelFrame(self.tab_cleaner, text="🧹 Chytrý čistič prázdných MKV titulků (SRT / ASS / SSA / PGS / VobSub)", font=("Arial", 10, "bold"), padx=15, pady=15)
         f_clean.pack(fill="x", padx=15, pady=15)
@@ -5140,336 +5100,90 @@ class TrackForgeApp:
         threading.Thread(target=_worker, daemon=True).start()
 
     # =========================================================================
-    # JÁDRO SYNCHRONIZAČNÍ MATEMATIKY
-    # =========================================================================
+    # MĚŘENÍ A ROZHODNUTÍ SYNCHRONIZACE – ve společném jádře (trackforge_core.sync).
     # Model: čas v kvalitním souboru  t_g = delay + t_b / tempo
-    #   t_b ... čas ve zdroji dabingu, tempo < 1 = dabing se zpomaluje (např. PAL 25 -> 23.976)
-    # Měřený posun okna "o" = t_g - t_b (kladný = dabing je potřeba zpozdit).
-
-    SR_MEASURE = 8000
-
-    def extract_mono_pcm(self, file_path, stream_idx, start, duration, atempo=None):
-        """Vytáhne úsek zvuku jako mono 8 kHz float32 (přes rouru, bez dočasných souborů). None = selhalo/prázdné."""
-        if self.cancel_flag:
-            raise CancelException()
-        cmd = [self.ffmpeg_var.get(), "-v", "error", "-ss", f"{max(0.0, start):.3f}", "-t", f"{max(0.1, duration):.3f}",
-               "-i", file_path, "-map", f"0:{stream_idx}"]
-        if atempo and abs(1.0 - atempo) > 1e-6:
-            cmd.extend(["-filter:a", f"atempo={atempo:.8f}"])
-        cmd.extend(["-ac", "1", "-ar", str(self.SR_MEASURE), "-f", "s16le", "-"])
-        try:
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
-        except Exception:
-            return None
-        if proc.returncode != 0 or len(proc.stdout) < self.SR_MEASURE * 2:
-            return None
-        return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32)
+    # Jádro hlásí události (kód + čísla), tady se z nich skládá stejný log jako dřív.
+    # =========================================================================
+    def core_ctx(self, progress=None, on_event=None):
+        """Kontext jádra: cesty k nástrojům z Nastavení, Storno tlačítkem, události do logu."""
+        tools = CoreTools(ffmpeg=self.ffmpeg_var.get() or "ffmpeg", ffprobe=self.ffprobe_var.get() or "ffprobe",
+                          mkvmerge=self.mkvmerge_var.get() or "mkvmerge", mkvextract=self.mkvextract_var.get() or "mkvextract",
+                          mkvpropedit=getattr(self, "mkvpropedit_var", None).get() if getattr(self, "mkvpropedit_var", None) else "mkvpropedit")
+        return CoreCtx(tools=tools, cancel=lambda: self.cancel_flag, progress=progress,
+                       on_event=on_event if on_event is not None else self.log_core_event, creationflags=CREATE_NO_WINDOW)
 
     @staticmethod
-    def stretch_by_resample(samples, tempo):
-        """Natáhne signál o 1/tempo převzorkováním (mění i výšku tónu přesně tak, jak to dělá PAL zrychlení)."""
-        if abs(1.0 - tempo) < 1e-9:
-            return samples
-        fr = Fraction(1.0 / tempo).limit_denominator(5000)
-        return signal.resample_poly(samples, fr.numerator, fr.denominator).astype(np.float32)
+    def radar_mode_code(mode_str):
+        if "Optický" in mode_str:
+            return "optical"
+        return "envelope" if "Obálkový" in mode_str else "classic"
 
-    @classmethod
-    def xcorr_offset(cls, ag, ab, envelope=False):
-        """Křížová korelace. Vrací (posun_s, kvalita). Posun = o kolik později je obsah v ag než v ab.
-        Kvalita = poměr hlavní špičky k nejvyšší vedlejší špičce (cca 1.0 = šum, > 1.5 = jasná shoda)."""
-        if ag is None or ab is None or len(ag) < 100 or len(ab) < 100:
-            return None, 0.0
-        if envelope:
-            step = 80
-            n_g = (len(ag) // step) * step
-            n_b = (len(ab) // step) * step
-            env_g = np.sqrt(np.mean(ag[:n_g].reshape(-1, step) ** 2, axis=1))
-            env_b = np.sqrt(np.mean(ab[:n_b].reshape(-1, step) ** 2, axis=1))
-            sig_g = np.maximum(0, np.diff(env_g, prepend=env_g[0]))
-            sig_b = np.maximum(0, np.diff(env_b, prepend=env_b[0]))
-            rate = cls.SR_MEASURE / step
-            guard = 5
-        else:
-            sig_g, sig_b = ag, ab
-            rate = float(cls.SR_MEASURE)
-            guard = int(0.05 * cls.SR_MEASURE)
-        sig_g = sig_g - np.mean(sig_g)
-        sig_b = sig_b - np.mean(sig_b)
-        if not np.any(sig_g) or not np.any(sig_b):
-            return None, 0.0
-        corr = signal.correlate(sig_g, sig_b, mode='full', method='fft')
-        k = int(np.argmax(corr))
-        peak = float(corr[k])
-        if peak <= 0:
-            return None, 0.0
-        masked = corr.copy()
-        masked[max(0, k - guard):k + guard + 1] = -np.inf
-        second = float(np.max(masked)) if np.isfinite(np.max(masked)) else 0.0
-        quality = peak / second if second > 0 else 99.0
-        return (k - (len(sig_b) - 1)) / rate, quality
-
-    def measure_residual(self, t_g, tempo, delay, win, idx_g, idx_b, file_good, file_bad, envelope, method):
-        """Změří, o kolik se skutečnost liší od modelu (tempo, delay) v okně začínajícím v čase t_g kvalitního souboru.
-        method = 'resample' (vrací i výšku tónu, typické pro PAL) nebo 'atempo' (zachová výšku tónu)."""
-        t_b = (t_g - delay) * tempo
-        if t_b < 0:
-            return None, 0.0
-        ag = self.extract_mono_pcm(file_good, idx_g, t_g, win)
-        if ag is None:
-            return None, 0.0
-        if method == "atempo" and abs(1.0 - tempo) > 1e-6:
-            ab = self.extract_mono_pcm(file_bad, idx_b, t_b, win * tempo, atempo=tempo)
-        else:
-            ab = self.extract_mono_pcm(file_bad, idx_b, t_b, win * tempo)
-            if ab is not None:
-                ab = self.stretch_by_resample(ab, tempo)
-        return self.xcorr_offset(ag, ab, envelope=envelope)
-
-    def prescan_tempo(self, dur_g, dur_b, idx_g, idx_b, file_good, file_bad, envelope, candidates=None):
-        """Předběžný test standardních převodů snímkování. Pro každý kandidát se zdroj dabingu nejdřív natáhne
-        a teprve potom porovná. Původní radar porovnával nenatažené úseky, což u PAL (4 %) rozmaže shodu.
-        Vrací (název, tempo, delay, metoda) nebo None."""
-        win = 120.0
-        probes = [0.30, 0.50, 0.70]
-        tol = 0.25 if envelope else 0.15
-        best = None
-        for method in ("resample", "atempo"):
-            for name, tempo in (candidates or STANDARD_TEMPOS):
-                if abs(1.0 - tempo) < 1e-9:
-                    continue
-                offs, quals = [], []
-                for p in probes:
-                    t_g = dur_g * p
-                    if (t_g * tempo + win * tempo + 5) > dur_b:
-                        continue
-                    o, q = self.measure_residual(t_g, tempo, 0.0, win, idx_g, idx_b, file_good, file_bad, envelope, method)
-                    if o is not None:
-                        offs.append(o)
-                        quals.append(q)
-                if len(offs) < 2:
-                    continue
-                med = float(np.median(offs))
-                agree = [o for o in offs if abs(o - med) <= tol]
-                score = (len(agree), float(np.median(quals)))
-                self.log(f"   · {name} [{method}]: posuny {', '.join(f'{o:.2f}' for o in offs)} s | shoda {len(agree)}/{len(offs)} | kvalita {score[1]:.2f}")
-                if len(agree) >= 2 and (best is None or score > best[0]):
-                    best = (score, name, tempo, float(np.median(agree)), method)
-            if best is not None:
-                break
-        if best is None:
-            return None
-        return best[1], best[2], best[3], best[4]
-
-    def verify_sync_solution(self, tempo, delay, dur_g, dur_b, idx_g, idx_b, file_good, file_bad, envelope, n_points=8, methods=None):
-        """Kontrolní měření po celé délce filmu (5–95 %). Vrací dict s výsledkem a seznamem bodů."""
-        win = 40.0
-        tol = 0.12 if envelope else 0.08
-        if methods is None:
-            methods = ["resample", "atempo"] if abs(1.0 - tempo) > 1e-6 else ["resample"]
-        points = []
-        for p in np.linspace(0.05, 0.95, n_points):
-            t_g = dur_g * float(p)
-            t_b = (t_g - delay) * tempo
-            if t_g + win > dur_g or t_b < 1.0 or (t_b + win * tempo) > dur_b:
-                continue
-            best_r = None
-            for m in methods:
-                r, q = self.measure_residual(t_g, tempo, delay, win, idx_g, idx_b, file_good, file_bad, envelope, m)
-                if r is not None and (best_r is None or abs(r) < abs(best_r[0])):
-                    best_r = (r, q, m)
-                if best_r is not None and abs(best_r[0]) <= tol:
-                    break
-            points.append((float(p), best_r))
-        measured = [(p, r) for p, r in points if r is not None]
-        ok_pts = [(p, r) for p, r in measured if abs(r[0]) <= tol]
-        passed = len(measured) >= 4 and len(ok_pts) >= max(4, int(np.ceil(0.75 * len(measured))))
-        return {"passed": passed, "points": points, "ok": len(ok_pts), "measured": len(measured), "tol": tol,
-                "median_r": float(np.median([r[0] for _, r in ok_pts])) if ok_pts else None}
-
-    def log_verification(self, res, label=""):
-        self.log(f"   🔍 KONTROLNÍ MĚŘENÍ {label}(tolerance ±{res['tol']*1000:.0f} ms):")
-        for p, r in res["points"]:
-            if r is None:
-                self.log(f"      {int(p*100):3d} %  ...  nelze změřit")
+    def log_verification(self, check, label=""):
+        """Protokol kontrolního měření (check = slovník CheckResult z jádra)."""
+        tol = check["tol"]
+        self.log(f"   🔍 KONTROLNÍ MĚŘENÍ {label}(tolerance ±{tol*1000:.0f} ms):")
+        for p in check["points"]:
+            if p["offset"] is None:
+                self.log(f"      {int(p['pct']*100):3d} %  ...  nelze změřit")
             else:
-                mark = "✅" if abs(r[0]) <= res["tol"] else "❌"
-                self.log(f"      {int(p*100):3d} %  {mark} odchylka {r[0]*1000:+7.0f} ms (kvalita {r[1]:.2f}, {r[2]})")
-        self.log(f"   -> Sedí {res['ok']} z {res['measured']} měřitelných bodů -> {'OVĚŘENO' if res['passed'] else 'NEOVĚŘENO'}")
+                mark = "✅" if abs(p["offset"]) <= tol else "❌"
+                self.log(f"      {int(p['pct']*100):3d} %  {mark} odchylka {p['offset']*1000:+7.0f} ms (kvalita {p['quality']:.2f}, {p['method']})")
+        self.log(f"   -> Sedí {check['ok']} z {check['measured']} měřitelných bodů -> {'OVĚŘENO' if check['passed'] else 'NEOVĚŘENO'}")
 
-    def compute_audio_offset(self, start_g, start_b, duration, idx_g, idx_b, file_good, file_bad, mode_str="classic", pre_tempo=1.0):
-        """Původní měření radaru. Při chybě/prázdném úseku vrací None (dříve 0.0, což vypadalo jako platný bod)."""
-        try:
-            return self._compute_audio_offset_impl(start_g, start_b, duration, idx_g, idx_b, file_good, file_bad, mode_str, pre_tempo)
-        except CancelException:
-            raise
-        except Exception as e:
-            self.log(f"   ⚠️ Měření úseku selhalo: {str(e)[:160]}")
-            return None
-
-    def _compute_audio_offset_impl(self, start_g, start_b, duration, idx_g, idx_b, file_good, file_bad, mode_str="classic", pre_tempo=1.0):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            wav_g = os.path.join(tmpdir, "g.wav")
-            wav_b = os.path.join(tmpdir, "b.wav")
-
-            cmd_g = [self.ffmpeg_var.get(), "-y", "-v", "error", "-ss", f"{start_g:.3f}", "-t", f"{duration:.3f}", "-i", file_good, "-map", f"0:{idx_g}", "-ac", "1", "-ar", "8000", wav_g]
-            self.run_cancellable(cmd_g)
-
-            dur_b_extract = duration / pre_tempo if abs(1.0 - pre_tempo) > 0.0005 else duration
-            cmd_b = [self.ffmpeg_var.get(), "-y", "-v", "error", "-ss", f"{max(0.0, start_b):.3f}", "-t", f"{dur_b_extract:.3f}", "-i", file_bad, "-map", f"0:{idx_b}"]
-            if abs(1.0 - pre_tempo) > 0.0005:
-                cmd_b.extend(["-filter:a", f"atempo={pre_tempo:.6f}"])
-            cmd_b.extend(["-ac", "1", "-ar", "8000", wav_b])
-            self.run_cancellable(cmd_b)
-
-            try:
-                sr, ag = wavfile.read(wav_g)
-                _, ab = wavfile.read(wav_b)
-                if len(ag) == 0 or len(ab) == 0:
-                    return None
-            except Exception:
-                return None
-
-            ag_f = ag.astype(np.float32)
-            ab_f = ab.astype(np.float32)
-
-            if "Obálkový" in mode_str:
-                step = 80
-                n_g = (len(ag_f) // step) * step
-                n_b = (len(ab_f) // step) * step
-                if n_g == 0 or n_b == 0:
-                    return None
-                env_g = np.sqrt(np.mean(ag_f[:n_g].reshape(-1, step) ** 2, axis=1))
-                env_b = np.sqrt(np.mean(ab_f[:n_b].reshape(-1, step) ** 2, axis=1))
-                env_g = np.maximum(0, np.diff(env_g, prepend=env_g[0]))
-                env_b = np.maximum(0, np.diff(env_b, prepend=env_b[0]))
-                corr = signal.correlate(env_g - np.mean(env_g), env_b - np.mean(env_b), mode='full', method='fft')
-                o = (np.argmax(corr) - (len(env_b) - 1)) / 100.0
-                return safe_float(o, 0.0)
+    def log_core_event(self, ev):
+        """Události jádra → řádky logu (stejné texty jako před přesunem do jádra) a lišta průběhu."""
+        c = ev.get("code")
+        name = lambda code: tfc_texts.tempo_name(code, "cs")  # noqa: E731
+        if c == "prescan.start":
+            self.log(f"   -> 🧪 0. FÁZE: Poměr délek {ev['ratio']:.4f} ukazuje na jiné snímkování. Testuji standardní převody s předem nataženým dabingem...")
+        elif c == "prescan.candidate":
+            self.log(f"   · {name(ev['candidate'])} [{ev['method']}]: posuny {', '.join(f'{o:.2f}' for o in ev['offsets'])} s | "
+                     f"shoda {ev['agree']}/{ev['n']} | kvalita {ev['quality']:.2f}")
+        elif c == "prescan.found":
+            self.log(f"   -> 🎯 Nalezen převod [{name(ev['candidate'])}] (metoda {ev['method']}), předběžný posun {ev['delay']:.3f} s. Ověřuji po celé délce...")
+        elif c == "verify.result":
+            self.log_verification(ev["check"], f"[{name(ev['label'])}] " if ev.get("label") else "")
+        elif c == "prescan.confirmed":
+            self.log(f"   -> ✨ Převod potvrzen. Tempo {ev['tempo']:.6f}, posun {ev['delay']:.3f} s.")
+        elif c == "prescan.rejected":
+            self.log("   -> ⚠️ Kontrolní měření převod nepotvrdilo, pokračuji klasickým radarem.")
+        elif c == "prescan.none":
+            self.log("   -> Žádný standardní převod se nepotvrdil, pokračuji klasickým radarem.")
+        elif c == "measure.error":
+            self.log(f"   ⚠️ Měření úseku selhalo: {ev['message']}")
+        elif c == "radar.point":
+            i, n, p = ev["i"], ev["n"], ev["pct"]
+            if ev["offset"] is None:
+                self.log(f"   Bod [{i}/{n}] ({int(p*100)} %)... nelze změřit (ticho / chyba čtení) -> vynechávám")
             else:
-                corr = signal.correlate(ag_f, ab_f, mode='full', method='fft')
-                o = (np.argmax(corr) - (len(ab_f) - 1)) / sr
-                return safe_float(o, 0.0)
+                self.log(f"   Bod [{i}/{n}] ({int(p*100)} %)... Posun: {ev['offset']:.3f} s")
+            base_prog, max_prog = (0, 25) if ev.get("scan_pass", 1) == 1 else (25, 45)
+            self.progress_var.set(base_prog + ((i / n) * (max_prog - base_prog)))
+        elif c == "radar.cut_suspect":
+            self.log(f"   ⚠️ SKOK V POSUNU: {ev['offset_before']:.2f} s -> {ev['offset_after']:.2f} s "
+                     f"kolem {int(ev['around_pct']*100)} % filmu (pravděpodobně rozdílný sestřih).")
+        elif c == "radar.stable":
+            kind = "Detekován lineární posun" if ev["kind"] == "drift" else "Fixní posun"
+            self.log(f"   --- Stabilní body shody ({kind}): {ev['count']} z {ev['n']} ---")
+        elif c == "radar.rescue":
+            self.log(f"⚠️ POZOR: Data jsou roztříštěná! Spouštím záchranný sken ({ev['points']} bodů)...")
+        elif c == "tempo.candidates":
+            self.log(f"   -> 🎯 KVANTOVÁNÍ TEMPA: Hrubé tempo {ev['raw_tempo']:.6f} -> kandidáti: " + ", ".join(f"[{name(n)}]" for n in ev["candidates"]))
+        elif c == "tempo.nonstandard":
+            self.log(f"   -> ⚠️ Nestandardní tempo: {ev['raw_tempo']:.6f}")
+        elif c == "candidate":
+            self.log(f"   -> Kandidát [{name(ev['candidate'])}]: tempo {ev['tempo']:.6f}, posun {ev['delay']:.3f} s")
+        elif c == "solve.chosen":
+            self.log(f"   -> ✅ Zvoleno [{name(ev['candidate'])}]: tempo {ev['tempo']:.6f}, posun {ev['delay']:.3f} s.")
+        elif c == "probe.mkvmerge_warning":
+            self.log(f"⚠️ Varování mkvmerge -J: {ev['message']}")
 
     def compute_optical_offset(self, start_time, duration, file_good, file_bad):
-        fps_opt = 25.0
-        w, h = 16, 16
-        frame_bytes = w * h
-
-        def get_scene_cut_signal(filepath):
-            cmd = [
-                self.ffmpeg_var.get(), "-v", "error", "-ss", f"{start_time:.3f}", "-t", f"{duration:.3f}",
-                "-i", filepath, "-vf", f"scale={w}:{h},fps={fps_opt}", "-f", "rawvideo", "-pix_fmt", "gray", "-"
-            ]
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
-            raw = np.frombuffer(proc.stdout, dtype=np.uint8)
-            n_frames = len(raw) // frame_bytes
-            if n_frames < 10:
-                return np.array([], dtype=np.float32)
-            frames = raw[:n_frames * frame_bytes].reshape((n_frames, frame_bytes)).astype(np.float32)
-            diffs = np.mean(np.abs(np.diff(frames, axis=0)), axis=1)
-            diffs = np.maximum(0, diffs - np.median(diffs))
-            return diffs
-
-        sig_g = get_scene_cut_signal(file_good)
-        sig_b = get_scene_cut_signal(file_bad)
-        if len(sig_g) == 0 or len(sig_b) == 0:
-            return None
-        corr = signal.correlate(sig_g, sig_b, mode='full', method='fft')
-        o = (np.argmax(corr) - (len(sig_b) - 1)) / fps_opt
-        return safe_float(o, 0.0)
-
-    def execute_radar_scan(self, num_points, dur, idx_g_ref, idx_b_ref, file_good, file_bad, mode_str, scan_pass=1):
-        win_sec = min(300.0, max(45.0, round(dur * 0.16)))
-        max_end_pct = max(0.55, min(0.85, (dur - win_sec - 25.0) / max(1.0, dur)))
-        percentages = np.linspace(0.10, max_end_pct, num_points)
-
-        results = []
-        is_optical = "Optický" in mode_str
-
-        for i, p in enumerate(percentages, 1):
-            if self.cancel_flag:
-                raise CancelException()
-            time_sec = dur * p
-            if is_optical:
-                off = self.compute_optical_offset(time_sec, min(180.0, win_sec), file_good, file_bad)
-            else:
-                off = self.compute_audio_offset(time_sec, time_sec, win_sec, idx_g_ref, idx_b_ref, file_good, file_bad, mode_str=mode_str, pre_tempo=1.0)
-            if off is None:
-                self.log(f"   Bod [{i}/{num_points}] ({int(p*100)} %)... nelze změřit (ticho / chyba čtení) -> vynechávám")
-            else:
-                results.append((p, off))
-                self.log(f"   Bod [{i}/{num_points}] ({int(p*100)} %)... Posun: {off:.3f} s")
-
-            base_prog = 0 if scan_pass == 1 else 25
-            max_prog = 25 if scan_pass == 1 else 45
-            self.progress_var.set(base_prog + ((i / num_points) * (max_prog - base_prog)))
-
-        times = [p * dur for p, o in results]
-        offsets = [o for p, o in results]
-
-        best_fixed = []
-        for ref_o in offsets:
-            matches = [(p, o) for p, o in results if abs(o - ref_o) < 0.25]
-            if len(matches) > len(best_fixed):
-                best_fixed = matches
-
-        # --- Detekce rozdílného sestřihu (skok v posunu místo plynulé přímky) ---
-        # Dříve se dva shluky (např. -0.8 s v první půlce a +0.7 s ve druhé) mohly proložit přímkou
-        # a nástroj pak dabing chybně "natáhl", nebo menšinový shluk tiše zahodil.
-        self.last_cut_suspect = None
-        rest = [(p, o) for p, o in results if (p, o) not in best_fixed]
-        second_fixed = []
-        for _, ref_o in rest:
-            matches = [(p, o) for p, o in rest if abs(o - ref_o) < 0.25]
-            if len(matches) > len(second_fixed):
-                second_fixed = matches
-        if len(best_fixed) >= 2 and len(second_fixed) >= 2:
-            m1 = float(np.median([o for _, o in best_fixed]))
-            m2 = float(np.median([o for _, o in second_fixed]))
-            p1 = [p for p, _ in best_fixed]
-            p2 = [p for p, _ in second_fixed]
-            separated = max(p1) < min(p2) or max(p2) < min(p1)
-            covered = (len(best_fixed) + len(second_fixed)) >= 0.7 * max(1, len(results))
-            pts = sorted(best_fixed + second_fixed)
-            xs = np.array([p * dur for p, _ in pts])
-            ys = np.array([o for _, o in pts])
-            line_rms = float(np.sqrt(np.mean((ys - np.polyval(np.polyfit(xs, ys, 1), xs)) ** 2))) if len(pts) >= 3 else 0.0
-            if abs(m1 - m2) > 0.25 and separated and covered and line_rms > 0.15:
-                first, second = (best_fixed, second_fixed) if min(p1) < min(p2) else (second_fixed, best_fixed)
-                split_pct = (max(p for p, _ in first) + min(p for p, _ in second)) / 2.0
-                self.last_cut_suspect = {
-                    "offset_before": float(np.median([o for _, o in first])),
-                    "offset_after": float(np.median([o for _, o in second])),
-                    "around_pct": split_pct,
-                }
-                self.log(f"   ⚠️ SKOK V POSUNU: {self.last_cut_suspect['offset_before']:.2f} s -> {self.last_cut_suspect['offset_after']:.2f} s "
-                         f"kolem {int(split_pct*100)} % filmu (pravděpodobně rozdílný sestřih).")
-
-        best_drift = []
-        if len(results) >= 3:
-            for i in range(len(results)):
-                for j in range(i + 1, len(results)):
-                    t1, o1 = times[i], offsets[i]
-                    t2, o2 = times[j], offsets[j]
-                    if abs(t2 - t1) < 1:
-                        continue
-                    slope = (o2 - o1) / (t2 - t1)
-                    if abs(slope) > 0.065:
-                        continue
-                    intercept = o1 - slope * t1
-                    tol = 0.8 if abs(slope) < 0.003 else 3.5
-                    matches = [(p, o) for p, o in results if abs(o - (slope * (p * dur) + intercept)) < tol]
-                    if len(matches) > len(best_drift):
-                        best_drift = matches
-
-        drift_amount = abs(max(offsets) - min(offsets)) if offsets else 0.0
-
-        if self.last_cut_suspect is None and len(best_drift) >= 4 and len(best_drift) > len(best_fixed) and drift_amount > 0.25:
-            self.log(f"   --- Stabilní body shody (Detekován lineární posun): {len(best_drift)} z {num_points} ---")
-            return best_drift, results, win_sec
-        else:
-            self.log(f"   --- Stabilní body shody (Fixní posun): {len(best_fixed)} z {num_points} ---")
-            return best_fixed, results, win_sec
+        """Posun podle střihů obrazu (jádro) – pro pomocníka Chirurga."""
+        try:
+            return tfc_measure.optical_offset(self.core_ctx(), file_good, file_bad, start_time, duration)
+        except CoreCancelled:
+            raise CancelException()
 
     def analyze_and_mux_pair(self, file_good, file_bad, file_out, idx_g_ref, idx_b_ref, num_points, mode_str,
                              sel_good_aud, keep_g_chap, sel_bad_aud, keep_b_chap, all_subs, v_mkv_ids,
@@ -5480,8 +5194,6 @@ class TrackForgeApp:
             dur_g = self.get_duration(file_good)
             dur_b = self.get_duration(file_bad)
             dur = min(dur_g, dur_b)
-            is_optical = "Optický" in mode_str
-            use_envelope = "Obálkový" in mode_str
 
             self.log("\n==================================================")
             self.log(f" 🛠️ AKUSTICKÝ/OPTICKÝ RADAR BĚŽÍ ({num_points} bodů | {mode_str})...")
@@ -5495,139 +5207,40 @@ class TrackForgeApp:
                     messagebox.showerror(title, msg, parent=self.root)
                 return False
 
-            tempo, delay_sec, verification = None, None, None
-            valid_results, all_results, win_sec = [], [], 40.0
-
             # ---------------------------------------------------------------
-            # 0. FÁZE: Test standardních převodů snímkování (PAL apod.)
-            # Spouští se jen tehdy, když poměr délek souborů ukazuje na jiné FPS.
+            # Měření a rozhodnutí ve společném jádře: 0. fáze (standardní převody s nataženým dabingem),
+            # původní radar s pojistkami (záchranný sken, skok v posunu), kandidáti tempa, kontrolní měření.
             # ---------------------------------------------------------------
-            ratio = dur_b / max(1.0, dur_g)
-            prescan_candidates = [(n, tp) for n, tp in STANDARD_TEMPOS if abs(1.0 - tp) > 0.005 and abs(ratio - tp) < 0.02]
-            if not is_optical and prescan_candidates:
-                self.log(f"   -> 🧪 0. FÁZE: Poměr délek {ratio:.4f} ukazuje na jiné snímkování. Testuji standardní převody s předem nataženým dabingem...")
-                ps = self.prescan_tempo(dur_g, dur_b, idx_g_ref, idx_b_ref, file_good, file_bad, use_envelope, candidates=prescan_candidates)
-                if ps:
-                    ps_name, ps_tempo, ps_delay, ps_method = ps
-                    self.log(f"   -> 🎯 Nalezen převod [{ps_name}] (metoda {ps_method}), předběžný posun {ps_delay:.3f} s. Ověřuji po celé délce...")
-                    ver = self.verify_sync_solution(ps_tempo, ps_delay, dur_g, dur_b, idx_g_ref, idx_b_ref, file_good, file_bad, use_envelope)
-                    self.log_verification(ver)
-                    if ver["passed"]:
-                        tempo = ps_tempo
-                        delay_sec = ps_delay + (ver["median_r"] or 0.0)
-                        verification = ver
-                        # Body pro graf přepočtené do stejného tvaru jako body radaru (posun okna v čase filmu)
-                        def as_radar_point(pp, r):
-                            t_c = dur * pp + 20.0
-                            return (pp, t_c * (1.0 - tempo) + tempo * (ps_delay + r[0]))
-                        measured_pts = [(pp, r) for pp, r in ver["points"] if r is not None]
-                        all_results = [as_radar_point(pp, r) for pp, r in measured_pts]
-                        valid_results = [as_radar_point(pp, r) for pp, r in measured_pts if abs(r[0]) <= ver["tol"]]
-                        self.log(f"   -> ✨ Převod potvrzen. Tempo {tempo:.6f}, posun {delay_sec:.3f} s.")
-                    else:
-                        self.log("   -> ⚠️ Kontrolní měření převod nepotvrdilo, pokračuji klasickým radarem.")
-                else:
-                    self.log("   -> Žádný standardní převod se nepotvrdil, pokračuji klasickým radarem.")
+            good_t = tfc_measure.Track(file_good, idx_g_ref)
+            bad_t = tfc_measure.Track(file_bad, idx_b_ref)
+            try:
+                sol = tfc_sync.solve_sync(self.core_ctx(), good_t, bad_t, dur_g, dur_b,
+                                          tfc_sync.SolveOptions(points=num_points, mode=self.radar_mode_code(mode_str)))
+            except CoreCancelled:
+                raise CancelException()
+            rd = sol.radar
+            if sol.source != "prescan":
+                self.last_radar_debug = {"title": os.path.basename(file_good), "all_results": rd["all"], "valid_results": rd["valid"],
+                                         "tempo": 1.0, "delay_sec": 0.0, "dur": dur, "win_sec": rd["win_sec"]}
 
-            # ---------------------------------------------------------------
-            # 1. FÁZE: Původní radar (beze změny měření) + nové pojistky
-            # ---------------------------------------------------------------
-            if tempo is None:
-                valid_results, all_results, win_sec = self.execute_radar_scan(num_points, dur, idx_g_ref, idx_b_ref, file_good, file_bad, mode_str, scan_pass=1)
-
-                min_required = max(4, int(num_points * 0.5))
-                if (len(valid_results) < min_required or self.last_cut_suspect) and num_points < 15:
-                    self.log("⚠️ POZOR: Data jsou roztříštěná! Spouštím záchranný sken (15 bodů)...")
-                    valid_results, all_results, win_sec = self.execute_radar_scan(15, dur, idx_g_ref, idx_b_ref, file_good, file_bad, mode_str, scan_pass=2)
-                    num_points = 15
-
-                self.last_radar_debug = {"title": os.path.basename(file_good), "all_results": all_results, "valid_results": valid_results,
-                                         "tempo": 1.0, "delay_sec": 0.0, "dur": dur, "win_sec": win_sec}
-
-                if self.last_cut_suspect:
-                    cs = self.last_cut_suspect
-                    return fail(f"RADAR DETEKOVAL ROZDÍLNÝ SESTŘIH u '{os.path.basename(file_good)}': posun se mění skokem "
-                                f"z {cs['offset_before']:.2f} s na {cs['offset_after']:.2f} s kolem {int(cs['around_pct']*100)} % filmu. "
-                                f"Jedním posunem to srovnat nejde, použijte Chirurga po částech.", "Chyba analýzy - Různé sestřihy")
-
-                min_required = 6 if num_points >= 15 else max(4, int(num_points * 0.5))
-                if len(valid_results) < min_required:
-                    return fail(f"RADAR DETEKOVAL RŮZNÉ DÍLY NEBO SESTŘIHY u '{os.path.basename(file_good)}' (shoda jen {len(valid_results)}/{num_points} bodů).",
-                                "Chyba analýzy - Různé sestřihy")
-
-                valid_results.sort(key=lambda x: x[0])
-
-                slopes = []
-                for i in range(len(valid_results)):
-                    for j in range(i + 1, len(valid_results)):
-                        p1, o1 = valid_results[i]
-                        p2, o2 = valid_results[j]
-                        dt = (p2 - p1) * dur
-                        if dt > 40:
-                            slopes.append((o2 - o1) / dt)
-
-                median_slope = float(np.median(slopes)) if slopes else 0.0
-                raw_tempo = 1.0 - median_slope
-
-                # Kandidáti místo jediného "nejbližšího" tempa. Sousední převody (např. 25->23.976 a 25->24)
-                # se liší jen o 0.1 %, hrubý odhad je od sebe spolehlivě nerozliší. Rozhodne kontrolní měření.
-                candidates = sorted([(abs(raw_tempo - tp), n, tp) for n, tp in STANDARD_TEMPOS if abs(raw_tempo - tp) < 0.008])
-                if candidates:
-                    candidates = [(n, tp) for _, n, tp in candidates[:3]]
-                    self.log(f"   -> 🎯 KVANTOVÁNÍ TEMPA: Hrubé tempo {raw_tempo:.6f} -> kandidáti: " + ", ".join(f"[{n}]" for n, _ in candidates))
-                else:
-                    candidates = [("Nestandardní tempo", raw_tempo)]
-                    self.log(f"   -> ⚠️ Nestandardní tempo: {raw_tempo:.6f}")
-
-                def solve_delay(cand_tempo):
-                    if abs(1.0 - cand_tempo) < 0.0005:
-                        return 1.0, float(np.median([o for p, o in valid_results]))
-                    coarse = []
-                    for p, o in valid_results:
-                        t_center = (dur * p) + (win_sec / 2.0)
-                        coarse.append(t_center - ((t_center - o) / cand_tempo))
-                    d = float(np.median(coarse))
-                    if not is_optical:
-                        refined = []
-                        anchors = [valid_results[len(valid_results) // 3], valid_results[(2 * len(valid_results)) // 3]]
-                        for p_anc, _ in anchors:
-                            t_g_anc = dur * p_anc
-                            t_b_pred = (t_g_anc - d) * cand_tempo
-                            if t_b_pred > 5 and (t_b_pred + 60) < dur_b:
-                                res_o = self.compute_audio_offset(t_g_anc, t_b_pred, 60, idx_g_ref, idx_b_ref, file_good, file_bad, mode_str=mode_str, pre_tempo=cand_tempo)
-                                if res_o is not None and abs(res_o) < 15.0:
-                                    refined.append(d + res_o)
-                        if refined:
-                            d = float(np.median(refined))
-                    return cand_tempo, d
-
-                best = None
-                for cand_name, cand_tempo in candidates:
-                    c_tempo, c_delay = solve_delay(cand_tempo)
-                    self.log(f"   -> Kandidát [{cand_name}]: tempo {c_tempo:.6f}, posun {c_delay:.3f} s")
-                    if is_optical:
-                        best = (None, cand_name, c_tempo, c_delay, None)
-                        break
-                    ver = self.verify_sync_solution(c_tempo, c_delay, dur_g, dur_b, idx_g_ref, idx_b_ref, file_good, file_bad, use_envelope)
-                    self.log_verification(ver, f"[{cand_name}] ")
-                    score = (1 if ver["passed"] else 0, ver["ok"], -abs(ver["median_r"] or 0.0))
-                    if best is None or score > best[0]:
-                        best = (score, cand_name, c_tempo, c_delay, ver)
-                    if ver["passed"]:
-                        break  # kandidáti jsou seřazeni od nejbližšího, první ověřený vyhrává
-
-                _, chosen_name, tempo, delay_sec, verification = best
-                if verification is not None and verification["passed"] and verification["median_r"] is not None:
-                    delay_sec += verification["median_r"]
-                self.log(f"   -> ✅ Zvoleno [{chosen_name}]: tempo {tempo:.6f}, posun {delay_sec:.3f} s.")
+            if sol.status == tfc_sync.STATUS_REFUSED_CUT:
+                cs = sol.message
+                return fail(f"RADAR DETEKOVAL ROZDÍLNÝ SESTŘIH u '{os.path.basename(file_good)}': posun se mění skokem "
+                            f"z {cs['offset_before']:.2f} s na {cs['offset_after']:.2f} s kolem {int(cs['around_pct']*100)} % filmu. "
+                            f"Jedním posunem to srovnat nejde, použijte Chirurga po částech.", "Chyba analýzy - Různé sestřihy")
+            if sol.status == tfc_sync.STATUS_REFUSED_PARTS:
+                return fail(f"RADAR DETEKOVAL RŮZNÉ DÍLY NEBO SESTŘIHY u '{os.path.basename(file_good)}' "
+                            f"(shoda jen {sol.message['valid']}/{sol.message['points']} bodů).", "Chyba analýzy - Různé sestřihy")
 
             # ---------------------------------------------------------------
             # Výsledek kontrolního měření rozhoduje, zda se smí pokračovat
             # ---------------------------------------------------------------
+            verification = sol.verification
             if verification is None:
                 self.log("   ⚠️ Optický režim: výsledek nebyl ověřen zvukem. Zkontrolujte poslechem!")
-            elif not verification["passed"]:
-                msg = (f"Kontrolní měření NEPOTVRDILO synchronizaci (sedí {verification['ok']} z {verification['measured']} bodů). "
+            elif not verification.passed:
+                ref = verification.reference
+                msg = (f"Kontrolní měření NEPOTVRDILO synchronizaci (sedí {ref.ok} z {ref.measured} bodů). "
                        f"Výsledek by pravděpodobně nebyl synchronní.")
                 self.log(f"❌ {msg}")
                 if not interactive:
@@ -5636,26 +5249,22 @@ class TrackForgeApp:
                     return False
 
             # Stav pro tagy AUDIO_SYNC_* / SUB_SYNC_*: potvrzeno měřením, nebo rozhodl člověk
-            if verification is not None and verification["passed"]:
+            if verification is not None and verification.passed:
                 sync_status = MKVTAGS_SYNC_VERIFIED
             else:
                 sync_status = MKVTAGS_SYNC_MANUAL if interactive else None
 
-            drift = 0.0 if abs(1.0 - tempo) < 0.0005 else abs(dur * (1.0 / tempo) - dur)
-            if drift == 0.0:
-                tempo = 1.0
-
-            if abs(delay_sec) < 0.015:
-                delay_sec = 0.0
+            # Tempo bez driftu je 1.0 a posun pod 15 ms je 0 – zaokrouhlilo už jádro
+            tempo, delay_sec, drift = sol.tempo, sol.delay, sol.drift
 
             self.last_radar_debug = {
                 "title": os.path.basename(file_good),
-                "all_results": all_results,
-                "valid_results": valid_results,
+                "all_results": rd["all"],
+                "valid_results": rd["valid"],
                 "tempo": tempo,
                 "delay_sec": delay_sec,
                 "dur": dur,
-                "win_sec": win_sec
+                "win_sec": rd["win_sec"]
             }
 
             self.progress_var.set(50)

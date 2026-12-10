@@ -1,0 +1,185 @@
+"""Runtime context of the core: tool paths, cancellation, progress and events.
+
+The core never reads any application's configuration. Whoever calls it (the desktop app, the command line,
+HB Cluster) passes the tool paths and callbacks in a Ctx object.
+"""
+import os
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass
+
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+class Cancelled(Exception):
+    """The caller asked to stop (Ctx.cancel returned True). Running tools are killed."""
+
+
+class ToolError(Exception):
+    """A tool (FFmpeg, MKVToolNix) failed. The message has the same form as in the desktop app since v35."""
+
+    def __init__(self, returncode, stderr="", stdout=""):
+        self.returncode = returncode
+        self.stderr = stderr or ""
+        self.stdout = stdout or ""
+        detail = self.stderr.strip() if self.stderr.strip() else self.stdout.strip()
+        super().__init__(f"Proces selhal s kódem {returncode}:\n{detail[-500:]}")
+
+
+@dataclass
+class Tools:
+    """Paths to the external tools. Empty or missing values fall back to the name on PATH."""
+    ffmpeg: str = "ffmpeg"
+    ffprobe: str = "ffprobe"
+    mkvmerge: str = "mkvmerge"
+    mkvextract: str = "mkvextract"
+    mkvpropedit: str = "mkvpropedit"
+
+    @classmethod
+    def find(cls, **paths):
+        """Tools from explicit paths, otherwise found on PATH (otherwise the bare name)."""
+        out = {}
+        for name in ("ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "mkvpropedit"):
+            out[name] = paths.get(name) or shutil.which(name) or name
+        return cls(**out)
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def ok_codes_for(cmd):
+    """MKVToolNix returns 1 = warning (result is fine). FFmpeg and the rest return 1 = ERROR."""
+    exe = os.path.basename(str(cmd[0])).lower()
+    return (0, 1) if exe.startswith("mkv") else (0,)
+
+
+class Ctx:
+    """What one run of the core gets from its caller.
+
+    tools      Tools (paths)
+    cancel     function without arguments; True = stop as soon as possible (raises Cancelled)
+    progress   function(fraction 0..1) – optional
+    on_event   function(event dict) – structured protocol (code + numbers); the caller turns it into text
+    collect    keep events in self.events (the command line writes them into the JSON)
+    temp_dir   folder for temporary files (None = system temp)
+    workers    upper limit of parallel jobs (None = as in the desktop app)
+    """
+
+    def __init__(self, tools=None, cancel=None, progress=None, on_event=None, collect=False, temp_dir=None,
+                 workers=None, creationflags=None):
+        self.tools = tools if tools is not None else Tools.find()
+        self._cancel = cancel
+        self._progress = progress
+        self._on_event = on_event
+        self.collect = collect
+        self.events = []
+        self.temp_dir = temp_dir or None
+        self.workers = workers
+        self.creationflags = CREATE_NO_WINDOW if creationflags is None else creationflags
+        self._lock = threading.Lock()
+        self._procs = set()
+
+    # --- cancellation -----------------------------------------------------------------------------
+    def cancelled(self):
+        try:
+            return bool(self._cancel and self._cancel())
+        except Exception:
+            return False
+
+    def check(self):
+        if self.cancelled():
+            raise Cancelled()
+
+    def kill_all(self):
+        with self._lock:
+            procs = list(self._procs)
+        for p in procs:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    # --- progress and events ------------------------------------------------------------------------
+    def progress(self, fraction):
+        if self._progress:
+            try:
+                self._progress(max(0.0, min(1.0, float(fraction))))
+            except Exception:
+                pass
+
+    def emit(self, code, level="info", **data):
+        ev = {"code": code, "level": level}
+        ev.update(data)
+        if self.collect:
+            with self._lock:
+                self.events.append(ev)
+        if self._on_event:
+            self._on_event(ev)
+        return ev
+
+    # --- running tools ------------------------------------------------------------------------------
+    def run(self, cmd, text=True, ok_codes=None, timeout=None):
+        """Runs a tool like the desktop app's run_cancellable: cancel kills it, a bad return code raises ToolError.
+        Returns stdout (str when text=True, else bytes)."""
+        self.check()
+        kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags)
+        if text:
+            kw.update(text=True, encoding="utf-8", errors="ignore")
+        proc = subprocess.Popen(cmd, **kw)
+        with self._lock:
+            self._procs.add(proc)
+        started = time.time()
+        try:
+            while True:
+                if self.cancelled():
+                    proc.kill()
+                    proc.communicate()
+                    raise Cancelled()
+                try:
+                    out, err = proc.communicate(timeout=0.4)
+                    break
+                except subprocess.TimeoutExpired:
+                    if timeout and time.time() - started > timeout:
+                        proc.kill()
+                        out, err = proc.communicate()
+                        raise ToolError(-9, "timeout")
+        finally:
+            with self._lock:
+                self._procs.discard(proc)
+        if ok_codes is None:
+            ok_codes = ok_codes_for(cmd)
+        if proc.returncode not in ok_codes:
+            if not text:
+                err = err.decode("utf-8", "ignore") if isinstance(err, bytes) else err
+                out = ""
+            raise ToolError(proc.returncode, err, out)
+        return out
+
+    def run_raw(self, cmd, timeout=None):
+        """Like subprocess.run(capture_output=True), but cancellable. Returns (returncode, stdout bytes, stderr bytes)
+        and never raises ToolError – for callers that judge the result themselves (as the desktop app did)."""
+        self.check()
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags)
+        with self._lock:
+            self._procs.add(proc)
+        started = time.time()
+        try:
+            while True:
+                if self.cancelled():
+                    proc.kill()
+                    proc.communicate()
+                    raise Cancelled()
+                try:
+                    out, err = proc.communicate(timeout=0.4)
+                    break
+                except subprocess.TimeoutExpired:
+                    if timeout and time.time() - started > timeout:
+                        proc.kill()
+                        out, err = proc.communicate()
+                        return -9, out, err
+        finally:
+            with self._lock:
+                self._procs.discard(proc)
+        return proc.returncode, out, err
