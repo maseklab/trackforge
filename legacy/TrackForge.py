@@ -62,7 +62,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.3"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.4"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -1991,9 +1991,39 @@ class TrackForgeApp:
         # Dříve stačil podřetězec 'ma' kdekoli v názvu stopy (např. 'Prima', 'Kinema') -> falešně bezztrátové
         if any(x in c for x in ['truehd', 'mlp', 'flac', 'pcm', 'dtshd', 'dts-hd']) or re.search(r'\bdts[\s\-:]*(hd)?[\s\-:]*ma\b', c):
             return True
-        if 'dts' in c and int(track_dict.get('bit_rate', 0)) == 0:
-            return True
+        if 'dts' in c:
+            # ffprobe dává DTS i DTS-HD jako 'dts' a ID kodeku v MKV je u obou A_DTS. Bez datového toku = DTS-HD (jako dřív);
+            # s tokem z tagu BPS (statistiky mkvmerge) dřív DTS-HD MA vypadalo jako ztrátové DTS a fallback se nevytvořil.
+            # Samotné jádro DTS má nejvýš 1509 kb/s.
+            br = int(track_dict.get('bit_rate', 0) or 0)
+            if br == 0 or br > tfc_roles.DTS_CORE_MAX_BPS:
+                return True
         return False
+
+    def ac3_fallback_candidates(self, aud_tracks, mkv_info):
+        """Bezztrátové stopy, ke kterým vznikne AC3/EAC3 fallback: nejvýš jedna na jazyk a jen když jazyk nemá vlastní
+        AC3/EAC3. Komentáře, zvukový popis (AD) a izolovaná hudba se nepočítají ani jako zdroj, ani jako „jazyk už AC3 má“
+        (dřív anglický komentář v AC3 zablokoval fallback k anglickému DTS-HD)."""
+        def extra(a):
+            return a.get('is_ad', 0) or a.get('is_comm', 0) or roles_label_role({"title": a.get('title_raw', '')})
+
+        langs_with_ac3 = set()
+        for a in aud_tracks:
+            if a.get('codec', '').lower() in ['ac3', 'eac3'] and not extra(a):
+                langs_with_ac3.add(a['lang_raw'])
+
+        # ID kodeku je u DTS i DTS-HD stejné (A_DTS); rozliší je až název kodeku od mkvmerge („DTS-HD Master Audio“)
+        mkv_track_codecs = {t['id']: (t.get('properties', {}).get('codec_id', '') + " " + t.get('codec', '')).strip()
+                            for t in (mkv_info or {}).get('tracks', [])}
+
+        candidates = []
+        for a in aud_tracks:
+            if a['lang_raw'] in langs_with_ac3 or extra(a):
+                continue
+            if self.is_lossless_or_hd_audio(a, mkv_track_codecs.get(a['mkv_id'], '')):
+                candidates.append(a)
+                langs_with_ac3.add(a['lang_raw'])
+        return candidates
 
     def generate_ac3_fallback_in_mkv(self, mkv_file):
         mode_str = self.ac3_fallback_mode.get()
@@ -2017,21 +2047,7 @@ class TrackForgeApp:
         if not aud_tracks or not mkv_info:
             return
 
-        langs_with_ac3 = set()
-        for a in aud_tracks:
-            if a.get('codec', '').lower() in ['ac3', 'eac3'] and not a.get('is_ad', 0):
-                langs_with_ac3.add(a['lang_raw'])
-
-        mkv_track_codecs = {t['id']: t.get('properties', {}).get('codec_id', '') for t in mkv_info.get('tracks', [])}
-
-        candidates = []
-        for a in aud_tracks:
-            if a['lang_raw'] in langs_with_ac3 or a.get('is_ad', 0):
-                continue
-            if self.is_lossless_or_hd_audio(a, mkv_track_codecs.get(a['mkv_id'], '')):
-                candidates.append(a)
-                langs_with_ac3.add(a['lang_raw'])
-
+        candidates = self.ac3_fallback_candidates(aud_tracks, mkv_info)
         if not candidates:
             self.log("   -> Žádná bezztrátová stopa bez existujícího AC3/EAC3 ekvivalentu nebyla nalezena. Přeskakuji.")
             return

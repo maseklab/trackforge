@@ -61,6 +61,7 @@ project uses Semantic Versioning.
   tracks are removed by the junk cleaner.
 - The junk cleaner no longer fails completely when a track has the Default flag set.
 - A track name containing "ma" is no longer taken as lossless audio.
+- The AC3/E-AC3 fallback is made again for DTS-HD MA whose bit rate is stored in the track statistics (it was taken as a lossy DTS core and skipped); a commentary or audio description in AC3 no longer stops the fallback for its language.
 - Commentary, visual impaired and hearing impaired flags are read from mkvmerge correctly (they were looked up under wrong keys).
 - Commentary tracks are no longer pre-selected for the output and can never be chosen as the reference track for the sync (audio description had too small a penalty: a 6-channel AD track could still win).
 - The batch used the radar settings from tab 1 without showing them anywhere.

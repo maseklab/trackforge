@@ -136,9 +136,13 @@ def label_role(t):
     return None
 
 
+DTS_CORE_MAX_BPS = 1_600_000   # the DTS core alone has at most 1509 kbit/s; a higher rate (e.g. from the BPS tag) is DTS-HD
+
+
 def _is_lossless(t):
     c = (t.get("codec") or "").lower()
-    return 1 if c in ("truehd", "mlp", "flac") or c.startswith("pcm") or (c == "dts" and not t.get("bit_rate")) else 0
+    br = int(t.get("bit_rate") or 0)
+    return 1 if c in ("truehd", "mlp", "flac") or c.startswith("pcm") or (c == "dts" and (not br or br > DTS_CORE_MAX_BPS)) else 0
 
 
 def tracks_from_probe(audio):
