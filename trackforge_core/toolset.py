@@ -177,7 +177,7 @@ def _history(root):
 
 def status(root=None, pin=None, plat=None):
     """What is ready to use. Reads only the folder of the sets, never connects anywhere."""
-    root = root or default_root()
+    root = os.path.abspath(root or default_root())          # one spelling of the path (Windows: both slashes)
     pin = pin or load_pin()
     plat = plat or platform_key()
     spec = pin["platforms"].get(plat) if plat else None
@@ -384,7 +384,7 @@ def install(root=None, archive=None, base_url=None, pin=None, plat=None, cancel=
     base_url   another place with the archives (default: the release in the TrackForge repository)
     progress   function(fraction 0..1) during the download; on_step function(code): download, check, unpack, trial
     Raises ToolsetError (nothing has changed) or Cancelled."""
-    root = root or default_root()
+    root = os.path.abspath(root or default_root())
     pin = pin or load_pin()
     plat = plat or platform_key()
     spec = pin["platforms"].get(plat) if plat else None
