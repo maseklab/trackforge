@@ -155,9 +155,10 @@ def main():
             and not os.path.exists(out_of("shifted_hd.mkv")))
 
     def first_pts(path):
-        pk = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_packets", "-read_intervals", "%+#1",
-                             "-show_entries", "packet=pts_time", "-of", "csv=p=0", path], capture_output=True, text=True).stdout.split()
-        return float(pk[0].strip(",")) if pk else None
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_packets", "-read_intervals", "%+#1",
+                              "-show_entries", "packet=pts_time", "-of", "json", path], capture_output=True, text=True).stdout
+        pk = json.loads(out).get("packets") or []
+        return float(pk[0]["pts_time"]) if pk else None
 
     for f, res, label in (("shifted_core.mkv", sc, "H6"), ("shifted_hd.mkv", sh, "H7"), ("shifted_gap.mkv", sg, "H8"),
                           ("core_shifted.mkv", s0, "H9")):

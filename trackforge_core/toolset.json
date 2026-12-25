@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "set": "tools-2026.12.25",
- "url": "https://github.com/maseklab/trackforge/releases/download/tools-2026.12.25",
+ "set": "tools-2026.12.25-2",
+ "url": "https://github.com/maseklab/trackforge/releases/download/tools-2026.12.25-2",
  "versions": {
   "ffmpeg": "9.1",
   "mkvtoolnix": "104.0"
@@ -9,9 +9,9 @@
  "platforms": {
   "linux": {
    "archive": {
-    "name": "tf-tools-2026.12.25-linux-amd64.tar.xz",
-    "sha256": "20e68591156863cb6b8fa1e88008309f69fa6908f8da2617921a10c849653393",
-    "size": 64327340
+    "name": "tf-tools-2026.12.25-2-linux-amd64.tar.xz",
+    "sha256": "412d19530ef1945f14835700a446e951b81db34d2aa9aa6ef4ca6ed1aa330866",
+    "size": 64886020
    },
    "files": {
     "ffmpeg": {
@@ -26,26 +26,26 @@
     },
     "mkvextract": {
      "name": "mkvextract",
-     "sha256": "f4e9a8aa9c88555d8c10b544f2c2557b4a120b52150e84a3a5915150b948e59b",
-     "size": 15857704
+     "sha256": "3d35674c56b4984c7b8625174f1c60d2636135d7edd604ac74ffe2919ac9f6df",
+     "size": 58105136
     },
     "mkvmerge": {
      "name": "mkvmerge",
-     "sha256": "5f6d8a7c007797f33f181e7ab2bb0b894d73fe884beef8af83f617aa3410fe9d",
-     "size": 16778672
+     "sha256": "6e8903276988ce077eaf7d132af1879b1dc98d6f5965783b364240b60d81766d",
+     "size": 61463856
     },
     "mkvpropedit": {
      "name": "mkvpropedit",
-     "sha256": "120eef73dd33e7aac0fe870ef7a1ad3d15a4a6cfb56793e66064a5c520e021b6",
-     "size": 15556576
+     "sha256": "0b2f375da055fc3469e01ac9654b3ea6d4122cdcac830269a6ad3a00958763be",
+     "size": 57265456
     }
    }
   },
   "linux_arm64": {
    "archive": {
-    "name": "tf-tools-2026.12.25-linux-arm64.tar.xz",
-    "sha256": "6869805044bc821b8fc937e79ef915a61139c2362de1019361e63fae479af00f",
-    "size": 60201952
+    "name": "tf-tools-2026.12.25-2-linux-arm64.tar.xz",
+    "sha256": "6197bfc4f4348a1dcb5e963b30146419851874c5d46328479035a9650db6ac9b",
+    "size": 59821988
    },
    "files": {
     "ffmpeg": {
@@ -60,36 +60,36 @@
     },
     "mkvextract": {
      "name": "mkvextract",
-     "sha256": "bd946e20d89db4a9bad23b2f648b6b91248dba3e5672f3e270fe3a334f5b3d8a",
-     "size": 15181752
+     "sha256": "9a8fcafed05f90bed30e4a06694ea43f9fcad9c99e895f2ae42866101e981fe2",
+     "size": 57369632
     },
     "mkvmerge": {
      "name": "mkvmerge",
-     "sha256": "951855a04424b37e64f52b9ad94b4756d3e91fec3773a3c409823c757f903c74",
-     "size": 16069168
+     "sha256": "dea7946e813e46a62657bce6bdc919177d87e5300e38b9d549321be8d0befe0f",
+     "size": 60380192
     },
     "mkvpropedit": {
      "name": "mkvpropedit",
-     "sha256": "818c2165e850c7549780423e50191c8052df927ce71276f9430c5b477f53c06b",
-     "size": 14903728
+     "sha256": "b40d65d4c921832e1b455dd5ce6ebbb201b8f36bafd3fbaa62dd60ede04199f2",
+     "size": 56601632
     }
    }
   },
   "windows": {
    "archive": {
-    "name": "tf-tools-2026.12.25-windows-x64.zip",
-    "sha256": "686eed524cca818e4165b92d9b698e80e7c330dd68c81821e1aefc6f8ffc0efe",
-    "size": 51895256
+    "name": "tf-tools-2026.12.25-2-windows-x64.zip",
+    "sha256": "4253ab5e4be52496a9557f2a0bb0e082ca06d46d1e17b6fc9c34249617ac157f",
+    "size": 51895264
    },
    "files": {
     "ffmpeg": {
      "name": "ffmpeg.exe",
-     "sha256": "8c4ae7ef0eafb7181aa75d8f5fb1acbd7ceb06c526bb789eba8aeecadacb5223",
+     "sha256": "05d293b637f2e48a5c8453a72510484a082b4d7f718c965e95dda7bc25cf619b",
      "size": 26840064
     },
     "ffprobe": {
      "name": "ffprobe.exe",
-     "sha256": "c9afc1b109e015491f5439a63815f2cbb001800a8717a5d0020bb3b15440ec2f",
+     "sha256": "1cac154e801c86e098c7d7d3480815de1742b5220cb6b8bfa64651c2ae033a92",
      "size": 26629120
     },
     "mkvextract": {

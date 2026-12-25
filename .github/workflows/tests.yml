@@ -6,11 +6,13 @@ name: Tests
 #
 #   checks   compile, version check (scripts/bump_version.py --check), pyflakes on the core, the tests and the tool set
 #            scripts (scripts/tools), shellcheck on their shell scripts
-#   core     tests/core t01–t09, t13 + regression: Ubuntu 24.04, Python 3.12 with Tk 8.6 under xvfb, FFmpeg and
-#            MKVToolNix from apt (the same environment as the Docker test runner and the development cloud)
+#   core     tests/core t01–t09, t13 + regression on the tool set of this version: Ubuntu 24.04, Python 3.12 with Tk
+#            8.6 under xvfb (the same environment as the Docker test runner and the development cloud)
+#   system   the measuring and reading tests with FFmpeg and MKVToolNix from apt – for people who use their own tools
 #   windows  the platform of the desktop app: Windows, Python 3.10, files checked out with CRLF line endings;
-#            compile, version check, t01, t02, t04, t07, t08 and t13 (FFmpeg and MKVToolNix from Chocolatey, newer
-#            than on Linux)
+#            compile, version check, t01, t02, t04, t07, t08 and t13 on the tool set
+#
+# FFmpeg from apt / Chocolatey makes the synthetic media (the tool set has no video encoders).
 #
 # t13 downloads the published tool set of this version and tries it on both systems.
 #
@@ -104,7 +106,7 @@ jobs:
           ffmpeg -hide_banner -version | head -1
           mkvmerge --version
 
-      - name: Core tests
+      - name: Core tests (tool set)
         run: xvfb-run -a python tests/core/run_all.py --work "$RUNNER_TEMP/tw"
 
       - name: Summary
@@ -122,6 +124,61 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: core-tests-linux
+          path: |
+            ${{ runner.temp }}/tw/souhrn.txt
+            ${{ runner.temp }}/tw/t*.txt
+            ${{ runner.temp }}/tw/t*.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  system:
+    name: Tests with system tools (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # Full history: the tests compare the core with the frozen desktop app 0.35.0-dev.1 (git show f0211a2)
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install FFmpeg, MKVToolNix and Python
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg mkvtoolnix python3-tk python3-venv
+
+      - name: Python environment
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --disable-pip-version-check -r tests/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Versions of the tools
+        run: |
+          python -c "import sys, tkinter, numpy, scipy; print('Python', sys.version.split()[0], '| Tk', tkinter.TkVersion, '| numpy', numpy.__version__, '| scipy', scipy.__version__)"
+          ffmpeg -hide_banner -version | head -1
+          mkvmerge --version
+
+      - name: Core tests t01, t02, t04, t07, t08, t09 (tools from PATH)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --tools path --only t01,t02,t04,t07,t08,t09
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Tests with system tools (Linux)"
+            echo '```text'
+            cat "$RUNNER_TEMP/tw/souhrn.txt" 2>/dev/null || echo "No summary - the run did not finish."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the output of the tests
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: core-tests-system-tools
           path: |
             ${{ runner.temp }}/tw/souhrn.txt
             ${{ runner.temp }}/tw/t*.txt
@@ -173,7 +230,7 @@ jobs:
           python -B -m compileall -q trackforge_core tests
           python scripts/bump_version.py --check
 
-      - name: Core tests t01, t02, t04, t07, t08, t13
+      - name: Core tests t01, t02, t04, t07, t08, t13 (tool set)
         run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04,t07,t08,t13
 
       - name: Summary

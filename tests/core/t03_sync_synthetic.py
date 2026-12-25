@@ -51,10 +51,11 @@ def tracks_of(path):
 
 
 def first_pts(path, idx):
+    # JSON: newer FFprobe adds side data (Skip Samples) to the csv line
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", str(idx), "-show_packets", "-read_intervals", "%+#1",
-                          "-show_entries", "packet=pts_time", "-of", "csv=p=0", path], capture_output=True, text=True).stdout
-    vals = [ln.strip().strip(",") for ln in out.splitlines() if ln.strip()]
-    return float(vals[0]) if vals else 0.0
+                          "-show_entries", "packet=pts_time", "-of", "json", path], capture_output=True, text=True).stdout
+    packets = json.loads(out).get("packets") or []
+    return float(packets[0]["pts_time"]) if packets else None
 
 
 def exact_delay(good, bad, delay_src, speed):

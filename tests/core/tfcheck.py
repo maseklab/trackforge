@@ -132,6 +132,12 @@ def make_app(suite, log=None):
     return app
 
 
+def media_env():
+    """Environment for the generators of synthetic media: FFmpeg with video encoders (run_all.py keeps the original PATH
+    in TF_MEDIA_PATH when the tests themselves run on the tool set)."""
+    return dict(os.environ, PATH=os.environ.get("TF_MEDIA_PATH") or os.environ.get("PATH", ""))
+
+
 def _media_version(d):
     try:
         with open(os.path.join(d, "media_version.txt"), encoding="utf-8") as fh:
@@ -145,7 +151,7 @@ def ensure_sync_media(work):
     d = os.path.join(work, "sync")
     want = "2"
     if not os.path.exists(os.path.join(d, "bad_cut.mkv")) or _media_version(d) != want:
-        subprocess.run([sys.executable, os.path.join(SYNTH, "make_media.py"), d], check=True)
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_media.py"), d], check=True, env=media_env())
     return d
 
 
@@ -153,7 +159,7 @@ def ensure_measure_media(work):
     """Synthetic pairs of make_measure_media.py (measurement of 0.35.0-dev.3); another MEDIA_VERSION is built again."""
     d = os.path.join(work, "measure")
     if not os.path.exists(os.path.join(d, "late_good.mkv")) or _media_version(d) != "2":
-        subprocess.run([sys.executable, os.path.join(SYNTH, "make_measure_media.py"), d], check=True)
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_measure_media.py"), d], check=True, env=media_env())
     return d
 
 
@@ -161,14 +167,14 @@ def ensure_control_media(work):
     """Synthetic files of make_control_media.py (the control track of shifted DTS cores)."""
     d = os.path.join(work, "control")
     if not os.path.exists(os.path.join(d, "w_hdgap.mkv")) or _media_version(d) != "1":
-        subprocess.run([sys.executable, os.path.join(SYNTH, "make_control_media.py"), d], check=True)
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_control_media.py"), d], check=True, env=media_env())
     return d
 
 
 def ensure_roles_media(work):
     d = os.path.join(work, "roles")
     if not os.path.exists(os.path.join(d, "roles.mkv")):
-        subprocess.run([sys.executable, os.path.join(SYNTH, "make_roles_media.py"), d], check=True,
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_roles_media.py"), d], check=True, env=media_env(),
                        stdout=subprocess.DEVNULL)
     return d
 
@@ -176,7 +182,7 @@ def ensure_roles_media(work):
 def ensure_dts_media(work, sample):
     d = os.path.join(work, "dts")
     if not os.path.exists(os.path.join(d, "shifted_gap.mkv")) or _media_version(d) != "3":   # an older set is built again
-        subprocess.run([sys.executable, os.path.join(SYNTH, "make_dts_media.py"), sample, d], check=True,
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_dts_media.py"), sample, d], check=True, env=media_env(),
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return d
 
