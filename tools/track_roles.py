@@ -27,13 +27,13 @@ from trackforge_core.context import Cancelled, Ctx, Tools  # noqa: E402
 from trackforge_core.dts import list_media  # noqa: E402
 from trackforge_core.roles import analyze_file  # noqa: E402
 from trackforge_core.texts import ROLE_TEXT, confidence_text, reason_text  # noqa: E402
+from trackforge_core.toolset import find_tools  # noqa: E402
 
 ROLE_TEXT_CS = ROLE_TEXT["cs"]
 
 
 def _find(name):
-    tools = Tools.find()
-    p = getattr(tools, name)
+    p = getattr(find_tools()[0], name)       # sada TrackForge, když je stažená, jinak PATH
     if os.path.isabs(p):
         return p
     for c in (rf"C:\Program Files\ffmpeg\bin\{name}.exe", rf"C:\ffmpeg\bin\{name}.exe", rf"C:\Program Files\MKVToolNix\{name}.exe"):

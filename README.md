@@ -57,7 +57,12 @@ fixed and renamed; the version numbers continue from it, so the first TrackForge
 | **[MKVToolNix](https://mkvtoolnix.download/)** 57+ (`mkvmerge`, `mkvextract`, `mkvpropedit`) | mux, track extraction, flags and tags |
 | Java + [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) | optional, only a fallback for forced PGS subtitles |
 
-The desktop app is made for Windows; the tool paths are set in the app.
+You do not have to install FFmpeg and MKVToolNix: the desktop app downloads its own tested set on the first start (about
+50 MB, once for every set; Windows x64, Linux x64 and ARM64). Every version of TrackForge uses one exact set, so the
+results are the same everywhere. The download can be switched off, the set can be loaded from a file, and your own
+FFmpeg and MKVToolNix can be used instead (Settings tab).
+
+The desktop app is made for Windows.
 
 ## Documentation
 
@@ -67,8 +72,9 @@ The desktop app is made for Windows; the tool paths are set in the app.
 
 ## Privacy
 
-TrackForge has **no telemetry** and does not connect to the internet. It works only with the files you choose; a sync
-never modifies the source movies – the result is always a new file.
+TrackForge has **no telemetry**. The only thing it downloads is its tool set (FFmpeg, MKVToolNix) from the releases of
+this repository on GitHub; this can be switched off. It works only with the files you choose; a sync never modifies the
+source movies – the result is always a new file.
 
 ## Roadmap
 
@@ -95,9 +101,9 @@ Security problems please report privately – see [SECURITY.md](SECURITY.md).
 The software is provided **"as is"**, without warranty of any kind. Use it at your own risk; always check the results
 before deleting the originals. The author is not liable for data loss or damaged files.
 
-The TrackForge program does not include any third-party tools – it calls FFmpeg and MKVToolNix installed on your
-computer. This repository also publishes a tested set of these two tools for Windows and Linux (pre-releases
-`tools-YYYY.MM.DD`), together with their source code and licenses. The tools remain the property of their authors and are
+The TrackForge program does not include any third-party tools. It calls FFmpeg and MKVToolNix – the tested set for
+Windows and Linux that this repository publishes (pre-releases `tools-YYYY.MM.DD`, together with the source code and
+licenses) and the app downloads, or your own installation. The tools remain the property of their authors and are
 covered by their own licenses:
 
 - [FFmpeg / FFprobe](https://ffmpeg.org/) – LGPL-2.1+ or GPL-2.0+ (depends on the build)

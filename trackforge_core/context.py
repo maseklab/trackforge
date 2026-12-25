@@ -5,6 +5,7 @@ HB Cluster) passes the tool paths and callbacks in a Ctx object.
 """
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -47,6 +48,32 @@ class Tools:
 
     def to_dict(self):
         return asdict(self)
+
+
+def _own_group():
+    """Linux: a tool gets its own process group. MKVToolNix of the tool set is packed in a small starter that runs the
+    program as its child, and stopping only the starter would leave the program writing on."""
+    return {"start_new_session": True} if os.name == "posix" else {}
+
+
+def _stop(proc):
+    """Stops a tool together with its children. MKVToolNix on Linux politely first, so that its starter removes the files
+    it unpacked; the rest at once."""
+    if os.name != "posix":
+        proc.kill()
+        return
+    if os.path.basename(str(proc.args[0])).startswith("mkv"):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            end = time.time() + 2.0
+            while proc.poll() is None and time.time() < end:
+                time.sleep(0.02)
+        except OSError:
+            pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)             # also a child that outlived its starter
+    except OSError:
+        pass
 
 
 def ok_codes_for(cmd):
@@ -97,7 +124,7 @@ class Ctx:
             procs = list(self._procs)
         for p in procs:
             try:
-                p.kill()
+                _stop(p)
             except Exception:
                 pass
 
@@ -124,7 +151,8 @@ class Ctx:
         """Runs a tool like the desktop app's run_cancellable: cancel kills it, a bad return code raises ToolError.
         Returns stdout (str when text=True, else bytes)."""
         self.check()
-        kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags)
+        kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags,
+                  **_own_group())
         if text:
             kw.update(text=True, encoding="utf-8", errors="ignore")
         proc = subprocess.Popen(cmd, **kw)
@@ -134,7 +162,7 @@ class Ctx:
         try:
             while True:
                 if self.cancelled():
-                    proc.kill()
+                    _stop(proc)
                     proc.communicate()
                     raise Cancelled()
                 try:
@@ -142,7 +170,7 @@ class Ctx:
                     break
                 except subprocess.TimeoutExpired:
                     if timeout and time.time() - started > timeout:
-                        proc.kill()
+                        _stop(proc)
                         out, err = proc.communicate()
                         raise ToolError(-9, "timeout")
         finally:
@@ -161,14 +189,15 @@ class Ctx:
         """Like subprocess.run(capture_output=True), but cancellable. Returns (returncode, stdout bytes, stderr bytes)
         and never raises ToolError – for callers that judge the result themselves (as the desktop app did)."""
         self.check()
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags,
+                                **_own_group())
         with self._lock:
             self._procs.add(proc)
         started = time.time()
         try:
             while True:
                 if self.cancelled():
-                    proc.kill()
+                    _stop(proc)
                     proc.communicate()
                     raise Cancelled()
                 try:
@@ -176,7 +205,7 @@ class Ctx:
                     break
                 except subprocess.TimeoutExpired:
                     if timeout and time.time() - started > timeout:
-                        proc.kill()
+                        _stop(proc)
                         out, err = proc.communicate()
                         return -9, out, err
         finally:

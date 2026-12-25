@@ -28,6 +28,8 @@ python -m trackforge_core [volby] <příkaz> ...
   dts verify CESTA...                   jádra DTS: úplný důkaz a kontrolní stopa u posunutého jádra (čte celé soubory)
   dts merge CESTA... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
                                         jádra DTS: odebrat samostatné jádro po důkazu a kontrole
+  tools status                          je sada nástrojů této verze na disku? (nikam se nepřipojuje)
+  tools install [--file ARCHIV]         stáhne sadu nástrojů (nebo ji vezme ze souboru), ověří ji a přepne na ni
 
 solve / verify:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprobe), jinak se vyberou samy
                  --rule                         anchors (výchozí) nebo legacy (8 oken po 40 s jako do 0.35.0-dev.2)
@@ -36,12 +38,16 @@ solve / verify:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprob
                                                 proti přidávané); výchozí všechny zvukové stopy DOBRÉHO
                  --no-fps                       nepoužít snímkování videí (solve)
 roles / dts:     --no-recursive                 jinak se ve složkách hledají .mkv i v podsložkách
-Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak PATH)
+Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak sada nástrojů,
+                                                jinak PATH)
+                 --tools auto|set|path          které nástroje: sada, když je stažená / jen sada / nikdy sada
+                 --tools-dir SLOŽKA             složka se sadami nástrojů
                  --lang cs|en (textová pole), --progress (procenta na stderr), --pretty, --out SOUBOR,
                  --temp SLOŽKA, --workers N
 ```
 
-Soubory zapisuje jen `dts merge`, všechny ostatní příkazy jen čtou.
+Filmy zapisuje jen `dts merge`; `tools install` zapisuje jen do složky se sadami nástrojů; všechny ostatní příkazy jen
+čtou.
 
 **Výstup je vždy jeden objekt JSON** na stdout (UTF-8), i po chybě:
 
@@ -50,9 +56,27 @@ Soubory zapisuje jen `dts merge`, všechny ostatní příkazy jen čtou.
 | `tool`, `version`, `schema`, `command` | `trackforge_core`, verze jádra, verze tohoto formátu (zvyšuje se jen při nekompatibilní změně), příkaz |
 | `ok` | `true` = příkaz proběhl (odmítnutí jako `refused_cut` je normální výsledek); `false` = chyba |
 | `error` | když je `ok` `false`: `code` (`not_found` = zadaný soubor nebo složka neexistuje, `cancelled`, `unexpected` nebo druh chyby: `ToolError`, `ProbeError`, `ValueError`, `OSError`…) a `message` |
+| `tools` | které nástroje se použily: `source` (`set`, `own`), `set`, `wanted` (sada této verze), `verified` (`true`, jen když je všech pět programů ze sady této verze) a `versions` – verze programů |
 | `events` | `solve` a `verify`: průběh měření jako kódy a čísla (viz níže) |
 
 **Návratový kód:** 0 = příkaz proběhl, 1 = chyba, 2 = chybné argumenty, 130 = zrušeno (Ctrl+C zastaví i běžící nástroj).
+
+### `tools`
+
+Každá verze jádra má přesně danou jednu sadu nástrojů (`trackforge_core/toolset.json`): FFmpeg, FFprobe, `mkvmerge`,
+`mkvextract` a `mkvpropedit`, sestavené a vyzkoušené v tomto repozitáři. `install` stáhne archiv pro daný systém, ověří
+SHA-256 archivu i každého programu, nechá všech pět programů udělat malou zkušební práci a teprve pak na sadu přepne.
+Když cokoli selže, nic se nezmění a zůstane poslední funkční sada. Na disku zůstávají dvě nejnovější sady.
+
+`toolset`: `state` (`ready` = sada této verze, `older` = jen poslední funkční sada, `missing`, `unsupported` = pro tento
+systém sada není), `wanted`, `set`, `dir`, `root`, `versions`, `tools` (cesty). Kódy chyb: `toolset_platform`,
+`toolset_network`, `toolset_checksum`, `toolset_file` (zadaný soubor není sada této verze), `toolset_archive`,
+`toolset_trial` (nové programy se nespustily), `toolset_space`, `toolset_disk`, `toolset_missing` (`--tools set` bez
+sady).
+
+Složka: `%LOCALAPPDATA%\TrackForge\tools`, na Linuxu `~/.local/share/trackforge/tools`; jiná přes `--tools-dir` nebo
+proměnnou `TRACKFORGE_TOOLS_DIR`. Bez internetu stačí zkopírovat archiv `tf-tools-…` z vydání a použít
+`tools install --file`.
 
 ### `probe`
 

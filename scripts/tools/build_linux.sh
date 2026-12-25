@@ -180,9 +180,11 @@ if [ "${#DYN_BINS[@]}" -gt 0 ]; then
   fetch "$STATICX_URL" "$DL/$SX_TAR" --sha256 "$STATICX_SHA256"
   python3 -m venv "$WORK/sx"
   run_logged staticx-install "$WORK/sx/bin/pip" install --disable-pip-version-check "$DL/$SX_TAR"
+  # --no-compress: zabalený program se při každém spuštění rozbaluje. S kompresí to trvá 1,5 s, bez ní 0,1 s – mkvmerge -J
+  # se spouští pro každý soubor knihovny. Archiv sady (xz) je skoro stejně velký.
   for p in "${DYN_BINS[@]}"; do
     t="$(basename "$p")"
-    run_logged "staticx-$t" "$WORK/sx/bin/staticx" "$p" "$BIN/$t"
+    run_logged "staticx-$t" "$WORK/sx/bin/staticx" --no-compress "$p" "$BIN/$t"
     chmod 755 "$BIN/$t"
   done
   # Zabalené binárky musí jít spustit a hlásit správnou verzi

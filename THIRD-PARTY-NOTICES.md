@@ -1,8 +1,8 @@
 # Third-party software
 
 TrackForge is released under the [MIT License](LICENSE). The program itself does not include any third-party program: it
-calls the tools below, installed on your computer, and uses the listed Python libraries. Separately, this repository
-publishes a set of these tools (see [Tool sets](#tool-sets)). Each component remains the property of its authors and is
+calls the tools below and uses the listed Python libraries. The tools are either the set that this repository publishes
+separately and the app downloads (see [Tool sets](#tool-sets)), or your own installation. Each component remains the property of its authors and is
 covered by its own license.
 
 TrackForge is an independent project. It is **not affiliated with, endorsed by or sponsored by** the FFmpeg or

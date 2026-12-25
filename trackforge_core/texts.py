@@ -379,3 +379,48 @@ def dts_shift_text(shift_ms, lang="cs"):
     if _lang(lang) == "cs":
         return f"o {num.replace('.', ',')} ms " + ("později" if shift_ms > 0 else "dřív")
     return f"{num} ms " + ("later" if shift_ms > 0 else "earlier")
+
+
+# ---------------------------------------------------------------------------------------------------
+# The tool set (trackforge_core.toolset)
+
+_TOOLSET_STEP = {
+    "cs": {"download": "stahuji", "check": "ověřuji kontrolní součet", "unpack": "rozbaluji", "trial": "zkouším spustit"},
+    "en": {"download": "downloading", "check": "checking the SHA-256", "unpack": "unpacking", "trial": "starting for a trial"},
+}
+
+_TOOLSET_ERROR = {
+    "cs": {
+        "platform": "pro tento systém sada není, použijte vlastní FFmpeg a MKVToolNix",
+        "network": "sadu se nepodařilo stáhnout",
+        "checksum": "stažený soubor je poškozený nebo jiný (nesedí kontrolní součet), nic se nezměnilo",
+        "file": "soubor není sada nástrojů této verze TrackForge pro tento systém",
+        "archive": "archiv sady nejde rozbalit",
+        "trial": "nové nástroje se nepodařilo spustit, nic se nezměnilo",
+        "space": "na disku není dost místa, potřeba je aspoň",
+        "disk": "chyba při zápisu na disk",
+        "missing": "sada nástrojů není nainstalovaná (tools install)",
+    },
+    "en": {
+        "platform": "there is no set for this system, use your own FFmpeg and MKVToolNix",
+        "network": "the set could not be downloaded",
+        "checksum": "the downloaded file is damaged or different (SHA-256 does not match), nothing has changed",
+        "file": "the file is not the tool set of this version of TrackForge for this system",
+        "archive": "the archive of the set cannot be unpacked",
+        "trial": "the new tools did not start, nothing has changed",
+        "space": "not enough space on the disk, needed at least",
+        "disk": "error while writing to the disk",
+        "missing": "the tool set is not installed (tools install)",
+    },
+}
+
+
+def toolset_step(code, lang="cs"):
+    return _TOOLSET_STEP[lang].get(code, code)
+
+
+def toolset_error(code, detail="", lang="cs"):
+    text = _TOOLSET_ERROR[lang].get(code, code)
+    if not detail:
+        return text
+    return f"{text} {detail}" if code == "space" else f"{text} ({detail})"

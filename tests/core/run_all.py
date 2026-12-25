@@ -1,4 +1,4 @@
-"""Runs all tests of the core (t01–t09) and the regression of the desktop app on the synthetic set.
+"""Runs all tests of the core (t01–t09, t13) and the regression of the desktop app on the synthetic set.
 
   python tests/core/run_all.py --work <folder> [--ref legacy_0.35.0-dev.1.py] [--dts-sample sample.dts] [--only t01,t03]
 
@@ -16,7 +16,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_probe", "t05_dts", "t06_gui_smoke",
-         "t07_measure", "t08_control", "t09_fallback"]
+         "t07_measure", "t08_control", "t09_fallback", "t13_toolset"]
 
 
 def main():
@@ -63,7 +63,7 @@ def main():
                 reg_ok = reg_ok and r.returncode == 0 and "== after" in r.stdout
         r = subprocess.run([sys.executable, "-B", "-m", "py_compile"] + [os.path.join(REPO, p) for p in (
             "legacy/TrackForge.py", "tools/check_dub_sync.py", "tools/fix_dub_sync.py", "tools/mkv_tags.py", "tools/sub_roles.py",
-            "tools/track_roles.py", "scripts/bump_version.py")], capture_output=True, text=True)
+            "tools/track_roles.py", "scripts/bump_version.py", "scripts/pin_tools.py")], capture_output=True, text=True)
         reg_ok = reg_ok and r.returncode == 0
         line = f"regrese rc={0 if reg_ok else 1} | čistič (dedup, junk) na umělé sadě, kompilace nástrojů t={time.time() - t0:.0f}s"
         print(line)

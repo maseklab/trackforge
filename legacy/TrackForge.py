@@ -45,6 +45,7 @@ try:
     from trackforge_core import roles as tfc_roles
     from trackforge_core import sync as tfc_sync
     from trackforge_core import texts as tfc_texts
+    from trackforge_core import toolset as tfc_toolset
     from trackforge_core.context import Cancelled as CoreCancelled
     from trackforge_core.context import Ctx as CoreCtx
     from trackforge_core.context import Tools as CoreTools
@@ -1271,12 +1272,21 @@ class TrackForgeApp:
         self.current_proc = None
         self.last_radar_debug = None
 
-        # --- Cesty k nástrojům ---
+        # --- Cesty k nástrojům, které se právě používají (sada TrackForge, nebo vlastní – viz tools_apply) ---
         self.ffmpeg_var = tk.StringVar()
         self.ffprobe_var = tk.StringVar()
         self.mkvmerge_var = tk.StringVar()
         self.mkvextract_var = tk.StringVar()
         self.mkvpropedit_var = tk.StringVar()
+        # Vlastní nástroje uživatele (Nastavení, uložené v konfiguraci) a volba, co se má používat
+        self.own_tool_vars = {name: tk.StringVar() for name in tfc_toolset.NAMES}
+        self.tools_mode = tk.StringVar(value="set")       # set = sada TrackForge, own = vlastní cesty
+        self.tools_auto = tk.BooleanVar(value=True)       # chybějící sadu stáhnout bez ptaní
+        self.tools_root = tfc_toolset.default_root()
+        self.tools_status = None                          # poslední stav sady (toolset.Status)
+        self.tools_source = "own"                         # odkud jsou právě používané cesty (set / own)
+        self.tools_installing = False
+        self.tools_stop = False
         self.bdsup2sub_var = tk.StringVar(value=r"D:\BDSup2Sub.jar")
         self.temp_dir_var = tk.StringVar(value=os.path.join(tempfile.gettempdir(), "MKV_SUITE_TEMP"))
 
@@ -1321,40 +1331,186 @@ class TrackForgeApp:
 
         self.auto_detect_tools()
         self.load_config()
+        self.tools_apply()
+        for name, var in self.own_tool_vars.items():
+            var.trace_add("write", lambda *_a, n=name: self.tools_own_changed(n))
 
         self.build_ui()
+        self.root.after(300, self.tools_startup)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # =========================================================================
     # KONFIGURACE A NÁSTROJE
     # =========================================================================
     def auto_detect_tools(self):
-        ff = shutil.which("ffmpeg")
-        fp = shutil.which("ffprobe")
-        mm = shutil.which("mkvmerge")
-        me = shutil.which("mkvextract")
-        mp = shutil.which("mkvpropedit")
-
-        if ff: self.ffmpeg_var.set(ff)
-        if fp: self.ffprobe_var.set(fp)
-
+        """Vlastní nástroje, dokud si je uživatel nenastaví: z PATH, MKVToolNix i z obvyklé složky."""
         default_mkv_dir = r"C:\Program Files\MKVToolNix"
-        if mm:
-            self.mkvmerge_var.set(mm)
-        elif os.path.exists(os.path.join(default_mkv_dir, "mkvmerge.exe")):
-            self.mkvmerge_var.set(os.path.join(default_mkv_dir, "mkvmerge.exe"))
+        own = self.own_tool_vars
+        for name in ("ffmpeg", "ffprobe", "mkvmerge"):
+            own[name].set(shutil.which(name) or "")
+        if not own["mkvmerge"].get() and os.path.exists(os.path.join(default_mkv_dir, "mkvmerge.exe")):
+            own["mkvmerge"].set(os.path.join(default_mkv_dir, "mkvmerge.exe"))
+        mkv_base = os.path.dirname(own["mkvmerge"].get()) if own["mkvmerge"].get() else default_mkv_dir
+        for name in ("mkvextract", "mkvpropedit"):
+            near = os.path.join(mkv_base, name + ".exe")
+            own[name].set(shutil.which(name) or (near if os.path.exists(near) else ""))
 
-        mkv_base = os.path.dirname(self.mkvmerge_var.get()) if self.mkvmerge_var.get() else default_mkv_dir
+    # --- Sada nástrojů TrackForge (trackforge_core.toolset): každá verze programu má svou přesně danou sadu ---
+    def tools_active_vars(self):
+        return {"ffmpeg": self.ffmpeg_var, "ffprobe": self.ffprobe_var, "mkvmerge": self.mkvmerge_var,
+                "mkvextract": self.mkvextract_var, "mkvpropedit": self.mkvpropedit_var}
 
-        if me:
-            self.mkvextract_var.set(me)
-        elif os.path.exists(os.path.join(mkv_base, "mkvextract.exe")):
-            self.mkvextract_var.set(os.path.join(mkv_base, "mkvextract.exe"))
+    def tools_apply(self):
+        """Nastaví cesty, které se budou používat: sada TrackForge (i starší, když ta správná ještě není), jinak
+        vlastní nástroje. Volá se jen mimo běžící úlohu – jedna úloha má celá proběhnout na stejných nástrojích."""
+        try:
+            self.tools_status = tfc_toolset.status(self.tools_root)
+        except Exception as e:
+            self.tools_status = None
+            if hasattr(self, "console"):
+                self.log(f"⚠️ Sadu nástrojů nejde přečíst: {e}")
+        st = self.tools_status
+        if self.tools_mode.get() == "set" and st is not None and st.usable:
+            self.tools_source = "set"
+            paths = st.tools.to_dict()
+        else:
+            self.tools_source = "own"
+            paths = {n: v.get().strip() for n, v in self.own_tool_vars.items()}
+        for name, var in self.tools_active_vars().items():
+            var.set(paths[name])
+        if hasattr(self, "lbl_tools"):
+            self.lbl_tools.config(text=self.tools_text())
 
-        if mp:
-            self.mkvpropedit_var.set(mp)
-        elif os.path.exists(os.path.join(mkv_base, "mkvpropedit.exe")):
-            self.mkvpropedit_var.set(os.path.join(mkv_base, "mkvpropedit.exe"))
+    def tools_own_changed(self, name):
+        if self.tools_source == "own":
+            self.tools_active_vars()[name].set(self.own_tool_vars[name].get().strip())
+
+    def tools_text(self, versions=None):
+        """Jedna věta o právě používaných nástrojích (do logu a do Nastavení)."""
+        st = self.tools_status
+        if self.tools_source == "set":
+            v = f"{st.set} (FFmpeg {st.versions.get('ffmpeg')}, MKVToolNix {st.versions.get('mkvtoolnix')})"
+            if st.state == "ready":
+                return f"✅ Nástroje: sada {v} – ověřená, patří k této verzi TrackForge."
+            return (f"⚠️ Nástroje: starší sada {v}. K této verzi patří {st.wanted}, výsledky se můžou nepatrně lišit.")
+        missing = [n for n, v in self.own_tool_vars.items() if not (os.path.isfile(v.get().strip()) or shutil.which(v.get().strip() or n))]
+        if missing:
+            return f"❌ Nástroje: chybí {', '.join(missing)}. Stáhněte sadu TrackForge, nebo zadejte vlastní cesty v Nastavení."
+        ver = f" (FFmpeg {versions.get('ffmpeg') or '?'}, MKVToolNix {versions.get('mkvmerge') or '?'})" if versions else ""
+        why = "" if self.tools_mode.get() == "own" else " Sada TrackForge zatím není stažená."
+        return f"⚠️ Nástroje: vaše vlastní{ver} – neověřené, výsledky se můžou nepatrně lišit.{why}"
+
+    def tools_log_state(self):
+        """Zapíše do logu, na čem se počítá. Verze vlastních nástrojů se zjišťují spuštěním, proto ve vlákně."""
+        if self.tools_source == "set":
+            self.log(self.tools_text())
+            return
+        cur = CoreTools(**{n: v.get() or n for n, v in self.tools_active_vars().items()})
+
+        def _ask():
+            vers = tfc_toolset.describe(cur)["versions"]
+
+            def _show():
+                text = self.tools_text(vers)
+                self.lbl_tools.config(text=text)
+                self.log(text)
+            if self.tools_source == "own":
+                self.root.after(0, _show)
+        threading.Thread(target=_ask, name="tf-tools-version", daemon=True).start()
+
+    def tools_startup(self):
+        self.tools_log_state()
+        if self.tools_mode.get() == "set" and self.tools_auto.get():
+            self.tools_install()
+
+    @staticmethod
+    def tools_job_running():
+        """Běží nějaká úloha? Každá běží ve vlastním vlákně; vlákna nástrojů se nepočítají."""
+        return any(t is not threading.main_thread() and t.is_alive() and not t.name.startswith("tf-tools")
+                   for t in threading.enumerate())
+
+    def tools_switch_when_idle(self, told=False):
+        """Přepnutí cest až po doběhnutí úlohy."""
+        if self.tools_job_running():
+            if not told:
+                self.log("🧰 Na nové nástroje přepnu, až doběhne právě běžící úloha.")
+            self.root.after(1000, lambda: self.tools_switch_when_idle(True))
+            return
+        self.tools_apply()
+        self.tools_log_state()
+
+    def tools_install(self, archive=None, asked=False):
+        """Stáhne (nebo ze souboru načte) sadu této verze, ověří ji, zkusí spustit a přepne na ni. Při chybě zůstanou
+        dosavadní nástroje. asked = uživatel si o to řekl tlačítkem (odpověď i když není co dělat)."""
+        if self.tools_installing:
+            return
+        st = self.tools_status
+        if st is not None and st.state == "ready":
+            if asked:
+                self.log(f"✅ Sada {st.set} už je stažená a v pořádku.")
+            return
+        if st is not None and st.state == "unsupported":
+            if asked:
+                self.log(f"⚠️ {tfc_texts.toolset_error('platform')}.")
+            return
+        self.tools_installing, self.tools_stop = True, False
+        self.tools_show_progress("připravuji…")
+        self.log("🧰 " + (f"Načítám sadu nástrojů ze souboru {os.path.basename(archive)}." if archive else
+                         f"Stahuji sadu nástrojů {st.wanted if st else ''} (FFmpeg, MKVToolNix) z GitHubu. Zatím se používají "
+                         "dosavadní nástroje, pracovat můžete dál."))
+        last = [-1]
+
+        def _progress(x):
+            pct = int(x * 100)
+            if pct != last[0]:
+                last[0] = pct
+                self.root.after(0, lambda: self.tools_show_progress(f"stahuji {pct} %"))
+
+        def _worker():
+            err = None
+            try:
+                tfc_toolset.install(self.tools_root, archive=archive, cancel=lambda: self.tools_stop, progress=_progress,
+                                    on_step=lambda c: self.root.after(0, lambda: self.tools_show_progress(tfc_texts.toolset_step(c) + "…")))
+            except tfc_toolset.ToolsetError as e:
+                err = tfc_texts.toolset_error(e.code, e.detail)
+            except CoreCancelled:
+                err = "zrušeno"
+            except Exception as e:
+                err = f"{type(e).__name__}: {e}"
+
+            def _done():
+                self.tools_installing = False
+                self.tools_show_progress(None)
+                if err:
+                    self.log(f"⚠️ Sada nástrojů: {err}. Zůstávají dosavadní nástroje, znovu to jde zkusit v záložce "
+                             "Cesty a Nastavení.")
+                else:
+                    self.tools_switch_when_idle()
+            self.root.after(0, _done)
+        threading.Thread(target=_worker, name="tf-tools-install", daemon=True).start()
+
+    def tools_show_progress(self, text):
+        """Průběh stahování: řádek pod lištou (vidět v každé záložce) a tlačítka v Nastavení."""
+        if text:
+            self.lbl_tools_progress.config(text=f"🧰 Sada nástrojů: {text}")
+            self.lbl_tools_progress.pack(anchor="w", before=self.console)
+        else:
+            self.lbl_tools_progress.pack_forget()
+        self.btn_tools_get.config(state="disabled" if text else "normal")
+        self.btn_tools_file.config(state="disabled" if text else "normal")
+        self.btn_tools_stop.config(state="normal" if text else "disabled")
+
+    def tools_mode_changed(self):
+        self.save_config()
+        self.tools_switch_when_idle()
+        if self.tools_mode.get() == "set" and self.tools_auto.get():
+            self.tools_install()
+
+    def tools_from_file(self):
+        p = filedialog.askopenfilename(title="Archiv sady nástrojů (tf-tools-…)", parent=self.root,
+                                       filetypes=[("Sada nástrojů TrackForge", "*.zip *.xz"), ("Všechny soubory", "*.*")])
+        if p:
+            self.tools_install(archive=p, asked=True)
 
     def load_config(self):
         cfg_path = CONFIG_FILE if os.path.exists(CONFIG_FILE) else LEGACY_CONFIG_FILE
@@ -1362,11 +1518,12 @@ class TrackForgeApp:
             try:
                 with open(cfg_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                if data.get("ffmpeg") and os.path.exists(data["ffmpeg"]): self.ffmpeg_var.set(data["ffmpeg"])
-                if data.get("ffprobe") and os.path.exists(data["ffprobe"]): self.ffprobe_var.set(data["ffprobe"])
-                if data.get("mkvmerge") and os.path.exists(data["mkvmerge"]): self.mkvmerge_var.set(data["mkvmerge"])
-                if data.get("mkvextract") and os.path.exists(data["mkvextract"]): self.mkvextract_var.set(data["mkvextract"])
-                if data.get("mkvpropedit") and os.path.exists(data["mkvpropedit"]): self.mkvpropedit_var.set(data["mkvpropedit"])
+                for name, var in self.own_tool_vars.items():
+                    if data.get(name) and os.path.exists(data[name]):
+                        var.set(data[name])
+                if data.get("tools_mode") in ("set", "own"):
+                    self.tools_mode.set(data["tools_mode"])
+                self.tools_auto.set(bool(data.get("tools_auto", True)))
                 if data.get("bdsup2sub"): self.bdsup2sub_var.set(data["bdsup2sub"])
                 if data.get("temp_dir"): self.temp_dir_var.set(data["temp_dir"])
 
@@ -1410,11 +1567,9 @@ class TrackForgeApp:
 
     def save_config(self, *args):
         data = {
-            "ffmpeg": self.ffmpeg_var.get().strip(),
-            "ffprobe": self.ffprobe_var.get().strip(),
-            "mkvmerge": self.mkvmerge_var.get().strip(),
-            "mkvextract": self.mkvextract_var.get().strip(),
-            "mkvpropedit": self.mkvpropedit_var.get().strip(),
+            **{name: var.get().strip() for name, var in self.own_tool_vars.items()},
+            "tools_mode": self.tools_mode.get(),
+            "tools_auto": self.tools_auto.get(),
             "bdsup2sub": self.bdsup2sub_var.get().strip(),
             "temp_dir": self.temp_dir_var.get().strip(),
             "default_flag_mode": self.default_flag_mode.get(),
@@ -1456,6 +1611,7 @@ class TrackForgeApp:
 
     def on_close(self):
         self.save_config()
+        self.tools_stop = True
         self.cancel_sync()
         self.root.destroy()
 
@@ -2178,6 +2334,7 @@ class TrackForgeApp:
         tk.Button(ctrl_bar, text="📈 Zobrazit graf posledního skenu", command=self.show_radar_graph, bg="#e6ccff", font=("Arial", 8, "bold")).pack(side="right", padx=5)
         tk.Button(ctrl_bar, text="🗑️ Vyčistit log", command=self.clear_log, font=("Arial", 8)).pack(side="right", padx=5)
 
+        self.lbl_tools_progress = tk.Label(bottom_frame, fg="#1f5f8b", font=("Arial", 9))
         self.console = ScrolledText(bottom_frame, height=10, bg="#121212", fg="#00ff66", font=("Consolas", 9), state=tk.DISABLED)
         self.console.pack(fill="both", expand=True, pady=2)
 
@@ -4840,29 +4997,48 @@ class TrackForgeApp:
     # ZÁLOŽKA 10: CESTY A NASTAVENÍ
     # -------------------------------------------------------------------------
     def build_tab_settings(self):
-        fs = tk.LabelFrame(self.tab_settings, text="⚙️ Cesty k externím nástrojům (Automaticky ukládáno do trackforge_config.json)", font=("Arial", 10, "bold"), padx=15, pady=15)
-        fs.pack(fill="x", padx=15, pady=15)
+        ft = tk.LabelFrame(self.tab_settings, text="🧰 Nástroje FFmpeg a MKVToolNix", font=("Arial", 10, "bold"), padx=15, pady=8)
+        ft.pack(fill="x", padx=15, pady=(10, 5))
+        tk.Radiobutton(ft, text="Sada TrackForge (doporučeno) – přesné verze vyzkoušené s touto verzí programu, všude stejné výsledky",
+                       variable=self.tools_mode, value="set", command=self.tools_mode_changed).pack(anchor="w")
+        tk.Radiobutton(ft, text="Moje vlastní nástroje podle cest níže (neověřené)",
+                       variable=self.tools_mode, value="own", command=self.tools_mode_changed).pack(anchor="w")
+        tk.Checkbutton(ft, text="Chybějící sadu stáhnout automaticky z GitHubu (jednou pro každou sadu, asi 50 MB)",
+                       variable=self.tools_auto, command=self.save_config).pack(anchor="w")
+        self.lbl_tools = tk.Label(ft, text=self.tools_text(), justify="left", anchor="w", wraplength=1000)
+        self.lbl_tools.pack(anchor="w", pady=4)
+        r_t = tk.Frame(ft)
+        r_t.pack(anchor="w")
+        self.btn_tools_get = tk.Button(r_t, text="Stáhnout sadu", command=lambda: self.tools_install(asked=True))
+        self.btn_tools_get.pack(side="left", padx=(0, 5))
+        self.btn_tools_file = tk.Button(r_t, text="Načíst ze souboru…", command=self.tools_from_file)
+        self.btn_tools_file.pack(side="left", padx=5)
+        self.btn_tools_stop = tk.Button(r_t, text="Zrušit stahování", state="disabled", command=lambda: setattr(self, "tools_stop", True))
+        self.btn_tools_stop.pack(side="left", padx=5)
+
+        fs = tk.LabelFrame(self.tab_settings, text="⚙️ Vlastní cesty (Automaticky ukládáno do trackforge_config.json)", font=("Arial", 10, "bold"), padx=15, pady=6)
+        fs.pack(fill="x", padx=15, pady=5)
 
         items = [
-            ("FFmpeg spustitelný soubor:", self.ffmpeg_var, True),
-            ("FFprobe spustitelný soubor:", self.ffprobe_var, True),
-            ("MKVMerge (MKVToolNix):", self.mkvmerge_var, True),
-            ("MKVExtract (MKVToolNix):", self.mkvextract_var, True),
-            ("MKVPropEdit (MKVToolNix - In-Place čistič):", self.mkvpropedit_var, True),
+            ("FFmpeg spustitelný soubor:", self.own_tool_vars["ffmpeg"], True),
+            ("FFprobe spustitelný soubor:", self.own_tool_vars["ffprobe"], True),
+            ("MKVMerge (MKVToolNix):", self.own_tool_vars["mkvmerge"], True),
+            ("MKVExtract (MKVToolNix):", self.own_tool_vars["mkvextract"], True),
+            ("MKVPropEdit (MKVToolNix - In-Place čistič):", self.own_tool_vars["mkvpropedit"], True),
             ("Cesta k BDSup2Sub.jar (jen záloha, nepovinné):", self.bdsup2sub_var, True),
             ("Lokální TEMP složka (rychlý disk):", self.temp_dir_var, False)
         ]
 
         for row_idx, (label_txt, var, is_file) in enumerate(items):
-            tk.Label(fs, text=label_txt).grid(row=row_idx, column=0, sticky="e", padx=5, pady=5)
-            tk.Entry(fs, textvariable=var, width=70).grid(row=row_idx, column=1, padx=5, pady=5, sticky="ew")
+            tk.Label(fs, text=label_txt).grid(row=row_idx, column=0, sticky="e", padx=5, pady=2)
+            tk.Entry(fs, textvariable=var, width=70).grid(row=row_idx, column=1, padx=5, pady=2, sticky="ew")
             if is_file:
                 tk.Button(fs, text="Procházet...", command=lambda v=var: self.browse_file_into(v)).grid(row=row_idx, column=2, padx=5)
             else:
                 tk.Button(fs, text="Vybrat složku...", command=lambda v=var: self.browse_dir_into(v)).grid(row=row_idx, column=2, padx=5)
 
         fs.columnconfigure(1, weight=1)
-        tk.Button(fs, text="💾 Uložit nastavení nyní", command=self.save_config_with_feedback, bg="#d9edf7", font=("Arial", 10, "bold")).grid(row=len(items), column=1, pady=12)
+        tk.Button(fs, text="💾 Uložit nastavení nyní", command=self.save_config_with_feedback, bg="#d9edf7", font=("Arial", 10, "bold")).grid(row=len(items), column=1, pady=6)
 
         st = tk.LabelFrame(self.tab_settings, text="🎨 Moje zvyklosti pro výsledné MKV (pořadí stop, názvy, příznak Default)", font=("Arial", 10, "bold"), padx=15, pady=10)
         st.pack(fill="x", padx=15, pady=5)

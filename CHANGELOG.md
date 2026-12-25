@@ -42,6 +42,8 @@ project uses Semantic Versioning.
 - DTS cores: in a file with several cores only those that pass the proof are removed, and a core with the same sound but shifted in time is reported with the size of the shift and left in place.
 - Sync: every audio track added from the dub file is checked too – against the good file and against a kept track of the same language. A track that does not fit (shifted or cut) stops the result instead of being muxed out of sync.
 - DTS cores: when the separate core has the same sound as DTS-HD but at another time – shifted as a whole or only after a missing frame – TrackForge shows by how much and from where, and removes it only after a confirmation: a button at the file in the window, `--accept-shifted` on the command line; until then the file waits and nothing is written. DTS-HD is never moved. Another track of the same language (e.g. AC3) is compared with both as information, and a warning appears when the removal changes the timing you hear.
+- Own tool set: the desktop app downloads FFmpeg and MKVToolNix itself (built and tested in this repository, checked by SHA-256, started for a trial before use). Every version of TrackForge uses one exact set, so the results are the same everywhere. The last working set stays when a download fails; the download can be switched off, the set can be loaded from a file, and own tools can be used instead (paths from older settings are kept).
+- Command line: `tools status`, `tools install`, options `--tools` and `--tools-dir`; the JSON of every command says which tools and versions were used.
 
 ### Changed
 - The desktop app no longer needs SciPy: the core does the same computation with numpy. SciPy is only used by the tests (`tests/requirements.txt`).

@@ -53,10 +53,23 @@ SK_CODES = {"slo", "slk", "sk"}
 VERDICT_ORDER = ["K OPRAVĚ", "NEJISTÉ", "NELZE OVĚŘIT", "CHYBA", "SEDÍ", "BEZ CZ"]
 
 
+def tool_from_set(name):
+    """Nástroj ze sady TrackForge této verze, když je stažená (aplikací nebo „python -m trackforge_core tools install“)."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        from trackforge_core import toolset
+        st = toolset.status()
+        return getattr(st.tools, name) if st.state == "ready" else None
+    except Exception:
+        return None
+    finally:
+        sys.path.pop(0)
+
+
 def find_tool(name, explicit=None):
     if explicit:
         return explicit
-    found = shutil.which(name)
+    found = tool_from_set(name) or shutil.which(name)
     if found:
         return found
     here = os.path.dirname(os.path.abspath(__file__))

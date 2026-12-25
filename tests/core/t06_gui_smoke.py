@@ -4,10 +4,12 @@ a shifted core waits for a confirmation and is merged after the confirmation of 
 
 Linux: needs a display (xvfb-run). Windows: runs only with --gui (a window appears for a few seconds).
 Optionally saves screenshots (--shots folder, ImageMagick `import`)."""
+import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 from tfcheck import REPO, Checker, args, ensure_dts_media
@@ -45,6 +47,21 @@ def main():
     spec = importlib.util.spec_from_file_location("tf_gui_app", os.path.join(REPO, "legacy", "TrackForge.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # The tool set: an empty folder and no internet – the app must go on with the own tools (PATH). Another version of
+    # the state (set on the disk) is checked at the end.
+    os.environ["TRACKFORGE_TOOLS_DIR"] = os.path.join(a.work, "t06_toolset")
+    shutil.rmtree(os.environ["TRACKFORGE_TOOLS_DIR"], ignore_errors=True)
+    mod.CONFIG_FILE = os.path.join(a.work, "t06_config.json")
+    mod.LEGACY_CONFIG_FILE = os.path.join(a.work, "t06_config_old.json")
+    own_ffmpeg = shutil.which("ffmpeg")
+    with open(mod.CONFIG_FILE, "w", encoding="utf-8") as fh:      # settings as saved by 0.35.0-dev.4: only the paths
+        json.dump({"ffmpeg": own_ffmpeg, "ffprobe": shutil.which("ffprobe"), "style_enabled": False}, fh)
+    ts = mod.tfc_toolset
+
+    def no_internet(*x, **k):
+        k["on_step"]("download")
+        raise ts.ToolsetError("network", "test")
+    real_install, ts.install = ts.install, no_internet
     root = tk.Tk()
     errors = []
     root.report_callback_exception = lambda *e: errors.append(e)
@@ -146,6 +163,71 @@ def main():
         c.check("B9 the word 'svědek' is nowhere in the log or the dialogs", not any("svěd" in str(x).lower() for x in log + asked))
     else:
         c.skip("B1-B4 tab Jádra DTS", "no DTS-HD MA sample (--dts-sample)")
+    # --- the tool set in the window ---
+    text = "\n".join(log)
+    c.check("T1 no set and no internet: own tools stay in use, marked as not verified, the reason is in the log",
+            app.tools_source == "own" and app.ffmpeg_var.get() == own_ffmpeg and "neověřené" in text
+            and "sadu se nepodařilo stáhnout (test)" in text and "Zůstávají dosavadní nástroje" in text, text[-600:])
+    c.check("T2 settings of the older version: the paths are kept as the own choice, the set is preferred",
+            app.own_tool_vars["ffmpeg"].get() == own_ffmpeg and app.tools_mode.get() == "set" and app.tools_auto.get())
+    fake = {t: os.path.join(a.work, "t06_set", t) for t in ts.NAMES}
+    ready = ts.Status("ready", app.tools_root, "tools-test", "tools-test", a.work, {"ffmpeg": "9.9", "mkvtoolnix": "99.0"},
+                      mod.CoreTools(**fake))
+    state_now = {"st": app.tools_status}
+    real_status, ts.status = ts.status, lambda *x, **k: state_now["st"]
+
+    def fake_install(*x, **k):
+        state_now["st"] = ready
+        return ready
+    ts.install = fake_install
+    stop_job = threading.Event()
+    job = threading.Thread(target=stop_job.wait, name="job", daemon=True)
+    job.start()                                                    # a running job: the switch must wait for its end
+    seen = {}
+
+    def wait_for(cond, then, limit=60):
+        if cond() or limit <= 0:
+            then()
+        else:
+            root.after(100, lambda: wait_for(cond, then, limit - 1))
+
+    def during():
+        seen["during"] = (app.ffmpeg_var.get(), any("až doběhne" in x for x in log))
+        stop_job.set()
+        wait_for(lambda: app.tools_source == "set", after)
+
+    def after():
+        seen["after"] = (app.tools_source, app.ffmpeg_var.get(), app.mkvpropedit_var.get(), app.lbl_tools.cget("text"))
+        app.save_config()
+        with open(mod.CONFIG_FILE, encoding="utf-8") as fh:
+            seen["config"] = json.load(fh)
+        app.tools_mode.set("own")
+        app.tools_mode_changed()
+        wait_for(lambda: app.tools_source == "own", own)
+
+    def own():
+        app.own_tool_vars["ffmpeg"].set("/another/ffmpeg")
+        seen["own"] = (app.tools_source, app.ffmpeg_var.get())
+        app.own_tool_vars["ffmpeg"].set(own_ffmpeg)
+        app.notebook.select(app.tab_settings)
+        root.update()
+        shot("nastaveni.png")
+        root.quit()
+
+    app.tools_install(asked=True)
+    wait_for(lambda: any("až doběhne" in x for x in log), during)
+    root.mainloop()
+    c.check("T3 the set is ready during a job: the job keeps its tools, the switch waits", seen.get("during") == (own_ffmpeg, True),
+            str(seen.get("during")))
+    af = seen.get("after") or ("", "", "", "")
+    c.check("T4 after the job: all paths from the set, named in the window as verified", af[:3] == ("set", fake["ffmpeg"], fake["mkvpropedit"])
+            and "tools-test (FFmpeg 9.9, MKVToolNix 99.0) – ověřená" in af[3], str(af))
+    cfg = seen.get("config") or {}
+    c.check("T5 the settings keep the own paths (not the paths of the set)", cfg.get("ffmpeg") == own_ffmpeg
+            and cfg.get("tools_mode") == "set" and cfg.get("tools_auto") is True, str(cfg.get("ffmpeg")))
+    c.check("T6 choice of the own tools: back to the own paths, an edited path is used at once",
+            seen.get("own") == ("own", "/another/ffmpeg"), str(seen.get("own")))
+    ts.status, ts.install = real_status, real_install
     c.check("C1 no error in the window callbacks", not errors, str(errors[:1]))
     root.destroy()
     return c.done()

@@ -29,6 +29,8 @@ python -m trackforge_core [options] <command> ...
   dts verify PATH...                    DTS cores: full proof and the control track for a shifted core (reads whole files)
   dts merge PATH... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
                                         DTS cores: remove the separate core after the proof and check
+  tools status                          is the tool set of this version on the disk? (never connects anywhere)
+  tools install [--file ARCHIVE]        download the tool set (or take it from a file), check it and switch to it
 
 solve / verify:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe index), otherwise chosen automatically
                  --rule                         anchors (default) or legacy (8 windows of 40 s as up to 0.35.0-dev.2)
@@ -37,12 +39,16 @@ solve / verify:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe index)
                                                 against the added one); default all audio tracks of GOOD
                  --no-fps                       do not use the frame rates of the videos (solve)
 roles / dts:     --no-recursive                 folders are otherwise searched for .mkv recursively
-Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool paths (otherwise PATH)
+Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool paths (otherwise the tool set,
+                                                otherwise PATH)
+                 --tools auto|set|path          which tools: the set when it is installed, only the set, never the set
+                 --tools-dir DIR                folder of the tool sets
                  --lang cs|en (text fields), --progress (percent on stderr), --pretty, --out FILE,
                  --temp DIR, --workers N
 ```
 
-Only `dts merge` writes files; every other command only reads.
+Only `dts merge` writes to films; `tools install` writes only into the folder of the tool sets; every other command only
+reads.
 
 **The output is always one JSON object** on stdout (UTF-8), also after an error:
 
@@ -51,9 +57,27 @@ Only `dts merge` writes files; every other command only reads.
 | `tool`, `version`, `schema`, `command` | `trackforge_core`, version of the core, version of this format (raised only by an incompatible change), command |
 | `ok` | `true` = the command ran (a refusal such as `refused_cut` is a normal result); `false` = error |
 | `error` | when `ok` is `false`: `code` (`not_found` = a given file or folder does not exist, `cancelled`, `unexpected` or the kind of the error: `ToolError`, `ProbeError`, `ValueError`, `OSError`…) and `message` |
+| `tools` | which tools were used: `source` (`set`, `own`), `set`, `wanted` (the set of this version), `verified` (`true` only when all five programs are from the set of this version) and `versions` of the programs |
 | `events` | `solve` and `verify`: the course of the measurement as codes and numbers (see below) |
 
 **Exit code:** 0 = the command ran, 1 = error, 2 = wrong arguments, 130 = cancelled (Ctrl+C stops the running tool).
+
+### `tools`
+
+Every version of the core names one exact tool set (`trackforge_core/toolset.json`): FFmpeg, FFprobe, `mkvmerge`,
+`mkvextract` and `mkvpropedit`, built and tested in this repository. `install` downloads the archive for the system,
+checks its SHA-256 and that of every program, lets all five programs do a small job and only then switches to the set.
+When anything fails, nothing changes and the last working set stays. The two newest sets are kept.
+
+`toolset`: `state` (`ready` = the set of this version, `older` = only the last working set, `missing`, `unsupported` =
+no set for this system), `wanted`, `set`, `dir`, `root`, `versions`, `tools` (paths). Error codes: `toolset_platform`,
+`toolset_network`, `toolset_checksum`, `toolset_file` (the given file is not the set of this version), `toolset_archive`,
+`toolset_trial` (the new programs did not start), `toolset_space`, `toolset_disk`, `toolset_missing` (`--tools set`
+without a set).
+
+Folder: `%LOCALAPPDATA%\TrackForge\tools`, on Linux `~/.local/share/trackforge/tools`; another one with `--tools-dir`
+or the variable `TRACKFORGE_TOOLS_DIR`. Without internet, copy the archive `tf-tools-…` from the release and use
+`tools install --file`.
 
 ### `probe`
 

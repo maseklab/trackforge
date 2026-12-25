@@ -9,14 +9,18 @@
   python -m trackforge_core dts scan PATH... [--no-recursive] [--report DIR]
   python -m trackforge_core dts verify PATH... [--no-recursive]
   python -m trackforge_core dts merge PATH... [--in-place] [--no-recursive] [--suffix .dts_slouceno] [--accept-shifted]
+  python -m trackforge_core tools status
+  python -m trackforge_core tools install [--file ARCHIVE]
 
-Only `dts merge` writes: a new file next to the original, or with --in-place the original is replaced after the
-full check passed. Everything else only reads. When the separate core has the same sound as DTS-HD at another time, it
+Only `dts merge` writes to films: a new file next to the original, or with --in-place the original is replaced after the
+full check passed. `tools install` writes only into the folder of the tool set. Everything else only reads. When the separate core has the same sound as DTS-HD at another time, it
 is removed only with --accept-shifted, otherwise the file waits (status "waiting", nothing is written). DTS-HD is never
 moved. Another track of the same language (the control track) is measured against both as information.
 
 Exit code 0 = the command ran (the result, including a refusal, is in the JSON), 1 = error (also a file or folder
-that does not exist: code not_found), 2 = wrong arguments, 130 = cancelled. Tool paths: --ffmpeg, --ffprobe, --mkvmerge, --mkvextract, --mkvpropedit (otherwise PATH).
+that does not exist: code not_found), 2 = wrong arguments, 130 = cancelled. Tools: --ffmpeg, --ffprobe, --mkvmerge,
+--mkvextract, --mkvpropedit, otherwise the tool set of this version when it is installed (`tools install`), otherwise PATH;
+--tools set|path allows only one of them. The field "tools" of the JSON says which tools were used.
 """
 import argparse
 import json
@@ -26,7 +30,8 @@ import sys
 import threading
 
 from . import SCHEMA, __version__
-from .context import Cancelled, Ctx, ToolError, Tools
+from . import toolset
+from .context import Cancelled, Ctx, ToolError
 
 _stop = threading.Event()
 
@@ -59,8 +64,9 @@ def _progress_printer(enabled):
 
 
 def _ctx(args, collect=True):
-    tools = Tools.find(ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, mkvmerge=args.mkvmerge, mkvextract=args.mkvextract,
-                       mkvpropedit=args.mkvpropedit)
+    tools, st = toolset.find_tools(args.tools_dir, mode=args.tools, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe,
+                                   mkvmerge=args.mkvmerge, mkvextract=args.mkvextract, mkvpropedit=args.mkvpropedit)
+    args.used_tools = toolset.describe(tools, st)
     return Ctx(tools=tools, cancel=_stop.is_set, progress=_progress_printer(args.progress), collect=collect,
                temp_dir=args.temp, workers=args.workers)
 
@@ -77,6 +83,23 @@ def _paths(args):
 
 
 # ---------------------------------------------------------------------------------------------------
+def cmd_tools(args):
+    """The tool set of this version: state, or download / import + check + trial start + switch."""
+    from .texts import toolset_step
+    out = _base("tools " + args.tools_cmd)
+    if args.tools_cmd == "status":
+        out["toolset"] = toolset.status(args.tools_dir).to_dict()
+        return out
+    show = _progress_printer(args.progress)
+
+    def step(code):
+        if args.progress:
+            sys.stderr.write(f"\r{toolset_step(code, args.lang)}\n")
+    out["toolset"] = toolset.install(args.tools_dir, archive=args.file, cancel=_stop.is_set, progress=show,
+                                     on_step=step).to_dict()
+    return out
+
+
 def cmd_probe(args, ctx):
     from .probe import get_duration, probe_tracks
     files = []
@@ -234,7 +257,10 @@ def build_parser():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"trackforge_core {__version__}")
     for t in ("ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "mkvpropedit"):
-        ap.add_argument(f"--{t}", help=f"path to {t} (otherwise PATH)")
+        ap.add_argument(f"--{t}", help=f"path to {t} (otherwise the tool set, otherwise PATH)")
+    ap.add_argument("--tools", choices=("auto", "set", "path"), default="auto",
+                    help="auto = the tool set when it is installed, otherwise PATH; set = only the set; path = never the set")
+    ap.add_argument("--tools-dir", help=f"folder of the tool sets (otherwise {toolset.ENV_ROOT} or the user's data folder)")
     ap.add_argument("--lang", choices=("cs", "en"), default="cs", help="language of the text fields (codes stay the same)")
     ap.add_argument("--progress", action="store_true", help="progress in percent on stderr")
     ap.add_argument("--pretty", action="store_true", help="indented JSON")
@@ -292,6 +318,12 @@ def build_parser():
     q.add_argument("--suffix", default=".dts_slouceno", help="suffix of the new file (without --in-place)")
     q.add_argument("--accept-shifted", action="store_true",
                    help="remove also a separate core that plays at another time than DTS-HD; else such files wait")
+
+    p = sub.add_parser("tools", help="the tool set (FFmpeg, MKVToolNix) that belongs to this version")
+    tsub = p.add_subparsers(dest="tools_cmd", required=True)
+    tsub.add_parser("status", help="is the set installed? (never connects anywhere)")
+    q = tsub.add_parser("install", help="download the set, check it (SHA-256), start it for a trial and switch to it")
+    q.add_argument("--file", help="take the set from this archive (tf-tools-…) instead of the internet")
     return ap
 
 
@@ -311,10 +343,14 @@ def main(argv=None):
         res.update(ok=False, error={"code": "not_found", "message": "; ".join(missing)})
         _out(res, args)
         return 1
-    ctx = _ctx(args)
     handlers = {"probe": cmd_probe, "roles": cmd_roles, "solve": cmd_solve, "verify": cmd_verify, "dts": cmd_dts}
     try:
-        res = handlers[args.cmd](args, ctx)
+        if args.cmd == "tools":
+            res = cmd_tools(args)
+        else:
+            ctx = _ctx(args)
+            res = handlers[args.cmd](args, ctx)
+            res["tools"] = args.used_tools
         _out(res, args)
         rc = 0
     except Cancelled:
@@ -322,6 +358,12 @@ def main(argv=None):
         res.update(ok=False, error={"code": "cancelled", "message": ""})
         _out(res, args)
         rc = 130
+    except toolset.ToolsetError as e:
+        from .texts import toolset_error
+        res = _base(args.cmd)
+        res.update(ok=False, error={"code": f"toolset_{e.code}", "message": toolset_error(e.code, e.detail, args.lang)})
+        _out(res, args)
+        rc = 1
     except (ToolError, OSError, ValueError, RuntimeError) as e:
         res = _base(args.cmd)
         res.update(ok=False, error={"code": type(e).__name__, "message": str(e)})

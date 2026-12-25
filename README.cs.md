@@ -56,7 +56,12 @@ prošla revizí, opravami a přejmenováním; čísla verzí na ni navazují, ta
 | **[MKVToolNix](https://mkvtoolnix.download/)** 57+ (`mkvmerge`, `mkvextract`, `mkvpropedit`) | skládání, vytažení stop, příznaky a tagy |
 | Java + [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) | nepovinné, jen záloha pro vynucené PGS titulky |
 
-Desktopová aplikace je dělaná pro Windows; cesty k nástrojům se nastavují v aplikaci.
+FFmpeg a MKVToolNix nemusíte instalovat: desktopová aplikace si při prvním spuštění stáhne vlastní vyzkoušenou sadu
+(asi 50 MB, jednou pro každou sadu; Windows x64, Linux x64 a ARM64). Každá verze TrackForge používá jednu přesně danou
+sadu, takže výsledky jsou všude stejné. Stahování jde vypnout, sadu jde načíst ze souboru a místo ní jde použít i vlastní
+FFmpeg a MKVToolNix (záložka Cesty a Nastavení).
+
+Desktopová aplikace je dělaná pro Windows.
 
 ## Dokumentace
 
@@ -66,8 +71,9 @@ Desktopová aplikace je dělaná pro Windows; cesty k nástrojům se nastavují 
 
 ## Soukromí
 
-TrackForge **nesbírá žádnou telemetrii** a nepřipojuje se k internetu. Pracuje jen se soubory, které vyberete;
-synchronizace nikdy nemění zdrojové filmy – výsledek je vždy nový soubor.
+TrackForge **nesbírá žádnou telemetrii**. Jediné, co stahuje, je jeho sada nástrojů (FFmpeg, MKVToolNix) z vydání tohoto
+repozitáře na GitHubu, a to jde vypnout. Pracuje jen se soubory, které vyberete; synchronizace nikdy nemění zdrojové
+filmy – výsledek je vždy nový soubor.
 
 ## Plánovaný vývoj
 
@@ -93,9 +99,9 @@ Bezpečnostní problémy prosím hlaste neveřejně – viz [SECURITY.md](SECURI
 Software je poskytován **„tak, jak je“**, bez jakékoli záruky. Používáte ho na vlastní riziko; před smazáním originálů
 vždy zkontrolujte výsledky. Autor neodpovídá za ztrátu dat ani poškozené soubory.
 
-Program TrackForge neobsahuje žádné nástroje třetích stran – volá FFmpeg a MKVToolNix nainstalované ve vašem počítači.
-V tomto repozitáři navíc vychází vyzkoušená sada těchto dvou nástrojů pro Windows a Linux (předběžná vydání
-`tools-RRRR.MM.DD`), a to i s jejich zdrojovými kódy a licencemi. Nástroje zůstávají majetkem svých autorů a řídí se
+Program TrackForge neobsahuje žádné nástroje třetích stran. Volá FFmpeg a MKVToolNix – buď vyzkoušenou sadu pro Windows
+a Linux, která vychází v tomto repozitáři (předběžná vydání `tools-RRRR.MM.DD`, i se zdrojovými kódy a licencemi)
+a aplikace si ji stáhne, nebo vaši vlastní instalaci. Nástroje zůstávají majetkem svých autorů a řídí se
 vlastními licencemi:
 
 - [FFmpeg / FFprobe](https://ffmpeg.org/) – LGPL-2.1+ nebo GPL-2.0+ (podle sestavení)
