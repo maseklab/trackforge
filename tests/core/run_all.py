@@ -19,6 +19,14 @@ TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_prob
          "t07_measure", "t08_control", "t09_fallback", "t13_toolset"]
 
 
+def annotate(test, fails):
+    """On GitHub the reason of a failure is shown on the page of the run (readable without logging in)."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for fl in fails[:5]:
+            text = fl[:900].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title={test}::{text}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "tf_test_work"))
@@ -46,8 +54,14 @@ def main():
         last = out.strip().splitlines()[-1] if out.strip() else ""
         line = f"{t} rc={r.returncode} OK={ok} FAIL={fail} SKIP={skip} t={time.time() - t0:.0f}s | {last}"
         print(line, flush=True)
-        for fl in [x for x in out.splitlines() if x.startswith("FAIL")]:
+        fails = [x for x in out.splitlines() if x.startswith("FAIL")]
+        for fl in fails:
             print("    " + fl, flush=True)
+        if r.returncode != 0:
+            if not fails:                       # the test ended by an exception: its last lines say why
+                fails = [" | ".join(out.strip().splitlines()[-4:])]
+                print("    " + fails[0], flush=True)
+            annotate(t, fails)
         lines.append(line)
     if not only or any("reg".startswith(o) or o.startswith("reg") for o in only):
         t0 = time.time()
