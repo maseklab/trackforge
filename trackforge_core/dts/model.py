@@ -3,8 +3,9 @@ from dataclasses import asdict, dataclass, field
 
 CORE_PROFILES = ("DTS", "DTS-ES", "DTS 96/24")
 EDGE_MAX = 2                 # extra core frames tolerated at the very start / end (2 × 10.7 ms)
-PTS_TOL = 0.003              # proof inside one file: MKV keeps whole ms and rounds every track on its own (seen up to
-                             # 2 ms in real files); a DTS frame lasts 10.67 ms, so 3 ms never reaches the neighbour frame
+PTS_TOL = 0.0035             # proof inside one file, 3 ms: MKV keeps whole ms and rounds every track on its own (seen up
+                             # to 2 ms with FFmpeg 6.1, 3 ms with 9.1); a DTS frame lasts 10.67 ms, so 3 ms never reaches
+                             # the neighbour frame. The half ms is for floats: 5.003 − 5.000 is more than 0.003
 SHIFT_MIN_SHARE = 0.9        # a constant shift: at least 90 % of the unique core frames at the same offset (±1.5 ms)
 SEG_TOL = 0.0025             # shift by segments: frames of one segment differ only by the rounding of MKV (≤ 2 ms)
 SEG_MIN_FRAMES = 20          # a segment has at least 20 unique frames (0.2 s); shorter runs are noise of silence

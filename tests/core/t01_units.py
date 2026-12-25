@@ -228,6 +228,10 @@ def main():
     far = [(round(t + (0.004 if i == 50 else 0.0), 3), z, h) for i, (t, z, h) in enumerate(fr(100))]
     c.check("E15b proof: single frames 2 ms off (whole-ms rounding per track) pass, 4 ms off is refused",
             cmp_(hd, jit)["ok"] and cmp_(hd, jit)["matched"] == 100 and not cmp_(hd, far)["ok"])
+    late = [(round(4000 + t, 3), z, h) for t, z, h in fr(3000)]
+    c.check("E15b2 proof: exactly 3 ms off passes at any time of the film (FFmpeg 9.1; floats), 4 ms is refused",
+            all(cmp_([(round(t + d, 3), z, h) for t, z, h in late], late)["ok"] for d in (0.003, -0.003))
+            and not cmp_([(round(t + 0.004, 3), z, h) for t, z, h in late], late)["ok"])
     shifted = [(round(t + 0.069, 3), z, h) for t, z, h in fr(100)]
     def fs_(hd_, core_):
         """found_pct and shift_ms of find_shift (since 0.35.0-dev.3 it also returns segments, tested in t08)"""
