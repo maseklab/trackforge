@@ -5,8 +5,8 @@ import shutil
 import tempfile
 
 from ..context import Cancelled, ToolError
-from .model import (BENIGN_STDERR, EDGE_MAX, PTS_TOL, SEG_MIN_COVER, SEG_MIN_FRAMES, SEG_TOL, SHIFT_MIN_SHARE,
-                    VIDEO_NORMALIZE, DtsError)
+from .model import (BENIGN_STDERR, EDGE_MAX, PTS_TOL, SEG_MIN_COVER, SEG_MIN_FRAMES, SEG_TOL, SHIFT_MAX_LOST,
+                    SHIFT_MIN_SHARE, VIDEO_NORMALIZE, DtsError)
 from .scan import scan_file
 
 
@@ -136,10 +136,11 @@ def find_shift(hd_core, core, tol=PTS_TOL):
     found_pct: share of core frames whose content (size + MD5) is anywhere in the core of DTS-HD.
     shift_ms: constant shift (core time − DTS-HD time, positive = the separate core plays later), when at least 90 % of
     the core frames that occur only once in DTS-HD (silence repeats) share it within ±1.5 ms; otherwise None.
-    segments: the shift by parts of the film (shift_segments) and cover_pct = how many unique frames they explain."""
+    segments: the shift by parts of the film (shift_segments) and cover_pct = how many unique frames they explain.
+    not_found: how many core frames are nowhere in DTS-HD (their sound would be lost with the core)."""
     seq, found = _unique_deltas(hd_core, core)
     res = {"found_pct": round(100.0 * found / len(core), 1) if core else 0.0, "shift_ms": None, "segments": [],
-           "cover_pct": 0.0}
+           "cover_pct": 0.0, "not_found": len(core) - found}
     if len(seq) < 50:
         return res
     deltas = sorted(d for _t, d in seq)
@@ -156,14 +157,16 @@ def find_shift(hd_core, core, tol=PTS_TOL):
 def verdict(cmpr, tol=PTS_TOL):
     """Verdict of one pair from compare_core + find_shift: ok; core_shifted (the same sound at a constant other time);
     core_segments (the same sound, the shift changes along the film – e.g. a frame missing in one of the tracks);
-    core_differs (another track, or a frame with other bits)."""
+    core_differs (another track, or a frame with other bits). "The same sound" is strict, because a shifted core can be
+    removed after a confirmation: at most SHIFT_MAX_LOST of its frames may be missing in DTS-HD."""
     if cmpr.get("ok"):
         return "ok"
+    segs = cmpr.get("segments") or []
+    if (cmpr.get("not_found") or 0) > SHIFT_MAX_LOST or not segs or (cmpr.get("cover_pct") or 0) < 100.0 * SEG_MIN_COVER:
+        return "core_differs"
     if cmpr.get("shift_ms") is not None:
         return "core_shifted"
-    segs = cmpr.get("segments") or []
-    if ((cmpr.get("found_pct") or 0) >= 99.0 and len(segs) >= 2 and (cmpr.get("cover_pct") or 0) >= 100.0 * SEG_MIN_COVER
-            and any(abs(g["shift_ms"]) > tol * 1000.0 for g in segs)):
+    if len(segs) >= 2 and any(abs(g["shift_ms"]) > tol * 1000.0 for g in segs):
         return "core_segments"
     return "core_differs"
 
@@ -218,7 +221,7 @@ def prove(ctx, path, pairs=None, edge_max=EDGE_MAX, streams=None, tmpdir=None):
             hd_core, core = hashes[f"hdcore{n}"], hashes[f"s{p.core.idx}"]
             cmpr = compare_core(hd_core, core, edge_max=edge_max)
             cmpr.update(find_shift(hd_core, core) if not cmpr["ok"] else
-                        {"found_pct": 100.0, "shift_ms": None, "segments": [], "cover_pct": 100.0})
+                        {"found_pct": 100.0, "shift_ms": None, "segments": [], "cover_pct": 100.0, "not_found": 0})
             cmpr.update(hd=p.hd.idx, core=p.core.idx, verdict=verdict(cmpr))
             proofs.append(cmpr)
         return proofs, hashes, streams

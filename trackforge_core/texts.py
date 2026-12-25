@@ -221,9 +221,7 @@ DTS_REASON = {
         "no_space": "na disku není dost volného místa",
         "read_error": "chyba při čtení originálu – zkuste to později znovu",
         "core_differs": "samostatné jádro není přesná kopie jádra v DTS-HD",
-        "core_shifted": "samostatné jádro má stejný zvuk jako jádro v DTS-HD, ale je časově posunuté – jedna ze stop má jinou synchronizaci",
-        "core_segments": "samostatné jádro má stejný zvuk jako jádro v DTS-HD, ale v části filmu je posunuté (např. v jedné ze stop chybí rámec)",
-        "needs_confirmation": "čeká na potvrzení návrhu svědka",
+        "needs_confirmation": "čeká na potvrzení – odebrání posunutého jádra",
         "track_map_failed": "nesouhlasí seznam stop (mkvmerge × ffprobe)",
         "mux_failed": "mkvmerge nevytvořil výstup",
         "read_error_output": "chyba při čtení výsledku",
@@ -246,9 +244,7 @@ DTS_REASON = {
         "no_space": "not enough free space on the disk",
         "read_error": "error while reading the original – try again later",
         "core_differs": "the separate core is not an exact copy of the core inside DTS-HD",
-        "core_shifted": "the separate core has the same sound as the core inside DTS-HD but is shifted in time – one of the tracks is out of sync",
-        "core_segments": "the separate core has the same sound as the core inside DTS-HD, but in a part of the film it is shifted (e.g. a frame missing in one of the tracks)",
-        "needs_confirmation": "waiting for the confirmation of the witness's proposal",
+        "needs_confirmation": "waiting for a confirmation – removal of a shifted core",
         "track_map_failed": "track lists do not agree (mkvmerge × ffprobe)",
         "mux_failed": "mkvmerge did not write the output",
         "read_error_output": "error while reading the result",
@@ -266,32 +262,32 @@ DTS_REASON = {
 }
 
 DTS_PHASE = {
-    "cs": {"proof": "ověřuji jádro (čtu celý soubor)", "witness": "měřím DTS-HD i jádro proti svědkovi (jiná stopa téhož jazyka)",
+    "cs": {"proof": "ověřuji jádro (čtu celý soubor)", "control": "porovnávám DTS-HD i jádro s kontrolní stopou (jiná stopa téhož jazyka)",
            "mux": "skládám bez samostatného jádra (mkvmerge)", "check": "kontroluji výsledek (čtu celý soubor)"},
     "en": {"proof": "proving the core (reading the whole file)",
-           "witness": "measuring DTS-HD and the core against the witness (another track of the same language)",
+           "control": "comparing DTS-HD and the core with the control track (another track of the same language)",
            "mux": "writing without the separate core (mkvmerge)", "check": "checking the result (reading the whole file)"},
 }
 
-# The witness of DTS cores (0.35.0-dev.3, CLAUDE.md 8.6): why nothing is proposed
-DTS_WITNESS_REASON = {
+# The control track of a shifted DTS core (CLAUDE.md 8.6): information for the confirmation, it decides nothing
+DTS_CONTROL = {
     "cs": {
-        "no_witness": "v souboru není jiná stopa téhož jazyka, se kterou by šlo porovnat (svědek)",
-        "witness_few_points": "svědek: málo míst s jasnou shodou",
-        "witness_unreliable": "svědek: měření neopakuje posun známý z rámců – nedůvěryhodné",
-        "witness_unclear": "svědek jednoznačně nesedí ani s DTS-HD, ani s jádrem",
-        "hd_segments": "posunuté je DTS-HD, ale jen v části filmu – stálým posunem to opravit nejde",
-        "shift_unproven": "ani po posunu DTS-HD by jádro nebylo jeho přesná kopie",
-        "not_shifted": "jádro není jen posunuté",
+        "agrees_hd": "hraje shodně s DTS-HD, jádro ne (jen informace – mohla vzniknout z DTS-HD)",
+        "agrees_core": "hraje shodně s jádrem, ne s DTS-HD – buď vznikla ze stejného staršího zvuku jako jádro, nebo je mimo "
+                       "DTS-HD: po odebrání zkontrolujte synchronizaci filmu",
+        "unclear": "nehraje jednoznačně ani s DTS-HD, ani s jádrem",
+        "few_points": "málo míst s jasnou shodou",
+        "unreliable": "měření neopakuje posun známý z rámců – nedá se na něj spolehnout",
+        "no_track": "v souboru není jiná stopa téhož jazyka",
     },
     "en": {
-        "no_witness": "no other track of the same language in the file to compare with (witness)",
-        "witness_few_points": "witness: too few places with a clear match",
-        "witness_unreliable": "witness: the measurement does not repeat the shift known from the frames – not trusted",
-        "witness_unclear": "the witness clearly agrees with neither DTS-HD nor the core",
-        "hd_segments": "DTS-HD is shifted, but only in a part of the film – a constant shift cannot fix it",
-        "shift_unproven": "even after the shift of DTS-HD the core would not be its exact copy",
-        "not_shifted": "the core is not just shifted",
+        "agrees_hd": "plays with DTS-HD, the core does not (information only – it may have been made from DTS-HD)",
+        "agrees_core": "plays with the core, not with DTS-HD – either it was made from the same older sound as the core, or "
+                       "DTS-HD is out of sync: check the sync of the film after the removal",
+        "unclear": "clearly plays with neither DTS-HD nor the core",
+        "few_points": "too few places with a clear match",
+        "unreliable": "the measurement does not repeat the shift known from the frames – not trusted",
+        "no_track": "no other track of the same language in the file",
     },
 }
 
@@ -304,27 +300,58 @@ def dts_phase_text(code, lang="cs"):
     return DTS_PHASE[_lang(lang)].get(code or "", code or "")
 
 
-def dts_witness_reason_text(code, lang="cs"):
-    return DTS_WITNESS_REASON[_lang(lang)].get(code or "", code or "")
+def dts_control_text(control, lang="cs"):
+    """The control track in one sentence, from MergeResult.control or a proposal (track, finding)."""
+    cs = _lang(lang) == "cs"
+    txt = DTS_CONTROL[_lang(lang)].get(control.get("finding") or "", control.get("finding") or "")
+    if control.get("track") is None:
+        return ("kontrolní stopa: " if cs else "control track: ") + txt
+    return (f"kontrolní stopa [{control['track']}] " if cs else f"control track [{control['track']}] ") + txt
+
+
+def dts_core_shift_text(prop, lang="cs"):
+    """How the separate core plays against DTS-HD: 'hraje o 69 ms dřív než DTS-HD' / 'od 30:35 hraje o 11 ms dřív než
+    DTS-HD (do té doby stejně)'; more changes: their number and the range."""
+    cs = _lang(lang) == "cs"
+    segs = sorted(prop.get("segments") or [], key=lambda g: g["start"])
+    if prop.get("shift_ms") is not None:
+        sh = dts_shift_text(prop["shift_ms"], lang)
+        return f"hraje {sh} než DTS-HD" if cs else f"plays {sh} than DTS-HD"
+    if len(segs) == 2 and abs(segs[0]["shift_ms"]) < 0.5:
+        t = segs[1]["start"]
+        at = f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{int(t % 60):02d}" if t >= 3600 else f"{int(t // 60)}:{int(t % 60):02d}"
+        sh = dts_shift_text(segs[1]["shift_ms"], lang)
+        return (f"od {at} hraje {sh} než DTS-HD (do té doby stejně)" if cs else
+                f"from {at} it plays {sh} than DTS-HD (the same until then)")
+    lo, hi = min(g["shift_ms"] for g in segs), max(g["shift_ms"] for g in segs)
+    rng = f"{lo:+.0f} … {hi:+.0f} ms"
+    return (f"je proti DTS-HD posunuté, posun se po filmu mění ({len(segs)} částí, {rng})" if cs else
+            f"is shifted against DTS-HD and the shift changes along the film ({len(segs)} parts, {rng})")
 
 
 def dts_proposal_text(prop, lang="cs"):
-    """Proposal of the witness in one sentence (state in the list, the confirmation, the log)."""
+    """The proposal in one sentence (state in the list, the confirmation, the log)."""
+    head = f"odebrat jádro [{prop['core']}]" if _lang(lang) == "cs" else f"remove the core [{prop['core']}]"
+    return f"{head} – {dts_core_shift_text(prop, lang)}"
+
+
+def dts_proposal_notes(prop, lang="cs"):
+    """What to know before the confirmation: [(warning?, sentence)]."""
     cs = _lang(lang) == "cs"
-    if prop.get("action") == "remove_core":
-        return (f"odebrat jádro [{prop['core']}] – DTS-HD [{prop['hd']}] sedí se svědkem [{prop['witness']}], jádro ne" if cs else
-                f"remove the core [{prop['core']}] – DTS-HD [{prop['hd']}] agrees with the witness [{prop['witness']}], the core does not")
-    if prop.get("action") == "shift_hd":
-        ms = prop.get("sync_ms") or 0
-        txt = (f"posunout DTS-HD [{prop['hd']}] o {ms:+d} ms a odebrat jádro [{prop['core']}] – jádro sedí se svědkem "
-               f"[{prop['witness']}], DTS-HD ne" if cs else
-               f"shift DTS-HD [{prop['hd']}] by {ms:+d} ms and remove the core [{prop['core']}] – the core agrees with the "
-               f"witness [{prop['witness']}], DTS-HD does not")
-        if prop.get("drop_ms"):
-            txt += (f"; prvních {prop['drop_ms']} ms DTS-HD před začátkem filmu se zahodí" if cs else
-                    f"; the first {prop['drop_ms']} ms of DTS-HD before the start of the film are dropped")
-        return txt
-    return ""
+    out = []
+    if prop.get("plays_core"):
+        shifts = [prop["shift_ms"]] if prop.get("shift_ms") is not None else [g["shift_ms"] for g in prop.get("segments") or []]
+        ms = max(shifts, key=abs) if shifts else 0.0
+        upto = "" if len(shifts) == 1 else ("až " if cs else "up to ")
+        sh = dts_shift_text(-ms, lang)
+        out.append((True, f"přehrávač teď jako první vybírá jádro; po odebrání zahraje DTS-HD, takže zvuk bude hrát {upto}{sh} než dosud"
+                    if cs else f"players start with the core now; after the removal they play DTS-HD, so the sound will be {upto}{sh} than before"))
+    if prop.get("not_found"):
+        n = prop["not_found"]
+        out.append((True, f"v DTS-HD chybí {n} z rámců jádra ({n * 10.67:.0f} ms zvuku)" if cs else
+                    f"{n} of the core frames missing in DTS-HD ({n * 10.67:.0f} ms of sound)"))
+    out.append((prop.get("finding") == "agrees_core", dts_control_text(prop, lang)))
+    return out
 
 
 def dts_segments_text(segments, duration, lang="cs"):

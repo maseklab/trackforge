@@ -394,7 +394,7 @@ def _radar_solution(ctx, good, bad, dur_g, dur_b, opt, same_fps, _verify):
     raw_tempo = 1.0 - median_slope
 
     # Candidates instead of the single "nearest" tempo; verification decides. The same frame rate of both files
-    # means no conversion: only 1:1 (Blackadder: 24↔23.976 tried for two 25 fps files – 8.5 point 7)
+    # means no conversion: only 1:1 (seen: 24↔23.976 tried for two 25 fps files – 8.5 point 7)
     candidates = sorted([(abs(raw_tempo - tp), n, tp) for n, tp in STANDARD_TEMPOS if abs(raw_tempo - tp) < 0.008])
     if same_fps:
         candidates = [(0.0, "1:1", 1.0)]
@@ -469,7 +469,7 @@ def _radar_solution(ctx, good, bad, dur_g, dur_b, opt, same_fps, _verify):
 
 def _finish(ctx, sol, good, bad, dur_g, dur_b, added):
     """Rounding as the desktop app (tempo without drift = 1.0, delay under 15 ms = 0) and checks of the added tracks:
-    the sync was measured on the reference pair, an added track has to agree too (RM DL Blackadder: English with
+    the sync was measured on the reference pair, an added track has to agree too (seen in a series: English with
     English exact, the Czech track in the same file shifted and cut – 8.5 point 3)."""
     if sol.tempo is None:
         return sol

@@ -16,7 +16,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_probe", "t05_dts", "t06_gui_smoke",
-         "t07_measure", "t08_witness", "t09_fallback"]
+         "t07_measure", "t08_control", "t09_fallback"]
 
 
 def main():

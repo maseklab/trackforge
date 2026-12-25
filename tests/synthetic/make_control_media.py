@@ -1,20 +1,20 @@
-"""Synthetic files for the witness of DTS cores (t08_witness, CLAUDE.md 8.6) with a KNOWN answer.
+"""Synthetic files for the control track of DTS cores (t08_control, CLAUDE.md 8.6) with a KNOWN answer.
 
 FFmpeg cannot encode DTS-HD, so here "DTS-HD" and "the core" are two FLAC tracks of the same 5.1 sound (lossless,
-without an encoder delay – like the bit-exact core inside DTS-HD and its separate copy); a witness is the same sound
+without an encoder delay – like the bit-exact core inside DTS-HD and its separate copy); a control track is the same sound
 encoded into AC-3 and muxed raw by mkvmerge (+5.3 ms of the encoder's 256 samples, as in real files), or the same with
 CodecDelay set (0 ms). The proof's segments are given by the test (the real proof needs DTS; t05 with a DTS-HD sample
 goes the whole way). The sound is 100 s long; "a frame" = 512 samples at 48 kHz (one DTS frame, 10.67 ms) cut at 50 s.
 
-  w_core69.mkv  [0] DTS-HD, [1] core 69 ms later (mkvmerge --sync); witnesses:
-                [2] AC-3 5.1 eng → remove_core, [3] AC-3 2.0 eng → remove_core, [4] AC-3 5.1 eng 35 ms later itself →
-                witness_unclear, [5] AC-3 5.1 eng of another sound → witness_few_points, [6] AC-3 5.1 cze (not a witness)
-  w_hd69.mkv    [0] DTS-HD 69 ms later, [1] core, [2] AC-3 eng → shift_hd −69 ms
-  w_gap.mkv     [0] DTS-HD, [1] core without a frame at 50 s, [2] AC-3 eng → remove_core (the witness's own offset is
-                measured in the first half), [3] AC-3 eng with CodecDelay → remove_core
-  w_hdgap.mkv   [0] DTS-HD without a frame at 50 s, [1] core, [2] AC-3 eng → hd_segments (no constant fix)
+  w_core69.mkv  [0] DTS-HD, [1] core 69 ms later (mkvmerge --sync); control tracks:
+                [2] AC-3 5.1 eng → agrees_hd, [3] AC-3 2.0 eng → agrees_hd, [4] AC-3 5.1 eng 35 ms later itself →
+                unclear, [5] AC-3 5.1 eng of another sound → few_points, [6] AC-3 5.1 cze (not a control track)
+  w_hd69.mkv    [0] DTS-HD 69 ms later, [1] core, [2] AC-3 eng → agrees_core (an AC-3 made from the older core)
+  w_gap.mkv     [0] DTS-HD, [1] core without a frame at 50 s, [2] AC-3 eng → agrees_hd (its own offset is
+                measured in the first half), [3] AC-3 eng with CodecDelay → agrees_hd
+  w_hdgap.mkv   [0] DTS-HD without a frame at 50 s, [1] core, [2] AC-3 eng → agrees_core
 
-Requires: ffmpeg, mkvmerge, mkvpropedit, numpy, scipy.   Usage:  python make_witness_media.py <output_folder>
+Requires: ffmpeg, mkvmerge, mkvpropedit, numpy, scipy.   Usage:  python make_control_media.py <output_folder>
 """
 import os
 import subprocess
@@ -101,4 +101,4 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "witness_media")
+    main(sys.argv[1] if len(sys.argv) > 1 else "control_media")

@@ -1,5 +1,5 @@
 """t05 – DTS cores: analysis, proof, merge (new file and in place), check of the result, refusals, command line,
-the witness for a shifted core (0.35.0-dev.3: proposal, confirmation, a shifted DTS-HD in the result).
+a shifted core (removed only after a confirmation, DTS-HD never moved, the control track as information).
 Needs a DTS-HD MA sample (--dts-sample, see tests/synthetic/make_dts_media.py); without it the test is skipped."""
 import hashlib
 import json
@@ -28,11 +28,11 @@ EXPECTED = {
     "hd_only.mkv": (0, "nothing", "no_pairs"),
     "core_only.mkv": (0, "nothing", "no_pairs"),
     "core_jitter.mkv": (1, "merged", None),
-    "core_shifted.mkv": (1, "refused", "core_shifted"),
+    "core_shifted.mkv": (1, "waiting", "needs_confirmation"),
     "partial.mkv": (2, "merged", None),
-    "witness_core_shifted.mkv": (1, "waiting", "needs_confirmation"),
-    "witness_hd_shifted.mkv": (1, "waiting", "needs_confirmation"),
-    "witness_gap.mkv": (1, "waiting", "needs_confirmation"),
+    "shifted_core.mkv": (1, "waiting", "needs_confirmation"),
+    "shifted_hd.mkv": (1, "waiting", "needs_confirmation"),
+    "shifted_gap.mkv": (1, "waiting", "needs_confirmation"),
 }
 
 
@@ -113,8 +113,8 @@ def main():
             pj["ok"] and pj["matched"] == pj["core_frames"] and results["core_jitter.mkv"].status == "merged", json.dumps(pj))
     rs = results["core_shifted.mkv"]
     ps = rs.proof[0]
-    c.check("G2 core with the same sound 69 ms later: refused as core_shifted, shift measured from the frames",
-            rs.reason == "core_shifted" and ps["found_pct"] > 99 and ps["shift_ms"] is not None and abs(ps["shift_ms"] - 69) <= 1,
+    c.check("G2 core with the same sound 69 ms later: proof core_shifted, shift measured from the frames",
+            ps["verdict"] == "core_shifted" and ps["not_found"] == 0 and ps["found_pct"] > 99 and ps["shift_ms"] is not None and abs(ps["shift_ms"] - 69) <= 1,
             json.dumps(ps))
     pd = results["core_differs.mkv"].proof[0]
     c.check("G3 one changed frame is not a shift (core_differs, no shift_ms)", pd["shift_ms"] is None and pd["found_pct"] > 99)
@@ -127,49 +127,52 @@ def main():
             and abs(rp.saved - by["partial.mkv"].pairs[0].saving) / by["partial.mkv"].pairs[0].saving < 0.01,
             f"{rp.status} {rp.skipped} {aud} {rp.saved}")
 
-    # --- the witness (0.35.0-dev.3, CLAUDE.md 8.6): which track is out of sync ---------------------------------------
-    wc, wh, wg = (results[f] for f in ("witness_core_shifted.mkv", "witness_hd_shifted.mkv", "witness_gap.mkv"))
-    c.check("H1 core 69 ms later + AC-3 of the same sound: waits with the proposal to remove the core, nothing written",
-            wc.proposals == [{"hd": 1, "core": 2, "lang": "eng", "action": "remove_core", "witness": 3}]
-            and not os.path.exists(os.path.join(work, "witness_core_shifted.dts_slouceno.mkv")), json.dumps(wc.witness)[:400])
-    c.check("H2 DTS-HD 69 ms later: waits with the proposal to shift DTS-HD by −69 ms (nothing lost at the start)",
-            [(x["action"], x.get("sync_ms"), x.get("drop_ms")) for x in wh.proposals] == [("shift_hd", -69, 0)], json.dumps(wh.proposals))
-    pg = wg.proof[0]
-    c.check("H3 a frame missing in the core: proof by segments (0 ms, then −10.7 ms ±0.6), the witness's own offset measured "
-            "where both agree, proposal to remove the core",
-            pg["verdict"] == "core_segments" and len(pg["segments"]) == 2 and pg["segments"][0]["shift_ms"] == 0.0
-            and abs(pg["segments"][1]["shift_ms"] + 10.67) <= 0.6 and wg.witness[0]["bias_known"]
-            and [x["action"] for x in wg.proposals] == ["remove_core"], json.dumps(pg["segments"]) + json.dumps(wg.witness)[:300])
-    w0 = results["core_shifted.mkv"]
-    c.check("H4 a shifted core without another track of the same language: refused as before (no witness)",
-            (w0.status, w0.reason) == ("refused", "core_shifted") and w0.witness and w0.witness[0]["reason"] == "no_witness")
-    for f in ("witness_core_shifted.mkv", "witness_hd_shifted.mkv", "witness_gap.mkv"):
-        wr = results[f].witness[0]
-        c.info(f"{f}: witness [{wr['witness']}] DTS-HD {wr['hd_ms']} ms, core {wr['core_ms']} ms, offset {wr['bias_ms']} ms"
-               f"{' measured' if wr['bias_known'] else ''}, {wr['agree']}/{wr['measured']} places, {wr['seconds']} s → {wr['decision']}")
-    r = dts.merge_file(ctx, os.path.join(work, "witness_hd_shifted.mkv"),
-                       accept_witness=[dict(wh.proposals[0], sync_ms=-70)])
-    c.check("H5 a confirmation of another proposal (−70 ms) carries out nothing", r.status == "waiting"
-            and not os.path.exists(os.path.join(work, "witness_hd_shifted.dts_slouceno.mkv")))
-    rc_ = dts.merge_file(ctx, os.path.join(work, "witness_core_shifted.mkv"), accept_witness=wc.proposals)
-    jc = mkv_json(os.path.join(work, "witness_core_shifted.dts_slouceno.mkv")) if rc_.out_path else {"tracks": []}
-    c.check("H6 confirmed: the shifted core removed, DTS-HD and AC-3 kept, the check passed",
-            rc_.status == "merged" and rc_.applied == wc.proposals
-            and [t["codec"] for t in jc["tracks"] if t["type"] == "audio"] == ["DTS-HD Master Audio", "AC-3"],
-            f"{rc_.status} {rc_.reason} {rc_.detail[:200]}")
-    rh = dts.merge_file(ctx, os.path.join(work, "witness_hd_shifted.mkv"), accept_witness=wh.proposals)
-    first, ja = None, []
-    if rh.out_path:
+    # --- a shifted core (CLAUDE.md 8.6): the only proposal is to remove it, always after a confirmation ----------------
+    names = ("shifted_core.mkv", "shifted_hd.mkv", "shifted_gap.mkv", "core_shifted.mkv")
+    sc, sh, sg, s0 = (results[f] for f in names)
+    out_of = lambda f: os.path.join(work, f.replace(".mkv", ".dts_slouceno.mkv"))   # noqa: E731
+    c.check("H1 every shifted core waits with the one proposal (remove the core), nothing written",
+            all([x["action"] for x in results[f].proposals] == ["remove_core"] and not os.path.exists(out_of(f)) for f in names),
+            str([results[f].proposals for f in names])[:400])
+    x1, x2, x3, x0 = (results[f].proposals[0] for f in names)
+    c.check("H2 control track: plays with DTS-HD / with the core (AC-3 made from the older core) / with DTS-HD after the "
+            "missing frame / none in the file", [x["finding"] for x in (x1, x2, x3, x0)] ==
+            ["agrees_hd", "agrees_core", "agrees_hd", "no_track"] and [x["track"] for x in (x1, x2, x3, x0)] == [3, 3, 3, None],
+            str([(x["finding"], x["track"]) for x in (x1, x2, x3, x0)]))
+    pg = sg.proof[0]
+    c.check("H3 a frame missing in the core: proof by segments (0 ms, then −10.7 ms ±0.6), the control track's own offset "
+            "measured where both agree", pg["verdict"] == "core_segments" and len(pg["segments"]) == 2
+            and pg["segments"][0]["shift_ms"] == 0.0 and abs(pg["segments"][1]["shift_ms"] + 10.67) <= 0.6
+            and sg.control[0]["bias_known"], json.dumps(pg["segments"]) + json.dumps(sg.control)[:300])
+    c.check("H4 players start with the core only where it is the default track", [x["plays_core"] for x in (x1, x2, x3, x0)] ==
+            [False, True, False, False])
+    for f in names[:3]:
+        wr = results[f].control[0]
+        c.info(f"{f}: control track [{wr['track']}] DTS-HD {wr['hd_ms']} ms, core {wr['core_ms']} ms, offset {wr['bias_ms']} ms"
+               f"{' measured' if wr['bias_known'] else ''}, {wr['agree']}/{wr['measured']} places, {wr['seconds']} s → {wr['finding']}")
+    r = dts.merge_file(ctx, os.path.join(work, "shifted_hd.mkv"), accept_shifted=[dict(x2, shift_ms=-70.0)])
+    c.check("H5 a confirmation of another shift (−70 ms) carries out nothing", r.status == "waiting"
+            and not os.path.exists(out_of("shifted_hd.mkv")))
+
+    def first_pts(path):
         pk = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_packets", "-read_intervals", "%+#1",
-                             "-show_entries", "packet=pts_time", "-of", "csv=p=0", rh.out_path], capture_output=True, text=True).stdout.split()
-        first = float(pk[0]) if pk else None
-        ja = [t["codec"] for t in mkv_json(rh.out_path)["tracks"] if t["type"] == "audio"]
-    c.check("H7 confirmed: DTS-HD shifted by −69 ms (starts at 0 like the core did), the core removed, the check of the "
-            "shifted frames passed", rh.status == "merged" and first is not None and abs(first) <= 0.001
-            and ja == ["DTS-HD Master Audio", "AC-3"], f"{rh.status} {rh.reason} {rh.detail[:200]} first={first}")
-    rg = dts.merge_file(ctx, os.path.join(work, "witness_gap.mkv"), accept_witness=True)
-    c.check("H8 confirmed (all proposals): the core with a missing frame removed", rg.status == "merged" and rg.saved > 0,
-            f"{rg.status} {rg.reason}")
+                             "-show_entries", "packet=pts_time", "-of", "csv=p=0", path], capture_output=True, text=True).stdout.split()
+        return float(pk[0].strip(",")) if pk else None
+
+    for f, res, label in (("shifted_core.mkv", sc, "H6"), ("shifted_hd.mkv", sh, "H7"), ("shifted_gap.mkv", sg, "H8"),
+                          ("core_shifted.mkv", s0, "H9")):
+        r = dts.merge_file(ctx, os.path.join(work, f), accept_shifted=res.proposals)
+        aud = [t for t in mkv_json(r.out_path)["tracks"] if t["type"] == "audio"] if r.out_path else []
+        t_in, t_out = first_pts(os.path.join(work, f)), first_pts(r.out_path) if r.out_path else None
+        want = ["DTS-HD Master Audio"] + (["AC-3"] if f != "core_shifted.mkv" else [])
+        got = [t["codec"] for t in aud if t["codec"] in ("DTS-HD Master Audio", "DTS", "AC-3")]
+        c.check(f"{label} {f} confirmed: the core removed, DTS-HD stays at its time ({t_in} s → {t_out} s), check passed",
+                r.status == "merged" and r.applied == res.proposals and r.saved > 0 and got[:len(want)] == want
+                and "DTS" not in got and t_out is not None and abs(t_in - t_out) <= 0.0011,
+                f"{r.status} {r.reason} {r.detail[:200]} {got}")
+        if f == "shifted_hd.mkv":
+            c.check("H10 the core was the default track: Default moved to DTS-HD", r.default_moved == [1]
+                    and aud and aud[0]["properties"].get("default_track"))
 
     # --- in place --------------------------------------------------------------------------------------------------
     ip = os.path.join(work, "inplace.mkv")
@@ -217,20 +220,21 @@ def main():
     rc, data, err = cli("dts", "merge", "--in-place", os.path.join(cl, "two_langs.mkv"))
     c.check("F2 command line dts merge --in-place", rc == 0 and data and data["results"][0]["status"] == "merged"
             and data["results"][0]["out_path"].endswith("two_langs.mkv"), err[-300:])
-    cw = os.path.join(work, "cli_witness")
+    cw = os.path.join(work, "cli_shifted")
     os.makedirs(cw, exist_ok=True)
-    shutil.copy(os.path.join(src, "witness_gap.mkv"), os.path.join(cw, "witness_gap.mkv"))
+    shutil.copy(os.path.join(src, "shifted_gap.mkv"), os.path.join(cw, "shifted_gap.mkv"))
     rc, data, err = cli("dts", "verify", cw)
     f0 = (data or {}).get("files", [{}])[0]
-    c.check("F3 command line dts verify: proof by segments and the witness's decision (nothing written)",
+    c.check("F3 command line dts verify: proof by segments, the control track and the proposal (nothing written)",
             rc == 0 and [p["verdict"] for p in f0.get("proof", [])] == ["core_segments"]
-            and [w["decision"] for w in f0.get("witness", [])] == ["remove_core"] and len(os.listdir(cw)) == 1, err[-300:])
+            and [w["finding"] for w in f0.get("control", [])] == ["agrees_hd"]
+            and [x["action"] for x in f0.get("proposals", [])] == ["remove_core"] and len(os.listdir(cw)) == 1, err[-300:])
     rc, data, err = cli("dts", "merge", cw)
     c.check("F4 command line dts merge: waits for a confirmation", rc == 0 and data and data["totals"]["waiting"] == 1
             and data["results"][0]["proposals"][0]["action"] == "remove_core" and len(os.listdir(cw)) == 1, err[-300:])
-    rc, data, err = cli("dts", "merge", "--accept-witness", cw)
-    c.check("F5 command line dts merge --accept-witness: merged", rc == 0 and data and data["totals"]["merged"] == 1
-            and os.path.exists(os.path.join(cw, "witness_gap.dts_slouceno.mkv")), err[-300:])
+    rc, data, err = cli("dts", "merge", "--accept-shifted", cw)
+    c.check("F5 command line dts merge --accept-shifted: merged", rc == 0 and data and data["totals"]["merged"] == 1
+            and os.path.exists(os.path.join(cw, "shifted_gap.dts_slouceno.mkv")), err[-300:])
     with open(os.path.join(a.work, "t05_dts.json"), "w", encoding="utf-8") as fh:
         json.dump({"totals": tot, "results": {f: r.to_dict() for f, r in results.items()}}, fh, ensure_ascii=False, indent=1, default=str)
     return c.done()

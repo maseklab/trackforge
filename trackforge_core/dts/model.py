@@ -9,6 +9,7 @@ SHIFT_MIN_SHARE = 0.9        # a constant shift: at least 90 % of the unique cor
 SEG_TOL = 0.0025             # shift by segments: frames of one segment differ only by the rounding of MKV (≤ 2 ms)
 SEG_MIN_FRAMES = 20          # a segment has at least 20 unique frames (0.2 s); shorter runs are noise of silence
 SEG_MIN_COVER = 0.95         # the segments must explain 95 % of the unique core frames (else it is another track)
+SHIFT_MAX_LOST = 2           # a shifted core: at most 2 of its frames (21 ms) may be missing in DTS-HD (else it differs)
 CHECK_TOL_VIDEO = 0.0015     # check of the result: video keeps its timestamps
 CHECK_TOL_OTHER = 0.0055     # audio / subtitles: mkvmerge re-times frames to whole ms (observed up to 2 ms)
 MEDIA_EXT = (".mkv",)
@@ -20,14 +21,14 @@ VIDEO_NORMALIZE = {
     "av1": "filter_units=remove_types=1|2",
 }
 
-# The witness (0.35.0-dev.3, CLAUDE.md 8.6): another track of the same language measured against both tracks of a pair
-WITNESS_POINTS = 16          # places over the film (span 3–97 %)
-WITNESS_WINDOW = 20.0        # seconds of one place
-WITNESS_TOL = 0.002          # a place agrees: the measured shift between the core and DTS-HD = the proof's (±2 ms)
-WITNESS_MIN_POINTS = 5       # places where both tracks are clear and agree with the proof
-WITNESS_MIN_SHARE = 0.75     # … and they are 75 % of the places measured on both tracks
-WITNESS_BIAS_MAX = 0.006     # own constant offset of a witness when it cannot be measured (AC-3 encoder: 5.3 ms)
-WITNESS_GAP = 0.004          # the other track must be at least 4 ms further from the witness than the agreeing one
+# The control track: another track of the same language measured against both tracks of a pair (information only)
+CONTROL_POINTS = 16          # places over the film (span 3–97 %)
+CONTROL_WINDOW = 20.0        # seconds of one place
+CONTROL_TOL = 0.002          # a place agrees: the measured shift between the core and DTS-HD = the proof's (±2 ms)
+CONTROL_MIN_POINTS = 5       # places where both tracks are clear and agree with the proof
+CONTROL_MIN_SHARE = 0.75     # … and they are 75 % of the places measured on both tracks
+CONTROL_BIAS_MAX = 0.006     # own constant offset of a control track when it cannot be measured (AC-3 encoder: 5.3 ms)
+CONTROL_GAP = 0.004          # the other track must be at least 4 ms further from the control track than the agreeing one
 
 BENIGN_STDERR = ("non monotonically increasing dts", "Non-monotonous DTS", "non monotonically increasing pts")
 IGNORED_FORMAT_TAGS = {"encoder", "creation_time", "duration", "_statistics_writing_app", "_statistics_writing_date_utc"}
@@ -87,8 +88,8 @@ class FileScan:
 @dataclass
 class MergeResult:
     path: str
-    status: str = "new"              # merged (also when only some pairs passed, see skipped) | waiting (a proposal of the
-                                     # witness needs a confirmation) | nothing | refused | error | cancelled
+    status: str = "new"              # merged (also when only some pairs passed, see skipped) | waiting (the removal of a
+                                     # shifted core needs a confirmation) | nothing | refused | error | cancelled
     reason: str = None               # code
     detail: str = ""
     out_path: str = None
@@ -100,9 +101,9 @@ class MergeResult:
     proof: list = field(default_factory=list)
     default_moved: list = field(default_factory=list)
     skipped: list = field(default_factory=list)      # pairs left as they were: {hd, core, lang, reason, shift_ms}
-    witness: list = field(default_factory=list)      # measurement against the witness per pair that did not pass the proof
-    proposals: list = field(default_factory=list)    # proposals of the witness waiting for a confirmation (not applied)
-    applied: list = field(default_factory=list)      # confirmed proposals carried out: {hd, core, action, sync_ms}
+    control: list = field(default_factory=list)      # measurement against the control track per pair with a shifted core
+    proposals: list = field(default_factory=list)    # removals of a shifted core waiting for a confirmation (not applied)
+    applied: list = field(default_factory=list)      # confirmed removals carried out
     seconds: float = 0.0
 
     def to_dict(self):

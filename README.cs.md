@@ -36,7 +36,7 @@ stopy. Obraz ani původní stopy se znovu nepřevádějí.
   viz [Tagy MKV](docs/cs/tags.md)), přílohy a obrázkové stopy s obalem, záložní AC3 stopa, kontrola stop.
 - **Zdvojená jádra DTS:** najde filmy, kde je jádro DTS uložené podruhé jako samostatná stopa vedle DTS-HD (tak to dělá
   HandBrake), ukáže, kolik místa zabírá, a kopii odebere po důkazu, že je bit po bitu stejná. Když je kopie časově
-  posunutá, rozhodne jiná stopa téhož jazyka, která ze stop nesedí, a návrh se provede až po vašem potvrzení.
+  posunutá, ukáže o kolik a odebere ji až po vašem potvrzení; DTS-HD se nikdy neposouvá.
 - **Kontrola knihovny:** `tools/check_dub_sync.py` změří synchronizaci dabingu u hotových filmů, aniž by je měnil,
   `tools/fix_dub_sync.py` ji opraví do kopie.
 - **Jádro a příkazová řádka:** výpočetní část je balík v Pythonu bez okna (`python -m trackforge_core`, výstup

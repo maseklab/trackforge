@@ -1,6 +1,6 @@
 """t06 – the desktop app with a real window: starts, builds all tabs (including Jádra DTS), the tab Jádra DTS analyses
 and merges the DTS test files through the same functions as the buttons (the confirmation is answered yes); a file with
-a shifted core waits for the witness's proposal and is merged after the confirmation of the selected file.
+a shifted core waits for a confirmation and is merged after the confirmation of the selected file.
 
 Linux: needs a display (xvfb-run). Windows: runs only with --gui (a window appears for a few seconds).
 Optionally saves screenshots (--shots folder, ImageMagick `import`)."""
@@ -35,9 +35,10 @@ def main():
         shutil.rmtree(target, ignore_errors=True)
         os.makedirs(target)
         for f in ("pair_h264.mkv", "two_langs.mkv", "core_differs.mkv", "default_core.mkv", "partial.mkv",
-                  "witness_core_shifted.mkv"):
+                  "shifted_hd.mkv"):
             shutil.copy(os.path.join(src, f), os.path.join(target, f))
-    messagebox.askyesno = lambda *x, **k: True
+    asked = []
+    messagebox.askyesno = lambda *x, **k: asked.append(x) or True
     messagebox.showinfo = messagebox.showwarning = messagebox.showerror = lambda *x, **k: None
 
     import importlib.util
@@ -124,18 +125,25 @@ def main():
         c.check("B1 analysis in the tab: 6 files listed and pre-checked", sc is not None and sc[0] == 6 and sc[1], str(sc))
         c.check("B2 summary line with the saving", sc is not None and "uvolní se" in sc[2], str(sc))
         states = res.get("merge") or []
-        c.check("B3 merge in the tab: 4 merged (one of them partly), 1 refused (core differs), 1 waits for the witness's "
-                "proposal", sum(s.startswith("✔") for s in states) == 4 and sum(s.startswith("nesloučeno") for s in states) == 1
-                and sum(s.startswith("⏸ čeká na potvrzení: odebrat jádro [2]") for s in states) == 1, str(states))
+        c.check("B3 merge in the tab: 4 merged (one of them partly), 1 refused (core differs), 1 with a shifted core "
+                "waits", sum(s.startswith("✔") for s in states) == 4 and sum(s.startswith("nesloučeno") for s in states) == 1
+                and sum(s.startswith("⏸ čeká na potvrzení: odebrat jádro [2] – hraje o 69 ms dřív než DTS-HD") for s in states) == 1, str(states))
         c.check("B5 partly merged file: state '1 z 2 jader' and the kept core in the log",
                 any("sloučeno 1 z 2 jader" in s for s in states) and any("Jádro [4] (cze) zůstává" in x for x in log), str(states))
         c.check("B4 log with numbers (frames proven, saved size)", any("bit po bitu stejných" in x for x in log)
                 and any("uvolněno" in x for x in log))
-        c.check("B6 the witness in the log: DTS-HD and the core measured against the AC-3 [3], proposal",
-                any("👁️ Svědek [3] AC3 6ch: DTS-HD" in x and "návrh: odebrat jádro [2]" in x for x in log), str([x for x in log if "Svědek" in x][:2]))
+        c.check("B6 the log: the control track plays with the core (warning), the default track changes the timing",
+                any("⚠️ Kontrolní stopa [3] hraje shodně s jádrem" in x and "(DTS-HD" in x for x in log)
+                and any("⚠️ Přehrávač teď jako první vybírá jádro" in x and "o 69 ms později než dosud" in x for x in log),
+                str([x for x in log if "ontrolní stopa" in x or "řehrávač" in x][:3]))
         cf = res.get("confirm")
-        c.check("B7 confirmation of the selected file: merged, the proposal carried out", cf is not None and cf.startswith("✔ sloučeno")
-                and any("Proveden potvrzený návrh svědka: odebrat jádro [2]" in x for x in log), str(cf))
+        c.check("B7 confirmation of the selected file: the core removed", cf is not None and cf.startswith("✔ sloučeno")
+                and any("Po potvrzení odebráno posunuté jádro [2] (hraje o 69 ms dřív než DTS-HD)" in x for x in log), str(cf))
+        dlg = next((x[1] for x in asked if "posunuté" in str(x[0])), "")
+        c.info("dialog: " + dlg.replace("\n", " | "))
+        c.check("B8 the confirmation dialog shows both warnings before anything is written", dlg.count("⚠️") == 2
+                and "DTS-HD zůstane beze změny" in dlg, dlg)
+        c.check("B9 the word 'svědek' is nowhere in the log or the dialogs", not any("svěd" in str(x).lower() for x in log + asked))
     else:
         c.skip("B1-B4 tab Jádra DTS", "no DTS-HD MA sample (--dts-sample)")
     c.check("C1 no error in the window callbacks", not errors, str(errors[:1]))

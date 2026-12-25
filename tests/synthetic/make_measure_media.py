@@ -10,7 +10,7 @@ AC-3 48 kHz in MKV, the same way for the good file and the dub, unless the case 
                             the dub starts 0.8 s later in the content → delay +0.800 s (points 1 and 2: laughter)
   add_good / add_good_cz    stereo English; the second file has also another Czech dub (dub_vs_dub)
   add_ok / add_shift /      dub file with English (later by 2.0 s → delay −2.0 s) and Czech: in sync, shifted by
-  add_cut                   0.35 s against its English, cut by 1.0 s in the middle (point 3: RM DL Blackadder)
+  add_cut                   0.35 s against its English, cut by 1.0 s in the middle (point 3)
   jmp_small / jmp_big       English only, a jump of +70 ms / +200 ms in the middle (point 6)
   fps_good / fps_dub        both videos 25 fps, the dub played 0.1 % slower (24 → 23.976 without a change of the
                             video) → with the same frame rate only 1:1 is tried (point 7)
