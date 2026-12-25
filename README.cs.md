@@ -93,8 +93,10 @@ Bezpečnostní problémy prosím hlaste neveřejně – viz [SECURITY.md](SECURI
 Software je poskytován **„tak, jak je“**, bez jakékoli záruky. Používáte ho na vlastní riziko; před smazáním originálů
 vždy zkontrolujte výsledky. Autor neodpovídá za ztrátu dat ani poškozené soubory.
 
-TrackForge neobsahuje žádné nástroje třetích stran – volá FFmpeg a MKVToolNix nainstalované ve vašem počítači. Zůstávají
-majetkem svých autorů a řídí se vlastními licencemi:
+Program TrackForge neobsahuje žádné nástroje třetích stran – volá FFmpeg a MKVToolNix nainstalované ve vašem počítači.
+V tomto repozitáři navíc vychází vyzkoušená sada těchto dvou nástrojů pro Windows a Linux (předběžná vydání
+`tools-RRRR.MM.DD`), a to i s jejich zdrojovými kódy a licencemi. Nástroje zůstávají majetkem svých autorů a řídí se
+vlastními licencemi:
 
 - [FFmpeg / FFprobe](https://ffmpeg.org/) – LGPL-2.1+ nebo GPL-2.0+ (podle sestavení)
 - [MKVToolNix](https://mkvtoolnix.download/) (`mkvmerge`, `mkvextract`, `mkvpropedit`) – GPL-2.0

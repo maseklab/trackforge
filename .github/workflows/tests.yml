@@ -4,7 +4,8 @@ name: Tests
 # synthetic files with a known answer (tests/core). The DTS-HD MA sample cut from a film is never uploaded, so the
 # parts that need it are skipped here (t05 and the DTS cores tab in t06); they run on the author's machine.
 #
-#   checks   compile, version check (scripts/bump_version.py --check), pyflakes on the core and the tests
+#   checks   compile, version check (scripts/bump_version.py --check), pyflakes on the core, the tests and the tool set
+#            scripts (scripts/tools), shellcheck on their shell scripts
 #   core     tests/core t01–t08 + regression: Ubuntu 24.04, Python 3.12 with Tk 8.6 under xvfb, FFmpeg and
 #            MKVToolNix from apt (the same environment as the Docker test runner and the development cloud)
 #   windows  the platform of the desktop app: Windows, Python 3.10, files checked out with CRLF line endings;
@@ -57,15 +58,18 @@ jobs:
       - name: Compile
         run: |
           python -B -m py_compile legacy/TrackForge.py tools/*.py scripts/bump_version.py
-          python -B -m compileall -q trackforge_core tests
+          python -B -m compileall -q trackforge_core tests scripts/tools
 
       - name: Version check
         run: python scripts/bump_version.py --check
 
-      - name: Pyflakes (core and tests)
+      - name: Pyflakes (core, tests, tool set scripts)
         run: |
           python -m pip install --quiet --disable-pip-version-check pyflakes
-          python -m pyflakes trackforge_core tests
+          python -m pyflakes trackforge_core tests scripts/tools
+
+      - name: Shellcheck (tool set scripts)
+        run: shellcheck -x scripts/tools/*.sh
 
   core:
     name: Core tests (Linux)

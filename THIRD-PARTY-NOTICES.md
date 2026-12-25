@@ -1,8 +1,9 @@
 # Third-party software
 
-TrackForge is released under the [MIT License](LICENSE). It does not include or redistribute any third-party program:
-it calls the tools below, installed on your computer, and uses the listed Python libraries. Each component remains the
-property of its authors and is covered by its own license.
+TrackForge is released under the [MIT License](LICENSE). The program itself does not include any third-party program: it
+calls the tools below, installed on your computer, and uses the listed Python libraries. Separately, this repository
+publishes a set of these tools (see [Tool sets](#tool-sets)). Each component remains the property of its authors and is
+covered by its own license.
 
 TrackForge is an independent project. It is **not affiliated with, endorsed by or sponsored by** the FFmpeg or
 MKVToolNix projects. All product names and trademarks belong to their respective owners.
@@ -14,6 +15,23 @@ MKVToolNix projects. All product names and trademarks belong to their respective
 | [FFmpeg / FFprobe](https://ffmpeg.org/) | audio analysis and conversion, reading tracks | LGPL-2.1+, or GPL-2.0+ for builds with GPL parts | [ffmpeg.org/download.html](https://ffmpeg.org/download.html) |
 | [MKVToolNix](https://mkvtoolnix.download/) (`mkvmerge`, `mkvextract`, `mkvpropedit`) | mux, track extraction, flags and tags | GPL-2.0 | [mkvtoolnix.download/source.html](https://mkvtoolnix.download/source.html) |
 | [BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) (optional, needs Java) | fallback for forced PGS subtitles | Apache-2.0 | [github.com/mjuhasz/BDSup2Sub](https://github.com/mjuhasz/BDSup2Sub) |
+
+## Tool sets
+
+The pre-releases `tools-YYYY.MM.DD` of this repository contain FFmpeg / FFprobe and MKVToolNix (`mkvmerge`,
+`mkvpropedit`, `mkvextract`) for Windows x64, Linux amd64 and Linux arm64. They are built by the scripts in
+[`scripts/tools`](scripts/tools). Every set has a `LICENSES.md` in each archive and a separate archive with the
+source code (`tf-tools-…-sources.tar`).
+
+| Part of the set | License | How it is made |
+|---|---|---|
+| `ffmpeg`, `ffprobe` | LGPL-2.1+ | built from the FFmpeg release source, without GPL parts |
+| [dav1d](https://code.videolan.org/videolan/dav1d) (AV1 decoder, inside FFmpeg) | BSD-2-Clause | built from source |
+| [zlib](https://zlib.net/), [bzip2](https://sourceware.org/bzip2/) (inside FFmpeg) | Zlib, bzip2 license | Windows: built from source; Linux: Debian packages |
+| [GNU libiconv](https://www.gnu.org/software/libiconv/) (inside FFmpeg, Windows only) | LGPL-2.1+ | built from source |
+| `mkvmerge`, `mkvpropedit`, `mkvextract` | GPL-2.0 | Windows: official portable release, unmodified; Linux: official Debian package packed into single files |
+| [staticx](https://github.com/JonathonReinhart/staticx) (loader inside the packed Linux files) | GPL-2.0+ with an exception for the packed program | built from source |
+| Debian libraries inside the packed Linux files | listed in `LICENSES.md` of each set | Debian packages |
 
 ## Python
 

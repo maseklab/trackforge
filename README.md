@@ -95,8 +95,10 @@ Security problems please report privately – see [SECURITY.md](SECURITY.md).
 The software is provided **"as is"**, without warranty of any kind. Use it at your own risk; always check the results
 before deleting the originals. The author is not liable for data loss or damaged files.
 
-TrackForge does not include any third-party tools – it calls FFmpeg and MKVToolNix installed on your computer. They
-remain the property of their authors and are covered by their own licenses:
+The TrackForge program does not include any third-party tools – it calls FFmpeg and MKVToolNix installed on your
+computer. This repository also publishes a tested set of these two tools for Windows and Linux (pre-releases
+`tools-YYYY.MM.DD`), together with their source code and licenses. The tools remain the property of their authors and are
+covered by their own licenses:
 
 - [FFmpeg / FFprobe](https://ffmpeg.org/) – LGPL-2.1+ or GPL-2.0+ (depends on the build)
 - [MKVToolNix](https://mkvtoolnix.download/) (`mkvmerge`, `mkvextract`, `mkvpropedit`) – GPL-2.0

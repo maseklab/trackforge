@@ -1,0 +1,2 @@
+# Shell scripts run in Linux containers - always LF, also in a Windows working copy
+*.sh text eol=lf
