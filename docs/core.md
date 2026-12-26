@@ -255,6 +255,22 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
 - Errors: `mux.MuxError` with `code` `output_is_source`, `no_output`, `stretch_failed`, `no_video`; a failed tool raises
   `ToolError`. Events: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
 
+### Cleaning, conventions and tags (since 0.35.0-dev.6)
+
+`trackforge_core.clean` works on one finished file and changes it in place; a remux (removing or reordering tracks) is
+written next to it and moved into place when complete. Nothing is re-encoded. Not in the command line yet.
+
+| Function | What it does | Returns |
+|---|---|---|
+| `clean(ctx, path, title, tags, attachments, default_flags, global_tags)` | title, tags (see [MKV tags](tags.md)), attachments (fonts stay with ASS subtitles), cover pictures stored as video, Default flags | `Cleaned`; `error` = mkvpropedit failed, the header is as it was |
+| `apply_style(ctx, path, Style(order, names, clear_title, clear_default))` | order of the audio by language and bit rate, names of tracks (`keep`, `drop`, `distinct`), Default flags | `Styled` |
+| `check(ctx, path, expected_duration, expect_audio)` | can it be a finished film (headers only) | `Checked`: `ok`, `problem` = `missing`, `duration`, `no_video`, `no_audio` |
+| `drop_tracks(ctx, path, video, audio, subs, out)` | removes tracks (mkvmerge IDs), into `out` or in place | path, `None` = nothing to remove |
+
+`trackforge_core.tags`: `read`, `write_global`, `result_tags(source_tags, audio, subs, filtered)` – the global tags of a
+result from those of the good source and the new sync status (`Origin(changed, status)`). Tags that cannot be read are
+`None` and are then left alone.
+
 ## Measuring (since 0.35.0-dev.3)
 
 **Exact reading.** Every measured piece is read on the timeline of the container, as `mkvmerge --sync` sees it:

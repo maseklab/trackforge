@@ -1,4 +1,4 @@
-"""Runs all tests of the core (t01–t09, t13, t14) and the regression of the desktop app on the synthetic set.
+"""Runs all tests of the core (t01–t09, t13–t15) and the regression of the desktop app on the synthetic set.
 
   python tests/core/run_all.py --work <folder> [--ref legacy_0.35.0-dev.1.py] [--dts-sample sample.dts] [--only t01,t03]
                                 [--tools set|path]
@@ -22,7 +22,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_probe", "t05_dts", "t06_gui_smoke",
-         "t07_measure", "t08_control", "t09_fallback", "t13_toolset", "t14_mux"]
+         "t07_measure", "t08_control", "t09_fallback", "t13_toolset", "t14_mux", "t15_clean"]
 
 
 def annotate(test, fails):

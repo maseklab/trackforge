@@ -252,6 +252,22 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
 - Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`; selhání nástroje vyvolá
   `ToolError`. Události: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
 
+### Úklid, zvyklosti a tagy (od 0.35.0-dev.6)
+
+`trackforge_core.clean` pracuje s jedním hotovým souborem a mění ho na místě; remux (odebrání nebo přeřazení stop) vzniká
+vedle něj a na místo se přesune až hotový. Nic se nepřevádí. V příkazové řádce zatím není.
+
+| Funkce | Co dělá | Vrací |
+|---|---|---|
+| `clean(ctx, path, title, tags, attachments, default_flags, global_tags)` | název, tagy (viz [Tagy MKV](tags.md)), přílohy (fonty zůstanou u titulků ASS), obaly uložené jako video, příznaky Default | `Cleaned`; `error` = mkvpropedit selhal, hlavička zůstala |
+| `apply_style(ctx, path, Style(order, names, clear_title, clear_default))` | pořadí zvuku podle jazyka a datového toku, názvy stop (`keep`, `drop`, `distinct`), příznaky Default | `Styled` |
+| `check(ctx, path, expected_duration, expect_audio)` | může to být hotový film (jen hlavičky) | `Checked`: `ok`, `problem` = `missing`, `duration`, `no_video`, `no_audio` |
+| `drop_tracks(ctx, path, video, audio, subs, out)` | odebere stopy (ID z mkvmerge), do `out` nebo na místě | cestu, `None` = není co odebrat |
+
+`trackforge_core.tags`: `read`, `write_global`, `result_tags(source_tags, audio, subs, filtered)` – globální tagy výsledku
+z tagů kvalitního zdroje a nového stavu synchronizace (`Origin(changed, status)`). Tagy, které nejde přečíst, jsou `None`
+a pak se nemění.
+
 ## Měření (od 0.35.0-dev.3)
 
 **Přesné čtení.** Každý měřený úsek se čte na časové ose kontejneru, tak jak ji vidí `mkvmerge --sync`: FFmpeg skočí

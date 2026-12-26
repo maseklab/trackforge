@@ -77,8 +77,8 @@ filmy – výsledek je vždy nový soubor.
 
 ## Plánovaný vývoj
 
-- **Jedno jádro** – synchronizace, role stop, slučování jader DTS a skládání už běží ve společném jádře (`trackforge_core`);
-  úklid a titulky přijdou. Stejné jádro bude pro některé kontroly používat i [HB Cluster](https://github.com/maseklab/hb-cluster).
+- **Jedno jádro** – synchronizace, role stop, slučování jader DTS, skládání a úklid už běží ve společném jádře
+  (`trackforge_core`); titulky přijdou. Stejné jádro bude pro některé kontroly používat i [HB Cluster](https://github.com/maseklab/hb-cluster).
 - **Webové rozhraní** – stejné technologie a vzhled jako HB Cluster, jako Docker obraz i jako aplikace pro Windows.
 - **Chirurg s obrazem vedle sebe** a posunem po snímcích, **synchronizace titulků** podle řeči.
 - **Přehled knihovny** napojený na Radarr: filmy bez ověřeného dabingu, staré presety převodu (z tagů MKV).

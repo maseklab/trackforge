@@ -147,11 +147,11 @@ class Ctx:
         return ev
 
     # --- running tools ------------------------------------------------------------------------------
-    def run(self, cmd, text=True, ok_codes=None, timeout=None):
+    def run(self, cmd, text=True, ok_codes=None, timeout=None, cwd=None):
         """Runs a tool like the desktop app's run_cancellable: cancel kills it, a bad return code raises ToolError.
         Returns stdout (str when text=True, else bytes)."""
         self.check()
-        kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags,
+        kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags, cwd=cwd,
                   **_own_group())
         if text:
             kw.update(text=True, encoding="utf-8", errors="ignore")
@@ -185,12 +185,12 @@ class Ctx:
             raise ToolError(proc.returncode, err, out)
         return out
 
-    def run_raw(self, cmd, timeout=None):
+    def run_raw(self, cmd, timeout=None, cwd=None):
         """Like subprocess.run(capture_output=True), but cancellable. Returns (returncode, stdout bytes, stderr bytes)
         and never raises ToolError – for callers that judge the result themselves (as the desktop app did)."""
         self.check()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags,
-                                **_own_group())
+                                cwd=cwd, **_own_group())
         with self._lock:
             self._procs.add(proc)
         started = time.time()

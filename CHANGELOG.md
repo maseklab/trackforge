@@ -45,6 +45,7 @@ project uses Semantic Versioning.
 - Own tool set: the desktop app downloads FFmpeg and MKVToolNix itself (built and tested in this repository, checked by SHA-256, started for a trial before use). Every version of TrackForge uses one exact set, so the results are the same everywhere. The last working set stays when a download fails; the download can be switched off, the set can be loaded from a file, and own tools can be used instead (paths from older settings are kept).
 - Command line: `tools status`, `tools install`, options `--tools` and `--tools-dir`; the JSON of every command says which tools and versions were used.
 
+- `trackforge_core.clean` and `trackforge_core.tags`: the junk cleaner, "My conventions", the integrity check and the MKV tags are part of the core too; `tools/mkv_tags.py` and `tools/fix_dub_sync.py` use the same code. Results stay the same.
 - `trackforge_core.mux` and `trackforge_core.fallback`: putting the resulting film together and the AC3 / E-AC3 tracks are part of the core. The desktop app (tab 1, batch, remux without a dub, Chirurg) uses it with the same results as before.
 
 ### Changed
@@ -70,6 +71,8 @@ project uses Semantic Versioning.
 - The AC3/E-AC3 fallback plays with its source also when the source track starts later or was moved by a delay (the fallback used to lose the delay and played out of sync).
 - A dub that is stretched to another tempo keeps its place when the whole dub file starts later than at zero.
 - When FFmpeg cannot read a subtitle track, the ASS → SRT conversion and the cleaner of empty subtitles keep the track (it used to be taken as empty and removed). Converted subtitles keep the hearing impaired and commentary flags.
+- The integrity check notices a result without video (it used to pass), and a failed clean-up of the header is reported as an error in the log.
+- `tools/fix_dub_sync.py`: a re-encoded track keeps its place in a file that starts later than at zero.
 - The result can no longer be written over one of the source files.
 - A cancelled or failed mux leaves no temporary files next to the output.
 - Commentary, visual impaired and hearing impaired flags are read from mkvmerge correctly (they were looked up under wrong keys).

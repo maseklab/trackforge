@@ -198,6 +198,14 @@ def ensure_mux_media(work):
     return d
 
 
+def ensure_clean_media(work):
+    """Small films with junk of make_clean_media.py (cleaning, conventions, tags)."""
+    d = os.path.join(work, "clean")
+    if not os.path.exists(os.path.join(d, "late.mkv")) or _media_version(d) != "1":
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_clean_media.py"), d], check=True, env=media_env())
+    return d
+
+
 def ensure_roles_media(work):
     d = os.path.join(work, "roles")
     if not os.path.exists(os.path.join(d, "roles.mkv")):

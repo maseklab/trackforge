@@ -146,7 +146,8 @@ def fix_file(path, offsets, drifts, drops, keep_one_cz, out_dir, tools, verify=T
             sr = t["sample_rate"]
             af = f"aresample=async=1:first_pts=0,asetrate={sr * (1.0 + b):.6f},aresample={sr}"
             print(f"   stopa [{idx}]: přepočet rozjíždění {b_ppm:+.1f} ppm, kodek {t['codec']} -> {codec}…")
-            run([ffmpeg, "-v", "error", "-y", "-i", path, "-map", f"0:{idx}", "-af", af, *enc, new_file], "Převod stopy")
+            # -copyts: bez něj FFmpeg odečte začátek souboru a stopa ze souboru, který nezačíná v nule, by se posunula
+            run([ffmpeg, "-v", "error", "-y", "-copyts", "-i", path, "-map", f"0:{idx}", "-af", af, *enc, new_file], "Převod stopy")
             new_inputs.append((to_mkv[idx], new_file, t, round(-a_ms / (1.0 + b))))
 
         cmd = [mkvmerge, "-o", out_path]
