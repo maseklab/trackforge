@@ -45,7 +45,10 @@ project uses Semantic Versioning.
 - Own tool set: the desktop app downloads FFmpeg and MKVToolNix itself (built and tested in this repository, checked by SHA-256, started for a trial before use). Every version of TrackForge uses one exact set, so the results are the same everywhere. The last working set stays when a download fails; the download can be switched off, the set can be loaded from a file, and own tools can be used instead (paths from older settings are kept).
 - Command line: `tools status`, `tools install`, options `--tools` and `--tools-dir`; the JSON of every command says which tools and versions were used.
 
+- `trackforge_core.mux` and `trackforge_core.fallback`: putting the resulting film together and the AC3 / E-AC3 tracks are part of the core. The desktop app (tab 1, batch, remux without a dub, Chirurg) uses it with the same results as before.
+
 ### Changed
+- A result that does not pass the integrity check is reported as an error instead of "done" (the file stays for a look); in the batch the episode is marked as failed.
 - The desktop app no longer needs SciPy: the core does the same computation with numpy. SciPy is only used by the tests (`tests/requirements.txt`).
 - Sync verification by anchors: many short windows, and only places with a clear match count – music, effects and laughter; dialogue is left out (5.1 without the centre channel, stereo L−R). A correct dub in another language is no longer refused, the delay is refined to milliseconds, and jumps in the delay are reported from 60 ms (above 150 ms the result is refused). When only a few clear places agree, their delay is offered for a check by ear.
 - Measured pieces are read exactly on the timeline of the MKV (codec delay of the track, a track that starts later, inexact FFmpeg seeking), so the measured delay matches what mkvmerge applies.
@@ -64,6 +67,11 @@ project uses Semantic Versioning.
 - The junk cleaner no longer fails completely when a track has the Default flag set.
 - A track name containing "ma" is no longer taken as lossless audio.
 - The AC3/E-AC3 fallback is made again for DTS-HD MA whose bit rate is stored in the track statistics (it was taken as a lossy DTS core and skipped); a commentary or audio description in AC3 no longer stops the fallback for its language.
+- The AC3/E-AC3 fallback plays with its source also when the source track starts later or was moved by a delay (the fallback used to lose the delay and played out of sync).
+- A dub that is stretched to another tempo keeps its place when the whole dub file starts later than at zero.
+- When FFmpeg cannot read a subtitle track, the ASS → SRT conversion and the cleaner of empty subtitles keep the track (it used to be taken as empty and removed). Converted subtitles keep the hearing impaired and commentary flags.
+- The result can no longer be written over one of the source files.
+- A cancelled or failed mux leaves no temporary files next to the output.
 - Commentary, visual impaired and hearing impaired flags are read from mkvmerge correctly (they were looked up under wrong keys).
 - Commentary tracks are no longer pre-selected for the output and can never be chosen as the reference track for the sync (audio description had too small a penalty: a 6-channel AD track could still win).
 - The batch used the radar settings from tab 1 without showing them anywhere.

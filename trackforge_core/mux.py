@@ -1,0 +1,276 @@
+"""Putting the resulting movie together: tracks of the good file + tracks of the dub file (moved, or moved and
+stretched) + separate files, in the given order, with the given names and flags. One place for the desktop app
+(tab 1, batch, remux without a dub, manual Chirurg), the command line and HB Cluster.
+
+The core asks nothing and decides nothing on behalf of a person: the caller chooses the tracks, the tempo and delay
+(trackforge_core.sync) and whether the end is trimmed (overhang says what would be cut). The sources are only read; the
+result is written into a temporary file next to the output and moved into place when mkvmerge succeeded.
+
+Model as in sync: t_good = delay + t_dub / tempo.
+"""
+import os
+import shutil
+import tempfile
+import uuid
+from dataclasses import dataclass, field
+
+GOOD, DUB = 0, 1
+MIN_OUTPUT = 10240            # a smaller file is not a movie
+STRETCH_CODEC, STRETCH_BITRATE = "ac3", "640k"
+TRIM_FROM = 2.0               # seconds the dub may reach past the picture without a word
+TEXT_SUBS = (".srt", ".ass", ".ssa")
+
+# The audio is decoded on the timeline of the MKV: silence is put in front of a track that starts later, what lies before
+# zero is cut. Without -copyts FFmpeg subtracts the start of the file, without first_pts it drops the start of the track.
+TIMELINE_INPUT = ("-copyts",)
+TIMELINE_FILTER = "aresample=async=1:first_pts=0"
+
+
+class MuxError(Exception):
+    """code: output_is_source, no_output, stretch_failed, no_video"""
+
+    def __init__(self, code, detail=""):
+        self.code, self.detail = code, detail
+        super().__init__(f"{code}: {detail}" if detail else code)
+
+
+@dataclass
+class Flags:
+    """What the output says about a track. None = the flag is not written (mkvmerge keeps the one of the source)."""
+    default: bool = False
+    forced: bool = None
+    comment: bool = None
+    vi: bool = None
+    hi: bool = None
+    name: str = None
+
+    def options(self, tid):
+        out = ["--default-track", f"{tid}:{_yn(self.default)}"]
+        for opt, v in (("--forced-display-flag", self.forced), ("--commentary-flag", self.comment),
+                       ("--visual-impaired-flag", self.vi), ("--hearing-impaired-flag", self.hi)):
+            if v is not None:
+                out += [opt, f"{tid}:{_yn(v)}"]
+        if self.name is not None:
+            out += ["--track-name", f"{tid}:{self.name}"]
+        return out
+
+
+@dataclass
+class Item:
+    """One track of the result. track: a dictionary of probe.probe_tracks (mkv_id, idx, lang_raw, codec).
+    path: a separate file with this single track (external or extracted subtitles, external audio); delay_ms then says
+    how to move it – None = like the tracks of its source (src=DUB: moved and stretched with the dub)."""
+    src: int
+    kind: str                     # "audio" | "subs"
+    track: dict
+    flags: Flags = field(default_factory=Flags)
+    path: str = None
+    delay_ms: int = None
+
+
+@dataclass
+class Job:
+    good: str
+    out: str
+    items: list                   # in the order of the output, audio first
+    video_ids: list               # mkvmerge IDs of the real video of the good file
+    dub: str = None
+    tempo: float = 1.0
+    delay_ms: int = 0
+    stretch: bool = False         # the dub is re-encoded with another tempo (otherwise only moved, lossless)
+    chapters_good: bool = True
+    chapters_dub: bool = False
+    trim_to: float = None         # seconds; the result ends here
+    track_order: bool = True      # False = the order mkvmerge gives by itself (file by file)
+    dub_always: bool = False      # the dub file is an input even when nothing is taken from it
+
+
+def _yn(v):
+    return "yes" if v else "no"
+
+
+def timecode(seconds):
+    h, m, s = int(seconds // 3600), int((seconds % 3600) // 60), seconds % 60
+    return f"{h:02d}:{m:02d}:{s:06.3f}"
+
+
+def overhang(dur_good, dur_dub, tempo, delay):
+    """How many seconds the dub reaches past the end of the picture."""
+    return delay + dur_dub / tempo - dur_good
+
+
+def can_trim(tracks):
+    """mkvmerge cannot split FLAC cleanly, so a result with FLAC is never trimmed."""
+    return not any("flac" in str(t.get("codec", "")).lower() for t in tracks)
+
+
+def charset_options(path):
+    """Text subtitles that are not UTF-8 (typically older Czech SRT) are read as Windows-1250."""
+    if not path.lower().endswith(TEXT_SUBS):
+        return []
+    try:
+        with open(path, "rb") as fh:
+            fh.read().decode("utf-8")
+        return []
+    except UnicodeDecodeError:
+        return ["--sub-charset", "0:cp1250"]
+    except OSError:
+        return []
+
+
+def same_file(a, b):
+    if not a or not b:
+        return False
+    if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def check_output(out, *sources):
+    """The result must never be written over a source (it can be a seeded torrent)."""
+    for s in sources:
+        if same_file(out, s):
+            raise MuxError("output_is_source", s)
+
+
+def replace_file(src, dst):
+    """Moves a finished file into place, also between disks."""
+    if not os.path.exists(src):
+        raise FileNotFoundError(src)
+    try:
+        os.replace(src, dst)
+    except OSError:
+        if os.path.exists(dst):
+            os.remove(dst)
+        shutil.move(src, dst)
+
+
+def temp_folder(ctx, prefix):
+    return tempfile.mkdtemp(prefix=prefix, dir=ctx.temp_dir if ctx.temp_dir and os.path.isdir(ctx.temp_dir) else None)
+
+
+def timeline_audio(ctx, src, idx, out, codec, bitrate, channels=None, extra_filter=""):
+    """Encodes one audio track so that its first sample is time 0 of the MKV: the new track fits without any delay."""
+    cmd = [ctx.tools.ffmpeg, "-y", "-v", "error", *TIMELINE_INPUT, "-i", src, "-map", f"0:{idx}",
+           "-filter:a", TIMELINE_FILTER + (f",{extra_filter}" if extra_filter else ""), "-c:a", codec]
+    if channels:
+        cmd += ["-ac", str(channels)]
+    ctx.run(cmd + ["-b:a", bitrate, out])
+    if not os.path.exists(out) or os.path.getsize(out) < 1024:
+        raise MuxError("stretch_failed" if extra_filter else "no_output", f"track {idx}")
+
+
+def _source_args(items, src, kind, sync):
+    """Selection of the tracks of one kind from one file and their options."""
+    chosen = [i for i in items if i.src == src and i.kind == kind and not i.path]
+    if not chosen:
+        return ["--no-audio" if kind == "audio" else "--no-subtitles"]
+    args = ["--audio-tracks" if kind == "audio" else "--subtitle-tracks", ",".join(str(i.track["mkv_id"]) for i in chosen)]
+    for i in chosen:
+        tid = i.track["mkv_id"]
+        args += i.flags.options(tid) + ([] if sync is None else ["--sync", f"{tid}:{sync}"])
+        args += ["--language", f"{tid}:{i.track['lang_raw']}"]
+    return args
+
+
+def build_command(mkvmerge, job, out, stretched=None):
+    """The mkvmerge command of a job. stretched: {position in job.items: file with the stretched dub track}."""
+    stretched = stretched or {}
+    items = job.items
+    scale = f",{1.0 / job.tempo:.6f}" if job.stretch else ""
+    cmd = [mkvmerge, "-o", out]
+    if job.trim_to:
+        cmd += ["--split", f"parts:-{timecode(job.trim_to)}"]
+
+    # 0: the good file – only real video, no picture tracks
+    if not job.chapters_good:
+        cmd.append("--no-chapters")
+    cmd += _source_args(items, GOOD, "audio", None) + _source_args(items, GOOD, "subs", None)
+    cmd += ["--video-tracks", ",".join(str(v) for v in job.video_ids), job.good]
+    token = {n: f"0:{i.track['mkv_id']}" for n, i in enumerate(items) if i.src == GOOD and not i.path}
+    n_in = 1
+
+    # stretched dub tracks, each in its own file
+    for n, path in stretched.items():
+        i = items[n]
+        cmd += i.flags.options("0") + ["--sync", f"0:{job.delay_ms}", "--language", f"0:{i.track['lang_raw']}", path]
+        token[n] = f"{n_in}:0"
+        n_in += 1
+
+    # the dub file
+    direct = [(n, i) for n, i in enumerate(items) if i.src == DUB and not i.path and n not in stretched]
+    if job.dub and (direct or job.chapters_dub or job.dub_always):
+        cmd.append("--no-video")
+        if not job.chapters_dub:
+            cmd.append("--no-chapters")
+        only = [i for _, i in direct]
+        cmd += _source_args(only, DUB, "audio", job.delay_ms) + _source_args(only, DUB, "subs", f"{job.delay_ms}{scale}")
+        cmd.append(job.dub)
+        for n, i in direct:
+            token[n] = f"{n_in}:{i.track['mkv_id']}"
+        n_in += 1
+
+    # separate files
+    for n, i in enumerate(items):
+        if not i.path:
+            continue
+        cmd += i.flags.options("0") + ["--language", f"0:{i.track['lang_raw']}"]
+        if i.delay_ms is None and i.src == DUB:
+            cmd += ["--sync", f"0:{job.delay_ms}{scale}"]
+        elif i.delay_ms:
+            cmd += ["--sync", f"0:{int(i.delay_ms)}"]
+        if i.kind == "subs":
+            cmd += charset_options(i.path)
+        cmd.append(i.path)
+        token[n] = f"{n_in}:0"
+        n_in += 1
+
+    if job.track_order:
+        cmd += ["--track-order", ",".join([f"0:{v}" for v in job.video_ids] + [token[n] for n in range(len(items))])]
+    return cmd
+
+
+def run(ctx, job):
+    """Puts the movie together. Returns the path of the result. Nothing is left behind after an error or a
+    cancellation, and an older file at the output stays until the new one is complete."""
+    check_output(job.out, job.good, job.dub, *[i.path for i in job.items if i.path])
+    if not job.video_ids:
+        raise MuxError("no_video", job.good)
+    folder = os.path.dirname(os.path.abspath(job.out))
+    os.makedirs(folder, exist_ok=True)
+    ext = os.path.splitext(job.out)[1] or ".mkv"
+    base = f"_sync_temp_{uuid.uuid4().hex[:8]}"
+    tmp = temp_folder(ctx, "tf_mux_")
+
+    def pieces():
+        return sorted(f for f in os.listdir(folder) if f.startswith(base))
+    try:
+        stretched = {}
+        if job.stretch:
+            todo = [(n, i) for n, i in enumerate(job.items) if i.src == DUB and i.kind == "audio" and not i.path]
+            for k, (n, i) in enumerate(todo, 1):
+                ctx.check()
+                ctx.emit("mux.stretch", i=k, n=len(todo), idx=i.track["idx"], tempo=job.tempo)
+                path = os.path.join(tmp, f"dub_{k}.{STRETCH_CODEC}")
+                timeline_audio(ctx, job.dub, i.track["idx"], path, STRETCH_CODEC, STRETCH_BITRATE,
+                               extra_filter=f"atempo={job.tempo:.6f}")
+                stretched[n] = path
+                ctx.progress(0.8 * k / len(todo))
+        ctx.emit("mux.merge", out=job.out)
+        ctx.run(build_command(ctx.tools.mkvmerge, job, os.path.join(folder, base + ext), stretched))
+        made = pieces()               # with --split mkvmerge numbers the files (…-001.mkv)
+        if not made or os.path.getsize(os.path.join(folder, made[0])) < MIN_OUTPUT:
+            raise MuxError("no_output", job.out)
+        replace_file(os.path.join(folder, made[0]), job.out)
+        ctx.progress(1.0)
+        return job.out
+    finally:
+        for f in pieces():
+            try:
+                os.remove(os.path.join(folder, f))
+            except OSError:
+                pass
+        shutil.rmtree(tmp, ignore_errors=True)

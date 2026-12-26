@@ -6,11 +6,11 @@ name: Tests
 #
 #   checks   compile, version check (scripts/bump_version.py --check), pyflakes on the core, the tests and the tool set
 #            scripts (scripts/tools), shellcheck on their shell scripts
-#   core     tests/core t01–t09, t13 + regression on the tool set of this version: Ubuntu 24.04, Python 3.12 with Tk
+#   core     tests/core t01–t09, t13, t14 + regression on the tool set of this version: Ubuntu 24.04, Python 3.12 with Tk
 #            8.6 under xvfb (the same environment as the Docker test runner and the development cloud)
 #   system   the measuring and reading tests with FFmpeg and MKVToolNix from apt – for people who use their own tools
 #   windows  the platform of the desktop app: Windows, Python 3.10, files checked out with CRLF line endings;
-#            compile, version check, t01, t02, t04, t07, t08 and t13 on the tool set
+#            compile, version check, t01, t02, t04, t07, t08, t13 and t14 on the tool set
 #
 # FFmpeg from apt / Chocolatey makes the synthetic media (the tool set has no video encoders).
 #
@@ -161,8 +161,8 @@ jobs:
           ffmpeg -hide_banner -version | head -1
           mkvmerge --version
 
-      - name: Core tests t01, t02, t04, t07, t08, t09 (tools from PATH)
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --tools path --only t01,t02,t04,t07,t08,t09
+      - name: Core tests t01, t02, t04, t07, t08, t09, t14 (tools from PATH)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --tools path --only t01,t02,t04,t07,t08,t09,t14
 
       - name: Summary
         if: ${{ !cancelled() }}
@@ -230,8 +230,8 @@ jobs:
           python -B -m compileall -q trackforge_core tests
           python scripts/bump_version.py --check
 
-      - name: Core tests t01, t02, t04, t07, t08, t13 (tool set)
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04,t07,t08,t13
+      - name: Core tests t01, t02, t04, t07, t08, t13, t14 (tool set)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04,t07,t08,t13,t14
 
       - name: Summary
         if: ${{ !cancelled() }}

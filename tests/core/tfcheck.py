@@ -77,6 +77,25 @@ def ref_legacy(a):
     return out
 
 
+MUX_REF_COMMIT = "986b222"   # 0.35.0-dev.5 – the last desktop app that put the film together itself
+
+
+def ref_mux_legacy(a):
+    """Path of the desktop app 0.35.0-dev.5 (putting the film together; it uses the core of the tested tree)."""
+    given = os.environ.get("TF_REF_MUX")
+    if given and os.path.exists(given):
+        return given
+    out = os.path.join(a.work, "TrackForge_0.35.0-dev.5.py")
+    if not os.path.exists(out):
+        r = subprocess.run(["git", "-C", REPO, "show", f"{MUX_REF_COMMIT}:legacy/TrackForge.py"], capture_output=True,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+        if r.returncode != 0 or not r.stdout:
+            return None
+        with open(out, "wb") as fh:
+            fh.write(r.stdout)
+    return out
+
+
 def load_suite(path, name):
     """Loads the desktop app without the Tk window (as tests/synthetic/run_legacy.py)."""
     for mod in ["tkinter", "tkinter.filedialog", "tkinter.ttk", "tkinter.messagebox", "tkinter.scrolledtext"]:
@@ -168,6 +187,14 @@ def ensure_control_media(work):
     d = os.path.join(work, "control")
     if not os.path.exists(os.path.join(d, "w_hdgap.mkv")) or _media_version(d) != "1":
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_control_media.py"), d], check=True, env=media_env())
+    return d
+
+
+def ensure_mux_media(work):
+    """Small films of make_mux_media.py (putting the result together)."""
+    d = os.path.join(work, "mux")
+    if not os.path.exists(os.path.join(d, "silent.mkv")) or _media_version(d) != "1":
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_mux_media.py"), d], check=True, env=media_env())
     return d
 
 

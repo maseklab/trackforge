@@ -424,3 +424,19 @@ def toolset_error(code, detail="", lang="cs"):
     if not detail:
         return text
     return f"{text} {detail}" if code == "space" else f"{text} ({detail})"
+
+
+MUX_ERRORS = {
+    "output_is_source": {"cs": "Výsledek nejde uložit přes zdrojový soubor. Zvolte jiný název nebo složku.",
+                         "en": "The result cannot be written over a source file. Choose another name or folder."},
+    "no_output": {"cs": "Nástroj nevytvořil výstupní soubor.", "en": "The tool did not write the output file."},
+    "stretch_failed": {"cs": "FFmpeg nevytvořil zvukovou stopu s upraveným tempem.",
+                       "en": "FFmpeg did not write the audio track with the new tempo."},
+    "no_video": {"cs": "V souboru nejde najít obraz (mkvmerge).", "en": "No video was found in the file (mkvmerge)."},
+}
+
+
+def mux_error_text(code, detail="", lang="cs"):
+    """trackforge_core.mux.MuxError as a sentence."""
+    text = MUX_ERRORS.get(code, {}).get(lang) or code
+    return f"{text} ({detail})" if detail else text

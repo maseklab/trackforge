@@ -226,6 +226,32 @@ report = dts.scan(ctx, ["/filmy"])
 
 Zrušení vyvolá `trackforge_core.Cancelled` a zastaví běžící nástroj; selhání nástroje vyvolá `ToolError`.
 
+### Skládání výsledného filmu (od 0.35.0-dev.6)
+
+`trackforge_core.mux` vyrobí výsledné MKV ze seznamu stop v pořadí výstupu: stopy kvalitního souboru, stopy dabingu
+(posunuté bezztrátově, nebo natažené na jiné tempo a převedené do AC-3 640 kb/s) a samostatné soubory (externí titulky
+a zvuk). Na nic se neptá: jestli se ořízne konec (`overhang`, `can_trim`) a jestli se smí změnit tempo, rozhoduje volající.
+V příkazové řádce zatím není.
+
+```python
+from trackforge_core import fallback, mux
+job = mux.Job(good="dobry.mkv", dub="dabing.mkv", out="film.mkv", video_ids=stopy_dobry["mkv_v"],
+              tempo=sol.tempo, delay_ms=round(sol.delay * 1000), stretch=sol.drift >= 0.2,
+              items=[mux.Item(mux.GOOD, "audio", stopy_dobry["audio"][0]),
+                     mux.Item(mux.DUB, "audio", stopy_dabing["audio"][0], mux.Flags(default=False, name="Čeština")),
+                     mux.Item(2, "subs", {"lang_raw": "cze"}, path="film.srt", delay_ms=0)])
+mux.run(ctx, job)
+fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film.mkv")   # t: z fallback.candidates
+```
+
+- Zdroje se jen čtou. Výstup, který je zároveň vstupem, se odmítne (`output_is_source`).
+- Výsledek vzniká vedle výstupu pod dočasným názvem a na místo se přesune až hotový; po chybě nebo zrušení nic nezbude
+  a starší výsledek zůstane.
+- Převedený zvuk (natažený dabing, záložní stopa) začíná v nule časové osy MKV: stopa, která začíná později, dostane
+  ticho, co leží před nulou, se odřízne. Nová stopa proto nepotřebuje vlastní posun.
+- Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`; selhání nástroje vyvolá
+  `ToolError`. Události: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
+
 ## Měření (od 0.35.0-dev.3)
 
 **Přesné čtení.** Každý měřený úsek se čte na časové ose kontejneru, tak jak ji vidí `mkvmerge --sync`: FFmpeg skočí

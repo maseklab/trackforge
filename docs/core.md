@@ -229,6 +229,32 @@ report = dts.scan(ctx, ["/movies"])
 
 Cancelling raises `trackforge_core.Cancelled` and stops the running tool; a failed tool raises `ToolError`.
 
+### Putting the film together (since 0.35.0-dev.6)
+
+`trackforge_core.mux` makes the resulting MKV from a list of tracks in the order of the output: tracks of the good file,
+tracks of the dub (moved losslessly, or stretched to another tempo and encoded to AC-3 640 kbit/s) and separate files
+(external subtitles and audio). It asks nothing: whether the end is trimmed (`overhang`, `can_trim`) and whether a tempo
+may change is decided by the caller. Not in the command line yet.
+
+```python
+from trackforge_core import fallback, mux
+job = mux.Job(good="good.mkv", dub="dub.mkv", out="film.mkv", video_ids=tracks_good["mkv_v"],
+              tempo=sol.tempo, delay_ms=round(sol.delay * 1000), stretch=sol.drift >= 0.2,
+              items=[mux.Item(mux.GOOD, "audio", tracks_good["audio"][0]),
+                     mux.Item(mux.DUB, "audio", tracks_dub["audio"][0], mux.Flags(default=False, name="Czech")),
+                     mux.Item(2, "subs", {"lang_raw": "cze"}, path="film.srt", delay_ms=0)])
+mux.run(ctx, job)
+fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film.mkv")   # t: from fallback.candidates
+```
+
+- The sources are only read. An output that is one of the inputs is refused (`output_is_source`).
+- The result is written next to the output under a temporary name and moved into place when it is complete; after an error
+  or a cancellation nothing is left behind and an older result stays.
+- Encoded audio (stretched dub, fallback) starts at zero of the timeline of the MKV: a track that starts later gets
+  silence, what lies before zero is cut. The new track therefore needs no delay of its own.
+- Errors: `mux.MuxError` with `code` `output_is_source`, `no_output`, `stretch_failed`, `no_video`; a failed tool raises
+  `ToolError`. Events: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
+
 ## Measuring (since 0.35.0-dev.3)
 
 **Exact reading.** Every measured piece is read on the timeline of the container, as `mkvmerge --sync` sees it:

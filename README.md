@@ -78,8 +78,8 @@ source movies – the result is always a new file.
 
 ## Roadmap
 
-- **One engine** – sync, track roles and merging of DTS cores already run in the shared core (`trackforge_core`);
-  clean-up, subtitles and the mux follow. [HB Cluster](https://github.com/maseklab/hb-cluster) will use the same
+- **One engine** – sync, track roles, merging of DTS cores and the mux already run in the shared core
+  (`trackforge_core`); clean-up and subtitles follow. [HB Cluster](https://github.com/maseklab/hb-cluster) will use the same
   engine for some of its checks.
 - **Web interface** – the same technology and look as HB Cluster, as a Docker image and as a Windows app.
 - **Side-by-side surgeon** with frame stepping, **subtitle sync** by speech.
