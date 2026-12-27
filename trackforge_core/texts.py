@@ -446,6 +446,34 @@ def mux_error_text(code, detail="", lang="cs"):
     return f"{text} ({detail})" if detail else text
 
 
+STEPS = {
+    "gap.read": {"cs": "čtu celý film", "en": "reading the whole film"},
+    "gap.fill": {"cs": "doplňuji ticho", "en": "filling with silence"},
+    "gap.merge": {"cs": "zapisuji nový soubor", "en": "writing the new file"},
+    "gap.check": {"cs": "kontroluji výsledek (čtu celý soubor)", "en": "checking the result (reading the whole file)"},
+    "dts.scan.again": {"cs": "nenačetl se včas, zkouším znovu", "en": "not read in time, trying again"},
+}
+
+
+def step_text(ev, lang="cs"):
+    """An event of a long job as a short line for a terminal, "" = nothing to show."""
+    code, lang = ev.get("code"), _lang(lang)
+    if code == "dts.merge.phase":
+        return dts_phase_text(ev.get("phase"), lang)
+    text = STEPS.get(code, {}).get(lang, "")
+    if code == "gap.fill":
+        text += f" [{ev['idx']}] {ev['lang']} {ev['codec']}"
+    return text
+
+
+def scan_error_text(error, lang="cs"):
+    """FileScan.error of the DTS analysis as a sentence."""
+    if error == "timeout":
+        return ("nenačetl se do 2 minut – pomalý nebo přerušený síťový disk, zkuste ho analyzovat znovu" if _lang(lang) == "cs"
+                else "not read within 2 minutes – slow or broken network drive, analyse it again")
+    return error
+
+
 GAP_METHODS = {
     "join": {"cs": "bezztrátově (ticho před původní stopu)", "en": "lossless (silence before the untouched track)"},
     "encode": {"cs": "převod s tichem", "en": "encoded with silence"},

@@ -51,6 +51,7 @@ try:
     from trackforge_core.context import Cancelled as CoreCancelled
     from trackforge_core.context import Ctx as CoreCtx
     from trackforge_core.context import Tools as CoreTools
+    from trackforge_core.context import part_path as core_part_path
 except ImportError as _core_err:
     _core_msg = ("Chybí společné jádro trackforge_core. Má ležet v kořeni repozitáře TrackForge vedle složky legacy "
                  f"(stáhněte celé repo).\n\n{_core_err}")
@@ -65,7 +66,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.7"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.8"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -4056,11 +4057,16 @@ class TrackForgeApp:
         self.tv_dts.tag_configure("warn", foreground="#a05a00")
         self.tv_dts.bind("<Button-1>", self.dts_on_click)
         self.tv_dts.bind("<space>", self.dts_on_space)
+        item = lambda iid: self.dts_items[iid]  # noqa: E731
+        self.dts_resort = self.tree_sortable(self.tv_dts, {
+            "#0": lambda i: strip_diacritics(item(i)["name"]), "pairs": lambda i: self.tv_dts.set(i, "pairs"), "size": lambda i: item(i)["scan"].size,
+            "saving": lambda i: item(i)["scan"].saving, "frames": lambda i: self.dts_frames_key(item(i)["scan"]),
+            "state": lambda i: self.tv_dts.set(i, "state")}, biggest_first=("size", "saving", "frames"))
 
         f_act = tk.Frame(self.tab_dts)
         f_act.pack(fill="x", padx=12, pady=4)
         tk.Label(f_act, justify="left", fg="#555555", text=(
-            "Rámce: „sedí“ = jádro a DTS-HD mají podle statistik mkvmerge stejný počet rámců; jiný údaj ukáže rozdíl. Rozhodne až důkaz při slučování.\n"
+            "Rámce: „sedí“ = jádro a DTS-HD mají podle statistik mkvmerge stejný počet rámců; jiný údaj ukáže rozdíl (hnědě). Rozhodne až důkaz při slučování. Klik na záhlaví řadí.\n"
             "Zeleně = sloučeno · žlutě = nesloučeno (důkaz nebo kontrola nepotvrdily přesnou kopii) · červeně = chyba · "
             "modře = posunuté jádro, čeká na potvrzení (vyberte soubor a potvrďte).")).pack(anchor="w")
         self.dts_inplace_var = tk.BooleanVar(value=False)
@@ -4071,13 +4077,46 @@ class TrackForgeApp:
         btns.pack(fill="x", pady=3)
         tk.Button(btns, text="☑ Zaškrtnout vše", command=lambda: self.dts_set_checks(True)).pack(side="left", padx=2)
         tk.Button(btns, text="☐ Odškrtnout vše", command=lambda: self.dts_set_checks(False)).pack(side="left", padx=2)
-        tk.Button(btns, text="📄 Uložit protokol analýzy", command=self.dts_save_report).pack(side="left", padx=8)
+        tk.Button(btns, text="☐ Odškrtnout nesedící", command=self.dts_uncheck_mismatched).pack(side="left", padx=2)
+        tk.Button(btns, text="📄 Uložit protokol", command=self.dts_save_report).pack(side="left", padx=8)
         self.btn_dts_merge = tk.Button(btns, text="💾 SLOUČIT ZAŠKRTNUTÉ", command=self.start_dts_merge,
                                        bg="#d9534f", fg="white", font=("Arial", 10, "bold"), cursor="hand2")
         self.btn_dts_merge.pack(side="right", padx=4, ipadx=8)
         self.btn_dts_confirm = tk.Button(btns, text="✔ ODEBRAT POSUNUTÉ JÁDRO (vybraný soubor)", command=self.dts_confirm_selected,
                                          bg="#0275d8", fg="white", font=("Arial", 9, "bold"), cursor="hand2")
         self.btn_dts_confirm.pack(side="right", padx=4, ipadx=4)
+
+    def tree_sortable(self, tv, keys, biggest_first=()):
+        """A click on a heading sorts the rows, the second one turns the order round. keys: {column: function(iid)}."""
+        titles = {col: tv.heading(col, "text") for col in keys}
+        state = {"col": None, "down": False}
+
+        def show():
+            col = state["col"]
+            if col is None:
+                return
+            for n, iid in enumerate(sorted(tv.get_children(), key=keys[col], reverse=state["down"])):
+                tv.move(iid, "", n)
+            for c, t in titles.items():
+                tv.heading(c, text=t + (("  ▼" if state["down"] else "  ▲") if c == col else ""))
+
+        def click(col):
+            state["down"] = (not state["down"]) if state["col"] == col else col in biggest_first
+            state["col"] = col
+            show()
+        for col in keys:
+            tv.heading(col, command=lambda c=col: click(c))
+        return show
+
+    @staticmethod
+    def dts_frames_key(scan):
+        """Order of the column Rámce: matching, unknown, then by the size of the difference."""
+        return max((0 if p.frames_equal else 0.5 if p.frames_equal is None else abs(p.frames_diff or 1)) for p in scan.pairs)
+
+    def dts_uncheck_mismatched(self):
+        for iid, it in self.dts_items.items():
+            if any(p.frames_equal is False for p in it["scan"].pairs):
+                self.dts_toggle(iid, False)
 
     def dts_on_click(self, event):
         iid = self.tv_dts.identify_row(event.y)
@@ -4149,8 +4188,10 @@ class TrackForgeApp:
         def _ev(ev):
             if ev.get("code") == "dts.scan.file" and (ev["i"] % 20 == 0 or ev["i"] == ev["n"]):
                 self.root.after(0, lambda i=ev["i"], n=ev["n"]: self.lbl_dts_summary.config(text=f"⏳ Analýza {i} / {n} souborů…"))
-            elif ev.get("code") == "dts.scan.file" and ev.get("error"):
-                self.log(f"   ⚠️ {os.path.basename(ev['path'])}: nejde přečíst ({ev['error'][:120]})")
+            if ev.get("code") == "dts.scan.again":
+                self.log(f"   ⏳ {os.path.basename(ev['path'])}: nenačetl se do 2 minut, zkouším znovu…")
+            elif ev.get("code") in ("dts.scan.file", "dts.scan.again_done") and ev.get("error"):
+                self.log(f"   ⚠️ {os.path.basename(ev['path'])}: {tfc_texts.scan_error_text(ev['error'], 'cs')[:160]}")
 
         def _worker():
             try:
@@ -4175,6 +4216,7 @@ class TrackForgeApp:
                         iid = self.tv_dts.insert("", "end", text="☑ " + name, values=(pairs, tfc_dts.fmt_bytes(fs.size), saving, frames, "čeká"),
                                                  tags=("warn",) if warn else ())
                         self.dts_items[iid] = {"scan": fs, "checked": True, "name": name, "done": False}
+                    self.dts_resort()
                     self.lbl_dts_summary.config(text=summary)
                 self.root.after(0, _fill)
             except CoreCancelled:
@@ -4200,7 +4242,8 @@ class TrackForgeApp:
         self.log(f"📄 Protokol analýzy: {paths['md']}")
 
     def start_dts_merge(self):
-        todo = [(iid, it) for iid, it in self.dts_items.items() if it["checked"] and not it["done"] and not it.get("proposals")]
+        rows = [(iid, self.dts_items[iid]) for iid in self.tv_dts.get_children()]        # in the order on the screen
+        todo = [(iid, it) for iid, it in rows if it["checked"] and not it["done"] and not it.get("proposals")]
         if not todo:
             messagebox.showinfo("Jádra DTS", "Není zaškrtnutý žádný soubor ke sloučení (nejdřív spusťte analýzu; soubory, které "
                                 "čekají na potvrzení, potvrďte tlačítkem u souboru).", parent=self.root)
@@ -4303,7 +4346,7 @@ class TrackForgeApp:
             merged = refused = errors = waiting = 0
             saved = 0
             try:
-                ctx = self.core_ctx(on_event=_ev)
+                ctx = self.core_ctx(progress=lambda x: self.progress_var.set(x * 100), on_event=_ev)
                 for n, (iid, it) in enumerate(todo, 1):
                     if self.cancel_flag:
                         raise CancelException()
@@ -4312,7 +4355,8 @@ class TrackForgeApp:
                              + (" – potvrzené odebrání posunutého jádra" if accept else ""))
                     _set_state(iid, "⏳ probíhá…")
                     try:
-                        r = tfc_dts.merge_file(ctx, fs.path, in_place=in_place, pairs=fs.pairs, accept_shifted=accept or False)
+                        with ctx.span((n - 1) / len(todo), n / len(todo)):
+                            r = tfc_dts.merge_file(ctx, fs.path, in_place=in_place, pairs=fs.pairs, accept_shifted=accept or False)
                     except CoreCancelled:
                         raise CancelException()
                     self._dts_log_result(fs, r)
@@ -4408,6 +4452,9 @@ class TrackForgeApp:
         for tag, color in (("done", "#d4edda"), ("refused", "#fff3cd"), ("error", "#f8d7da")):
             self.tv_gap.tag_configure(tag, background=color)
         self.tv_gap.bind("<Button-1>", self.gap_on_click)
+        self.gap_resort = self.tree_sortable(self.tv_gap, {
+            "#0": lambda i: strip_diacritics(self.gap_items[i]["name"]), "tracks": lambda i: self.gap_longest(self.gap_items[i]["scan"]),
+            "size": lambda i: self.gap_items[i]["scan"].size, "state": lambda i: self.tv_gap.set(i, "state")}, biggest_first=("tracks", "size"))
 
         f_act = tk.Frame(self.tab_gap)
         f_act.pack(fill="x", padx=12, pady=4)
@@ -4444,6 +4491,10 @@ class TrackForgeApp:
         for b in (self.btn_gap_scan, self.btn_gap_fix):
             b.config(state="disabled" if busy else "normal")
         self.btn_global_cancel.config(state="normal" if busy else "disabled")
+
+    @staticmethod
+    def gap_longest(r):
+        return max([s.first_ms for s in r.gaps] + [x.shift_ms for x in r.lost])
 
     @staticmethod
     def gap_tracks_text(r):
@@ -4488,6 +4539,7 @@ class TrackForgeApp:
                         name = os.path.relpath(r.path, target) if os.path.isdir(target) else os.path.basename(r.path)
                         iid = self.tv_gap.insert("", "end", text="☑ " + name, values=(self.gap_tracks_text(r), tfc_dts.fmt_bytes(r.size), "čeká"))
                         self.gap_items[iid] = {"scan": r, "checked": True, "name": name, "done": False}
+                    self.gap_resort()
                     self.lbl_gap_summary.config(text=summary)
                 self.root.after(0, _fill)
             except CoreCancelled:
@@ -4501,7 +4553,8 @@ class TrackForgeApp:
         threading.Thread(target=_worker, daemon=True).start()
 
     def start_gap_fix(self):
-        todo = [(iid, it) for iid, it in self.gap_items.items() if it["checked"] and not it["done"]]
+        rows = [(iid, self.gap_items[iid]) for iid in self.tv_gap.get_children()]        # in the order on the screen
+        todo = [(iid, it) for iid, it in rows if it["checked"] and not it["done"]]
         if not todo:
             messagebox.showinfo("Začátek zvuku", "Nejdřív spusťte kontrolu a zaškrtněte soubory.", parent=self.root)
             return
@@ -4522,12 +4575,13 @@ class TrackForgeApp:
         def _worker():
             fixed = bad = 0
             try:
-                ctx = self.core_ctx()
+                ctx = self.core_ctx(progress=lambda x: self.progress_var.set(x * 100))
                 ctx.temp_dir = self.temp_dir_var.get() or None
                 for n, (iid, it) in enumerate(todo, 1):
                     self.log(f"\n⏱️ [{n}/{len(todo)}] {os.path.basename(it['scan'].path)}")
                     _state(iid, "⏳ probíhá…")
-                    r = tfc_gap.fix_file(ctx, it["scan"].path, in_place=in_place)
+                    with ctx.span((n - 1) / len(todo), n / len(todo)):
+                        r = tfc_gap.fix_file(ctx, it["scan"].path, in_place=in_place)
                     kept = "; ".join(f"[{k['idx']}] zůstává beze změny" + (", přidáno AC-3" if k["ac3_added"] else "") for k in r.kept)
                     if r.status == "fixed":
                         fixed += 1
@@ -4854,7 +4908,7 @@ class TrackForgeApp:
         self.log(f"   -> Nalezeno {len(ass_tracks)} ASS/SSA titulkových stop. Převádím na čisté SRT...")
         temp_dir = tempfile.mkdtemp(dir=self.temp_dir_var.get() if os.path.exists(self.temp_dir_var.get()) else None)
         target_dir = os.path.dirname(os.path.abspath(mkv_file))
-        local_temp_mkv = os.path.join(target_dir, f"_ass2srt_tmp_{uuid.uuid4().hex[:6]}.mkv")
+        local_temp_mkv = core_part_path(target_dir, "ass2srt")
 
         try:
             converted_srt_map = {}
@@ -5096,7 +5150,7 @@ class TrackForgeApp:
         elif c == "mux.stretch":
             self.log(f"   -> FFmpeg: Převádím zvukovou stopu {ev['i']}/{ev['n']} (atempo={ev['tempo']:.6f})...")
         elif c == "gap.read":
-            self.log(f"   -> Čtu zvuk kvůli kontrole: {os.path.basename(ev['path'])}…")
+            self.log(f"   -> Čtu film (zvuk k doplnění a otisky ostatních stop): {os.path.basename(ev['path'])}…")
         elif c == "gap.fill":
             keep = ev["method"] == tfc_gap.KEEP
             what = tfc_texts.gap_method_text(ev["method"], "cs") if not keep or ev["extra"] else "originál zůstane (jazyk už AC-3 má)"
@@ -5105,6 +5159,8 @@ class TrackForgeApp:
                 self.log("      ⚠️ Plex tuhle stopu při převodu nepřehraje (Direct Play ano) – v Plexu zvolte AC-3 od začátku filmu.")
         elif c == "gap.join_failed":
             self.log(f"      ⚠️ Bezztrátové spojení neprošlo kontrolou ({ev['detail'][:120]}), stopa se převede s tichem.")
+        elif c == "gap.copy_failed":
+            self.log("      ℹ️ Stopy nejde vyjmout najednou, každá se přečte z filmu zvlášť (jen pomalejší).")
         elif c == "gap.merge":
             self.log("   -> Skládám MKV (mkvmerge, ostatní stopy beze změny)…")
         elif c == "gap.check":
@@ -5763,7 +5819,7 @@ class TrackForgeApp:
 
         self.log("  -> Připravuji MUX nové CZ Forced PGS stopy...")
         target_dir = os.path.dirname(os.path.abspath(mkv_file))
-        local_temp_mkv = os.path.join(target_dir, f"_forced_tmp_{uuid.uuid4().hex[:6]}.mkv")
+        local_temp_mkv = core_part_path(target_dir, "forced")
         merge_args = [mkvmerge, "-o", local_temp_mkv]
         pgs_cz_n, pgs_cz_f, pgs_en = [], [], []
         srt_cz_n, srt_cz_f, srt_en = [], [], []

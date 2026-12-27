@@ -102,6 +102,24 @@ def main():
                 state["result"]["scan"] = (len(app.dts_items), all(it["checked"] for it in app.dts_items.values()),
                                            app.lbl_dts_summary.cget("text"))
                 shot("dts_analyza.png")
+                names = lambda: [app.dts_items[i]["name"] for i in app.tv_dts.get_children()]  # noqa: E731
+                click = lambda col: root.tk.call(app.tv_dts.heading(col, "command"))  # noqa: E731
+                first, sizes = names(), lambda: [app.dts_items[i]["scan"].saving for i in app.tv_dts.get_children()]
+                click("saving")
+                so = {"big": sizes(), "head": app.tv_dts.heading("saving", "text")}
+                click("saving")
+                so.update(small=sizes(), head2=app.tv_dts.heading("saving", "text"))
+                shot("dts_razeni.png")
+                click("#0")
+                so.update(names=names(), first=first, head3=app.tv_dts.heading("saving", "text"))
+                one = app.dts_items[app.tv_dts.get_children()[2]]
+                pair = one["scan"].pairs[0]
+                was, pair.frames_equal = pair.frames_equal, False
+                app.dts_uncheck_mismatched()
+                so["unchecked"] = [it["name"] for it in app.dts_items.values() if not it["checked"]] == [one["name"]]
+                pair.frames_equal = was
+                app.dts_set_checks(True)
+                state["result"]["sort"] = so
                 app.start_dts_merge()
                 state.update(step="merge", t0=time.time())
             elif el > 60:
@@ -148,6 +166,11 @@ def main():
                 and sum(s.startswith("⏸ čeká na potvrzení: odebrat jádro [2] – hraje o 69 ms dřív než DTS-HD") for s in states) == 1, str(states))
         c.check("B5 partly merged file: state '1 z 2 jader' and the kept core in the log",
                 any("sloučeno 1 z 2 jader" in s for s in states) and any("Jádro [4] (cze) zůstává" in x for x in log), str(states))
+        so = res.get("sort") or {}
+        c.check("B10 a click on a heading sorts, the second one turns the order round, an arrow shows it; names without accents",
+                so and so["big"] == sorted(so["big"], reverse=True) and so["small"] == so["big"][::-1] and len(set(so["big"])) > 1
+                and so["head"].endswith("▼") and so["head2"].endswith("▲") and so["names"] == sorted(so["first"]) and so["head3"] == "Uvolní se", str(so))
+        c.check("B11 'Odškrtnout nesedící' leaves the others checked", so.get("unchecked") is True, str(so))
         c.check("B4 log with numbers (frames proven, saved size)", any("bit po bitu stejných" in x for x in log)
                 and any("uvolněno" in x for x in log))
         c.check("B6 the log: the control track plays with the core (warning), the default track changes the timing",

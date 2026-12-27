@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-MEDIA_VERSION = "2"
+MEDIA_VERSION = "4"
 CODECS = {"ac3": ("ac3", ["-c:a", "ac3", "-b:a", "448k"], 6), "eac3": ("eac3", ["-c:a", "eac3", "-b:a", "640k"], 6),
           "eac3_st": ("eac3", ["-c:a", "eac3", "-b:a", "192k"], 2), "aac": ("mka", ["-c:a", "aac", "-b:a", "192k"], 2),
           "mp3": ("mp3", ["-c:a", "libmp3lame", "-b:a", "192k"], 2), "flac": ("flac", ["-c:a", "flac"], 6),
@@ -43,6 +43,11 @@ def main(out_dir):
     for name in ("ac3", "mp3", "flac", "dts"):
         ext = CODECS[name][0]
         mk(f"late_{name}.mkv", p("v.mkv"), "--sync", "0:3000", "--language", "0:cze", p(f"cz_{name}.{ext}"))
+    # rare placements of the channels: the number of channels alone does not tell them apart
+    for name, codec, layout, ch in (("ac3_30", "ac3", "3.0", 3), ("ac3_21", "ac3", "2.1", 3), ("eac3_40", "eac3", "4.0", 4), ("ac3_quad", "ac3", "quad(side)", 4)):
+        ff("-f", "lavfi", "-i", f"aevalsrc='{tone}':s=48000:d=36", "-af", f"pan={layout}|" + "|".join(f"c{k}=c0" for k in range(ch)),
+           "-c:a", codec, "-b:a", "384k", p(f"cz_{name}.{codec}"))
+        mk(f"dub_{name}.mkv", p("v.mkv"), "--language", "0:cze", p(f"cz_{name}.{codec}"))
     # a finished film as the library has it: names, flags, chapters
     with open(p("ch.txt"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("CHAPTER01=00:00:00.000\nCHAPTER01NAME=Start\n")
@@ -55,6 +60,8 @@ def main(out_dir):
     ff("-i", p("cz_dts.dts"), "-c:a", "ac3", "-b:a", "448k", p("fb.ac3"))
     mk("library_lost.mkv", p("v.mkv"), "--sync", "0:8000", "--language", "0:cze", p("cz_dts.dts"),
        "--language", "0:cze", "--track-name", "0:Compatibility DD 448kbps", p("fb.ac3"))
+    mk("library_small.mkv", p("v.mkv"), "--sync", "0:400", "--language", "0:cze", p("cz_dts.dts"), "--language", "0:cze", p("fb.ac3"))
+    mk("library_video.mkv", "--sync", "0:42", p("v.mkv"), "--sync", "0:7000", "--language", "0:cze", p("cz_ac3.ac3"))
     # the same tracks where the AC-3 is right (another dub that begins at zero and is something else)
     mk("library_other.mkv", p("v.mkv"), "--sync", "0:8000", "--language", "0:cze", p("cz_dts.dts"), "--language", "0:cze", p("en.ac3"))
     with open(p("media_version.txt"), "w", encoding="utf-8") as fh:

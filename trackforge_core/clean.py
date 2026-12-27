@@ -8,11 +8,10 @@ Results come back as data (Cleaned, Styled, Checked); the caller makes texts fro
 import os
 import re
 import shutil
-import uuid
 from dataclasses import dataclass, field
 
 from . import tags as mkvtags
-from .context import ToolError
+from .context import ToolError, part_path
 from .fallback import is_lossless
 from .mux import MIN_OUTPUT, MuxError, late_tracks, replace_file, temp_folder
 from .probe import get_duration, is_picture_video_track, mkvmerge_info, normalize_lang, probe_tracks
@@ -41,7 +40,7 @@ def is_technical_name(name):
 # ---------------------------------------------------------------------------------------------------
 def _remux(ctx, path, options, out, tag):
     """mkvmerge with options for the whole file, written next to out and moved into place. An error leaves path alone."""
-    tmp = os.path.join(os.path.dirname(os.path.abspath(out)), f"_{tag}_tmp_{uuid.uuid4().hex[:6]}.mkv")
+    tmp = part_path(os.path.dirname(os.path.abspath(out)), tag)
     try:
         ctx.run([ctx.tools.mkvmerge, "-o", tmp] + options + [path])
         if not os.path.exists(tmp) or os.path.getsize(tmp) < MIN_OUTPUT:

@@ -7,10 +7,9 @@ import os
 import shutil
 import tempfile
 import time
-import uuid
 from dataclasses import asdict
 
-from ..context import Cancelled, ToolError
+from ..context import Cancelled, ToolError, part_path
 from ..probe import safe_float
 from .model import CHECK_TOL_OTHER, CHECK_TOL_VIDEO, EDGE_MAX, IGNORED_FORMAT_TAGS, VIDEO_NORMALIZE, DtsError, MergeResult
 from .control import SHIFTED, accepted, assess, proposal_of
@@ -115,7 +114,9 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
 
         # 1) proof + hashes of the original, one read; only the proven pairs are merged, the others stay as they are
         ctx.emit("dts.merge.phase", path=path, phase="proof")
-        proofs, h_orig, _ = prove(ctx, path, pairs, edge_max=edge_max, streams=streams, tmpdir=tmpdir)
+        with ctx.span(0, 0.4):
+            proofs, h_orig, _ = prove(ctx, path, pairs, edge_max=edge_max, streams=streams, tmpdir=tmpdir)
+        ctx.progress(0.4)
         res.proof = proofs
         duration = safe_float((info.get("format") or {}).get("duration"), 0.0)
         good = []
@@ -165,7 +166,7 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
         if len(a_ids) != len(a_idx):
             raise DtsError("track_map_failed", f"mkvmerge {len(a_ids)} audio, ffprobe {len(a_idx)}")
         id_of = dict(zip(a_idx, a_ids))
-        tmp_mkv = os.path.join(folder, f"_dts_tmp_{uuid.uuid4().hex[:8]}.mkv")
+        tmp_mkv = part_path(folder, "dts")
         cmd = [ctx.tools.mkvmerge, "-o", tmp_mkv, "--audio-tracks", "!" + ",".join(str(id_of[i]) for i in core_idx)]
         for p in pairs:
             if p.core.default and not p.hd.default:
@@ -173,7 +174,8 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
                 res.default_moved.append(p.hd.idx)
         cmd.append(path)
         ctx.emit("dts.merge.phase", path=path, phase="mux")
-        ctx.run(cmd)
+        with ctx.span(0.4, 0.7):
+            ctx.run(cmd, tick=ctx.watch_output(tmp_mkv, st.st_size - sum(p.saving for p in pairs)))
         if not os.path.exists(tmp_mkv) or os.path.getsize(tmp_mkv) < 10240:
             raise DtsError("mux_failed", "mkvmerge did not write the output")
 
@@ -196,7 +198,8 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
             bsf = VIDEO_NORMALIZE.get(s_new.get("codec_name")) if s_new.get("codec_type") == "video" else None
             specs2.append((f"s{s_new['index']}", s_new["index"], s_new.get("codec_type"), bsf))
             pairs_map.append((s_old["index"], s_new["index"]))
-        h_new, err2 = hash_streams(ctx, tmp_mkv, specs2, tmpdir)
+        with ctx.span(0.7, 1.0):
+            h_new, err2 = hash_streams(ctx, tmp_mkv, specs2, tmpdir, duration=duration, timeline=True)
         if err2:
             raise DtsError("read_error_output", err2[-300:])
         problems = []
@@ -265,13 +268,16 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
 def merge(ctx, targets, in_place=False, recursive=True, suffix=".dts_slouceno", workers=4, accept_shifted=False):
     """Analysis + merge of every file with a pair. accept_shifted as in merge_file (True = the command line
     --accept-shifted). Returns {"results": [MergeResult], "totals": {...}}."""
-    rep = scan(ctx, targets, recursive=recursive, workers=workers)
+    with ctx.span(0, 0.02):
+        rep = scan(ctx, targets, recursive=recursive, workers=workers)
     todo = [f for f in rep["files"] if f.pairs and not f.error]
     results = []
     for n, f in enumerate(todo, 1):
         ctx.check()
         ctx.emit("dts.merge.file", i=n, n=len(todo), path=f.path)
-        results.append(merge_file(ctx, f.path, in_place=in_place, suffix=suffix, pairs=f.pairs, accept_shifted=accept_shifted))
+        with ctx.span(0.02 + 0.98 * (n - 1) / len(todo), 0.02 + 0.98 * n / len(todo)):
+            results.append(merge_file(ctx, f.path, in_place=in_place, suffix=suffix, pairs=f.pairs, accept_shifted=accept_shifted))
+            ctx.progress(1.0)
     tot = {"files": len(todo), "merged": sum(1 for r in results if r.status == "merged"),
            "partial": sum(1 for r in results if r.status == "merged" and r.skipped),
            "waiting": sum(1 for r in results if r.status == "waiting"),

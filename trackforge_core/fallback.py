@@ -6,9 +6,9 @@ when the source starts later or was moved by a delay.
 import os
 import re
 import shutil
-import uuid
 from dataclasses import dataclass
 
+from .context import part_path
 from .mux import MIN_OUTPUT, MuxError, replace_file, temp_folder, timeline_audio
 from .probe import mkvmerge_info
 from .roles import DTS_CORE_MAX_BPS, label_role
@@ -59,7 +59,7 @@ def add_tracks(ctx, path, specs, out, clear_default=False):
     info = mkvmerge_info(ctx, path)
     if not info.get("tracks"):
         raise MuxError("no_video", path)
-    tmp_mkv = os.path.join(os.path.dirname(os.path.abspath(out)), f"_fallback_tmp_{uuid.uuid4().hex[:6]}.mkv")
+    tmp_mkv = part_path(os.path.dirname(os.path.abspath(out)), "fallback")
     tmp = temp_folder(ctx, "tf_fb_")
     try:
         cmd = [ctx.tools.mkvmerge, "-o", tmp_mkv]

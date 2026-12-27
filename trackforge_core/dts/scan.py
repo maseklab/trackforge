@@ -96,6 +96,10 @@ def find_pairs(streams, duration=0.0):
     return pairs, info
 
 
+PROBE_TIMEOUT = 120           # s; headers take a moment, only a stalled network drive needs longer
+TIMEOUT_ERROR = "timeout"      # FileScan.error of such a file
+
+
 def scan_file(ctx, path):
     """Headers of one file → FileScan (pairs, savings). Never raises except Cancelled."""
     fs = FileScan(path=path)
@@ -104,7 +108,10 @@ def scan_file(ctx, path):
         cmd = [ctx.tools.ffprobe, "-v", "error", "-show_entries",
                "format=duration,size:stream=index,codec_type,codec_name,profile,channels,bit_rate:stream_tags:stream_disposition=default",
                "-of", "json", path]
-        rc, out, err = ctx.run_raw(cmd, timeout=120)
+        rc, out, err = ctx.run_raw(cmd, timeout=PROBE_TIMEOUT)
+        if rc == -9:
+            fs.error = TIMEOUT_ERROR
+            return fs
         if rc != 0:
             fs.error = (err.decode("utf-8", "ignore").strip() or f"ffprobe {rc}")[-300:]
             return fs
@@ -199,8 +206,16 @@ def scan(ctx, targets, recursive=True, workers=4):
             results[i] = fs
             done[0] += 1
             ctx.emit("dts.scan.file", i=done[0], n=len(files), path=fs.path, pairs=len(fs.pairs), saving=fs.saving,
-                     error=fs.error)
+                     error="" if fs.error == TIMEOUT_ERROR else fs.error)
             ctx.progress(done[0] / max(1, len(files)))
+    # a network drive that stalled for a moment stops all files read just then: they get a second chance, one by one
+    failed = 0
+    for i, fs in enumerate(results):
+        if fs.error == TIMEOUT_ERROR and failed < 3:        # three in a row: the drive is gone, no use in waiting on
+            ctx.emit("dts.scan.again", path=fs.path)
+            results[i] = again = scan_file(ctx, fs.path)
+            ctx.emit("dts.scan.again_done", path=fs.path, pairs=len(again.pairs), saving=again.saving, error=again.error)
+            failed = failed + 1 if again.error == TIMEOUT_ERROR else 0
     totals = summarize(results, [t for t in targets if os.path.isdir(t)])
     ctx.emit("dts.scan.done", **{k: v for k, v in totals.items() if k != "groups"})
     return {"files": results, "totals": totals, "seconds": time.time() - t0}

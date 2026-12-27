@@ -63,12 +63,29 @@ def _progress_printer(enabled):
     return _p
 
 
+def _step_printer(args):
+    """With --progress also what is being done, a line for every step."""
+    if not args.progress:
+        return None
+    from .texts import step_text
+
+    def _s(ev):
+        if ev.get("code") in ("dts.merge.start", "gap.start"):
+            sys.stderr.write(f"\r{os.path.basename(ev['path'])}\n")
+        elif step_text(ev, args.lang):
+            sys.stderr.write(f"\r   {step_text(ev, args.lang)}\n")
+        else:
+            return
+        sys.stderr.flush()
+    return _s
+
+
 def _ctx(args, collect=True):
     tools, st = toolset.find_tools(args.tools_dir, mode=args.tools, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe,
                                    mkvmerge=args.mkvmerge, mkvextract=args.mkvextract, mkvpropedit=args.mkvpropedit)
     args.used_tools = toolset.describe(tools, st)
     return Ctx(tools=tools, cancel=_stop.is_set, progress=_progress_printer(args.progress), collect=collect,
-               temp_dir=args.temp, workers=args.workers)
+               on_event=_step_printer(args), temp_dir=args.temp, workers=args.workers)
 
 
 def _base(command):
@@ -261,12 +278,16 @@ def cmd_gap(args, ctx):
         return out
     from .dts import list_media
     results = []
-    for f in list_media(args.paths, recursive=not args.no_recursive):
+    files = list_media(args.paths, recursive=not args.no_recursive)
+    for n, f in enumerate(files, 1):
+        ctx.check()
         s = gap.scan_file(ctx, f, round(args.min * 1000))
         if s.gaps or s.lost:
-            results.append(gap.fix_file(ctx, f, in_place=args.in_place, suffix=args.suffix))
+            with ctx.span((n - 1) / len(files), n / len(files)):
+                results.append(gap.fix_file(ctx, f, in_place=args.in_place, suffix=args.suffix))
         elif s.error:
             results.append(gap.FixResult(f, reason="tool_failed", detail=s.error))
+        ctx.progress(n / len(files))
     out = _base("gap fix")
     out["totals"] = {k: sum(1 for r in results if r.status == k) for k in ("fixed", "nothing", "refused", "error")}
     out["results"] = [r.to_dict() for r in results]
@@ -284,7 +305,7 @@ def build_parser():
                     help="auto = the tool set when it is installed, otherwise PATH; set = only the set; path = never the set")
     ap.add_argument("--tools-dir", help=f"folder of the tool sets (otherwise {toolset.ENV_ROOT} or the user's data folder)")
     ap.add_argument("--lang", choices=("cs", "en"), default="cs", help="language of the text fields (codes stay the same)")
-    ap.add_argument("--progress", action="store_true", help="progress in percent on stderr")
+    ap.add_argument("--progress", action="store_true", help="progress in percent and the steps on stderr")
     ap.add_argument("--pretty", action="store_true", help="indented JSON")
     ap.add_argument("--out", help="write the JSON into a file instead of stdout")
     ap.add_argument("--temp", help="folder for temporary files")

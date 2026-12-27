@@ -46,10 +46,16 @@ project uses Semantic Versioning.
 - Command line: `tools status`, `tools install`, options `--tools` and `--tools-dir`; the JSON of every command says which tools and versions were used.
 
 - Desktop app: new tab "Start of the audio (Plex)" and command line `gap scan` / `gap fix`: finds finished films where an audio track begins seconds after the picture (Plex cannot transcode them) and AC3 fallback tracks that lost the delay of their source, and repairs them into a copy or, after a full check, in place.
+- Tabs "DTS cores" and "Start of the audio (Plex)": a click on a heading sorts the list, the second click turns the order round; files are processed in the order shown. New button that unchecks the films with a different number of frames.
+- The repair of the start of the audio reads the film once for the check and all joined tracks (before: once more for every track). Progress is shown inside every film, on the command line (`--progress`) also the current step.
 - `trackforge_core.clean` and `trackforge_core.tags`: the junk cleaner, "My conventions", the integrity check and the MKV tags are part of the core too; `tools/mkv_tags.py` and `tools/fix_dub_sync.py` use the same code. Results stay the same.
 - `trackforge_core.mux` and `trackforge_core.fallback`: putting the resulting film together and the AC3 / E-AC3 tracks are part of the core. The desktop app (tab 1, batch, remux without a dub, Chirurg) uses it with the same results as before.
 
 ### Changed
+- A film that is still being written next to its final place is called `….part`, not `.mkv`, so Plex and others do not take it into their library.
+- DTS cores: files that a network drive did not deliver within 2 minutes are read once more at the end of the analysis; if it fails again, the reason is said in words.
+- Silence in front of AC3 / E-AC3 has the same placement of channels as the film (3.0 is not 2.1), so the format does not change inside the track.
+- The repair of the start of the audio no longer refuses films whose picture begins a few milliseconds later than the audio.
 - A dub delayed by more than 0.5 s no longer leaves an empty start of the track, which sent Plex transcoding into an endless restart: silence is put in front. AC3 and E-AC3 stay untouched (lossless), FLAC and PCM stay lossless, other formats are encoded. DTS, DTS-HD, TrueHD and Atmos keep their track and get an AC3 track from the start next to it. The result is checked by its first audio packets.
 - A result that does not pass the integrity check is reported as an error instead of "done" (the file stays for a look); in the batch the episode is marked as failed.
 - The desktop app no longer needs SciPy: the core does the same computation with numpy. SciPy is only used by the tests (`tests/requirements.txt`).

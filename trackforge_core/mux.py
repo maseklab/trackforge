@@ -11,8 +11,9 @@ Model as in sync: t_good = delay + t_dub / tempo.
 import os
 import shutil
 import tempfile
-import uuid
 from dataclasses import dataclass, field, replace
+
+from .context import part_path
 
 GOOD, DUB = 0, 1
 MIN_OUTPUT = 10240            # a smaller file is not a movie
@@ -297,8 +298,7 @@ def run(ctx, job):
         raise MuxError("no_video", job.good)
     folder = os.path.dirname(os.path.abspath(job.out))
     os.makedirs(folder, exist_ok=True)
-    ext = os.path.splitext(job.out)[1] or ".mkv"
-    base = f"_sync_temp_{uuid.uuid4().hex[:8]}"
+    base, ext = os.path.splitext(os.path.basename(part_path(folder, "sync")))      # not .mkv: a library must not see it
     tmp = temp_folder(ctx, "tf_mux_")
 
     def pieces():

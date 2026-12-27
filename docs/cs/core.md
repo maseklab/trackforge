@@ -45,7 +45,7 @@ Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cest
                                                 jinak PATH)
                  --tools auto|set|path          které nástroje: sada, když je stažená / jen sada / nikdy sada
                  --tools-dir SLOŽKA             složka se sadami nástrojů
-                 --lang cs|en (textová pole), --progress (procenta na stderr), --pretty, --out SOUBOR,
+                 --lang cs|en (textová pole), --progress (procenta a kroky na stderr), --pretty, --out SOUBOR,
                  --temp SLOŽKA, --workers N
 ```
 
@@ -274,6 +274,10 @@ Začátek je čas **prvního paketu**; `start_time` z FFprobe u takové stopy hl
 hraje o `shift_ms` dřív (`source` = stopa, ze které vzniklo, `places` = shoda po posunutí / tak, jak je).
 `gap fix`: `totals` a `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
 `in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. Než se výsledek uloží na místo, porovná se zbytek souboru paket po paketu.
+
+Od 0.35.0-dev.8 se film čte jednou pro kontrolu i všechny stopy `join`, jednou ho čte mkvmerge a jednou se čte výsledek
+(`encode` a přidané AC-3 ho čtou znovu). Rozepsaný výsledek se jmenuje `_gap_tmp_….part`. Události: `gap.start`, `gap.read`, `gap.fill`,
+`gap.merge`, `gap.check`, `gap.done`; `gap.join_failed` a `gap.copy_failed` jsou varování.
 
 ### Úklid, zvyklosti a tagy (od 0.35.0-dev.6)
 

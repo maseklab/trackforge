@@ -4,14 +4,23 @@ The core never reads any application's configuration. Whoever calls it (the desk
 HB Cluster) passes the tool paths and callbacks in a Ctx object.
 """
 import os
+import re
 import shutil
 import signal
 import subprocess
 import threading
 import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def part_path(folder, tag):
+    """Name for a film that is still being written next to its final place. Not .mkv, so Plex, Radarr and others do not take
+    an unfinished file into their library."""
+    return os.path.join(folder, f"_{tag}_tmp_{uuid.uuid4().hex[:8]}.part")
 
 
 class Cancelled(Exception):
@@ -129,10 +138,51 @@ class Ctx:
                 pass
 
     # --- progress and events ------------------------------------------------------------------------
+    _span = (0.0, 1.0)
+
     def progress(self, fraction):
         if self._progress:
             try:
-                self._progress(max(0.0, min(1.0, float(fraction))))
+                lo, hi = self._span
+                self._progress(lo + (hi - lo) * max(0.0, min(1.0, float(fraction))))
+            except Exception:
+                pass
+
+    @contextmanager
+    def span(self, lo, hi):
+        """Inside the block progress(0..1) means this part of the whole. Can be nested; for one job at a time."""
+        old = self._span
+        a, b = old
+        self._span = (a + (b - a) * lo, a + (b - a) * hi)
+        try:
+            yield
+        finally:
+            self._span = old
+
+    def watch_output(self, path, expected):
+        """tick for run(): progress by the size of the file a tool writes."""
+        def tick():
+            if expected > 0 and os.path.exists(path):
+                self.progress(min(0.99, os.path.getsize(path) / expected))
+        return tick
+
+    def watch_ffmpeg(self, path, duration):
+        """tick for run(): progress from the file FFmpeg writes with -progress PATH."""
+        def tick():
+            if duration > 0 and os.path.exists(path):
+                with open(path, "rb") as fh:
+                    fh.seek(max(0, os.path.getsize(path) - 2000))
+                    seen = re.findall(rb"out_time_us=(\d+)", fh.read())
+                if seen:
+                    self.progress(min(0.99, int(seen[-1]) / 1e6 / duration))
+        return tick
+
+    @staticmethod
+    def _tick(tick):
+        """Progress is only information: an error in it never stops the work."""
+        if tick:
+            try:
+                tick()
             except Exception:
                 pass
 
@@ -147,9 +197,9 @@ class Ctx:
         return ev
 
     # --- running tools ------------------------------------------------------------------------------
-    def run(self, cmd, text=True, ok_codes=None, timeout=None, cwd=None):
+    def run(self, cmd, text=True, ok_codes=None, timeout=None, cwd=None, tick=None):
         """Runs a tool like the desktop app's run_cancellable: cancel kills it, a bad return code raises ToolError.
-        Returns stdout (str when text=True, else bytes)."""
+        Returns stdout (str when text=True, else bytes). tick: called about twice a second while the tool runs."""
         self.check()
         kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags, cwd=cwd,
                   **_own_group())
@@ -173,6 +223,7 @@ class Ctx:
                         _stop(proc)
                         out, err = proc.communicate()
                         raise ToolError(-9, "timeout")
+                    self._tick(tick)
         finally:
             with self._lock:
                 self._procs.discard(proc)
@@ -185,7 +236,7 @@ class Ctx:
             raise ToolError(proc.returncode, err, out)
         return out
 
-    def run_raw(self, cmd, timeout=None, cwd=None):
+    def run_raw(self, cmd, timeout=None, cwd=None, tick=None):
         """Like subprocess.run(capture_output=True), but cancellable. Returns (returncode, stdout bytes, stderr bytes)
         and never raises ToolError – for callers that judge the result themselves (as the desktop app did)."""
         self.check()
@@ -208,6 +259,7 @@ class Ctx:
                         _stop(proc)
                         out, err = proc.communicate()
                         return -9, out, err
+                    self._tick(tick)
         finally:
             with self._lock:
                 self._procs.discard(proc)

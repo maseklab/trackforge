@@ -5,6 +5,7 @@ import shutil
 import tempfile
 
 from ..context import Cancelled, ToolError
+from ..probe import get_duration
 from .model import (BENIGN_STDERR, EDGE_MAX, PTS_TOL, SEG_MIN_COVER, SEG_MIN_FRAMES, SEG_TOL, SHIFT_MAX_LOST,
                     SHIFT_MIN_SHARE, VIDEO_NORMALIZE, DtsError)
 from .scan import scan_file
@@ -41,10 +42,15 @@ def _parse_framemd5(path):
     return out
 
 
-def hash_streams(ctx, path, specs, tmpdir):
+def hash_streams(ctx, path, specs, tmpdir, duration=0.0, timeline=False, more=()):
     """One read of the file: framemd5 of the given streams. specs: [(key, stream index, media type, bsf or None)].
-    Returns ({key: [(pts, size, md5)]}, stderr text). FFmpeg errors (exit code) raise ToolError."""
-    cmd = [ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-i", path]
+    Returns ({key: [(pts, size, md5)]}, stderr text). FFmpeg errors (exit code) raise ToolError.
+    duration: seconds, for the progress; timeline: times as they are in the container; more: further FFmpeg outputs written in
+    the same read (list of arguments)."""
+    seen = os.path.join(tmpdir, "progress.txt")
+    if os.path.exists(seen):
+        os.remove(seen)
+    cmd = [ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", seen] + (["-copyts"] if timeline else []) + ["-i", path]
     files = {}
     for key, idx, mtype, bsf in specs:
         fn = os.path.join(tmpdir, f"h_{key}.txt")
@@ -52,8 +58,8 @@ def hash_streams(ctx, path, specs, tmpdir):
         cmd += ["-map", f"0:{idx}", "-c", "copy"]
         if bsf:
             cmd += [f"-bsf:{mtype[0]}", bsf]
-        cmd += ["-f", "framemd5", "-y", fn]
-    rc, _out, err = ctx.run_raw(cmd)
+        cmd += ["-f", "framemd5", fn]
+    rc, _out, err = ctx.run_raw(cmd + list(more), tick=ctx.watch_ffmpeg(seen, duration))
     err_t = err.decode("utf-8", "ignore").strip()
     if rc != 0:
         raise ToolError(rc, err_t)
@@ -213,7 +219,7 @@ def prove(ctx, path, pairs=None, edge_max=EDGE_MAX, streams=None, tmpdir=None):
         specs = _stream_specs(streams)
         for n, p in enumerate(pairs):
             specs.append((f"hdcore{n}", p.hd.idx, "audio", "dca_core"))
-        hashes, err_t = hash_streams(ctx, path, specs, tmpdir)
+        hashes, err_t = hash_streams(ctx, path, specs, tmpdir, duration=get_duration(ctx, path), timeline=True)
         if err_t:
             raise DtsError("read_error", err_t[-300:])
         proofs = []

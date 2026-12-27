@@ -46,7 +46,7 @@ Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool
                                                 otherwise PATH)
                  --tools auto|set|path          which tools: the set when it is installed, only the set, never the set
                  --tools-dir DIR                folder of the tool sets
-                 --lang cs|en (text fields), --progress (percent on stderr), --pretty, --out FILE,
+                 --lang cs|en (text fields), --progress (percent and steps on stderr), --pretty, --out FILE,
                  --temp DIR, --workers N
 ```
 
@@ -278,6 +278,10 @@ gap: it plays `shift_ms` too early (`source` = the track it was made from, `plac
 `gap fix`: `totals` and `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
 `in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. The rest of the file is compared packet by packet before the result is
 put in place.
+
+Since 0.35.0-dev.8 the film is read once for the check and for all `join` tracks, once by mkvmerge and the result once
+(`encode` and an added AC-3 read it again). While it is being written the result is called `_gap_tmp_….part`. Events: `gap.start`, `gap.read`, `gap.fill`,
+`gap.merge`, `gap.check`, `gap.done`; `gap.join_failed` and `gap.copy_failed` are warnings.
 
 ### Cleaning, conventions and tags (since 0.35.0-dev.6)
 

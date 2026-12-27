@@ -4,7 +4,8 @@ A  putting the film together: every codec, moved by +21 s and over the limit; th
    packets stay the same bit by bit, FLAC and PCM sample by sample
 B  the Plex case itself: segments of the picture written before the first sound (DASH, 1 s, window of 5)
 C  finished films: scan, repair into a copy and in place, fallback tracks that lost their delay
-D  what goes wrong: damaged silence, cancellation, command line"""
+D  what goes wrong: damaged silence, cancellation, command line
+E  0.35.0-dev.8: the film is read once, progress, unfinished files are not .mkv, silence in the placement of the channels"""
 import hashlib
 import json
 import os
@@ -17,7 +18,7 @@ import t14_mux as t14
 from tfcheck import REPO, Checker, args, cli, ensure_gap_media, media_env
 
 from trackforge_core import gap, mux
-from trackforge_core.context import Cancelled, Ctx
+from trackforge_core.context import Cancelled, Ctx, ToolError
 from trackforge_core.probe import probe_tracks
 
 EXACT = 0.012                 # s; the AC-3 encoder adds 5.3 ms
@@ -41,6 +42,37 @@ def md5_pcm(path, idx, delay=0):
 def sha(path):
     with open(path, "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()
+
+
+def layouts(path, idx):
+    """Every placement of the channels that occurs in the decoded track."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", str(idx), "-show_entries", "frame=channel_layout", "-of", "csv=p=0", path],
+                       capture_output=True, text=True)
+    return sorted({x.strip(", ") for x in r.stdout.split() if x.strip(", ")})
+
+
+class Watched(Ctx):
+    """Keeps the commands. fail: a command with this argument ends with an error."""
+
+    def __init__(self, fail=None, **kw):
+        self.cmds, self.fail = [], fail
+        super().__init__(**kw)
+
+    def _see(self, cmd):
+        self.cmds.append([str(x) for x in cmd])
+        return self.fail and self.fail in self.cmds[-1]
+
+    def run(self, cmd, **kw):
+        if self._see(cmd):
+            raise ToolError(1, "test")
+        return super().run(cmd, **kw)
+
+    def run_raw(self, cmd, **kw):
+        return (1, b"", b"test") if self._see(cmd) else super().run_raw(cmd, **kw)
+
+    def whole_reads(self, path):
+        """Commands that read the film from the start to the end."""
+        return [c for c in self.cmds if path in c and (os.path.basename(c[0]).startswith("mkvmerge") and "-o" in c or os.path.basename(c[0]).startswith("ffmpeg"))]
 
 
 def segments_before_sound(path, idx, work):
@@ -198,6 +230,41 @@ def main():
         gap._silence = real
     c.check("D1 one silent frame too many (32 ms): noticed, the track is encoded instead and sits right",
             any(e["code"] == "gap.join_failed" for e in ev) and near(t14.onset(out, 2), 12.777) and first(out, 2) == 0, str(ev)[-400:])
+    # ---------------------------------------------------------------- E
+    for name, want in (("ac3_30", "3.0"), ("ac3_21", "2.1"), ("eac3_40", "4.0"), ("ac3_quad", "quad(side)"), ("ac3", "5.1(side)"), ("eac3_st", "stereo")):
+        src = layouts(m(f"dub_{name}.mkv"), 1)
+        out, ev, _t = put(name, 9000)
+        c.check(f"E1 {name}: silence in the placement of the film ({', '.join(src)}), it does not change in the track, lossless", src == [want]
+                and layouts(out, 2) == src and first(out, 2) <= 32 and not any(e["code"] == "gap.join_failed" for e in ev), f"{layouts(out, 2)} {str(ev)[-300:]}")
+    seen = []
+    w = Watched(progress=seen.append)
+    once = os.path.join(outd, "once")
+    os.makedirs(once)
+    for n in ("library.mkv", "library_small.mkv"):
+        shutil.copy(m(n), once)
+    f = os.path.join(once, "library.mkv")
+    r = gap.fix_file(w, f)
+    n = len(w.whole_reads(f))
+    # one read for the check and both AC-3 tracks, one for mkvmerge; the FLAC is encoded and compared straight from the film
+    c.check(f"E2 the film is read once for the check and all joined tracks, once by mkvmerge ({n} with the FLAC)", r.status == "fixed" and n == 4,
+            f"{r} " + " | ".join(" ".join(x)[-200:] for x in w.whole_reads(f)))
+    c.check(f"E2 progress only grows, to the end ({len(seen)} steps)", len(seen) >= 4 and seen == sorted(seen) and seen[-1] == 1.0, str(seen))
+    parts = [x[x.index("-o") + 1] for x in w.cmds if "-o" in x and os.path.dirname(x[x.index("-o") + 1]) == once]
+    c.check("E3 the unfinished film is not .mkv (Plex must not see it)", len(parts) == 1 and parts[0].endswith(".part"), str(parts))
+    os.remove(os.path.join(once, "library.bez_mezery.mkv"))
+    w = Watched(fail="matroska", collect=True)
+    r = gap.fix_file(w, f)
+    c.check("E4 tracks cannot be taken out at once: each is read from the film, the result is the same", r.status == "fixed"
+            and [x["method"] for x in r.fixed] == ["join", "join", "encode"] and any(e["code"] == "gap.copy_failed" for e in w.events), str(r))
+    f = os.path.join(once, "library_small.mkv")
+    r = gap.fix_file(Ctx(), f)
+    c.check("E5 a lost delay under 0.5 s: only the delay, the rest compared", r.status == "fixed" and r.fixed == [{"idx": 2, "method": "delay", "gap_ms": 400, "lost": True}]
+            and first(r.out_path, 2) == 400, str(r))
+    r = gap.fix_file(Ctx(), m("library_video.mkv"), suffix=".t17")
+    c.check("E6 the picture begins 42 ms late: repaired (0.35.0-dev.7 refused it: the start of the file moved with the audio)", r.status == "fixed"
+            and [first(r.out_path, i) for i in (0, 1)][0] == 42 and first(r.out_path, 1) <= 32, str(r))
+    if r.out_path:
+        os.remove(r.out_path)
     folder = os.path.join(outd, "cancel")
     os.makedirs(folder)
     shutil.copy(m("library.mkv"), folder)

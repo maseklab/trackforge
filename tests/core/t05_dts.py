@@ -12,6 +12,7 @@ from tfcheck import Checker, args, cli, ensure_dts_media
 
 from trackforge_core import dts
 from trackforge_core.context import Ctx
+from trackforge_core.dts.scan import PROBE_TIMEOUT
 
 EXPECTED = {
     "pair_h264.mkv": (1, "merged", None),
@@ -210,6 +211,41 @@ def main():
     finally:
         shutil.disk_usage = real_du
     c.check("E3 not enough free space → nothing is written", (r.status, r.reason) == ("error", "no_space") and sha(ip2) == h0)
+
+    # --- a network drive that stalls (0.35.0-dev.8) ---------------------------------------------------------------------
+    class Stalled(Ctx):
+        def __init__(self, times, **kw):
+            super().__init__(**kw)
+            self.times, self.asked, self.outs = times, {}, []
+
+        def run_raw(self, cmd, **kw):
+            if kw.get("timeout") == PROBE_TIMEOUT:
+                self.asked[cmd[-1]] = self.asked.get(cmd[-1], 0) + 1
+                if self.asked[cmd[-1]] <= self.times.get(os.path.basename(cmd[-1]), 0):
+                    return -9, b"", b""
+            return super().run_raw(cmd, **kw)
+
+        def run(self, cmd, **kw):
+            if "-o" in cmd:
+                self.outs.append(cmd[cmd.index("-o") + 1])
+            return super().run(cmd, **kw)
+    st = os.path.join(work, "stalled")
+    os.makedirs(st)
+    for n in range(6):
+        shutil.copy(os.path.join(src, "pair_hevc.mkv"), os.path.join(st, f"f{n}.mkv"))
+    ev = []
+    rep3 = dts.scan(Stalled({"f1.mkv": 1, "f2.mkv": 1, "f3.mkv": 2}, on_event=ev.append), [st])
+    c.check("K1 files not read in time are read again: two found, one reported", (rep3["totals"]["files_with_pairs"], rep3["totals"]["errors"]) == (5, 1)
+            and rep3["files"][3].error == "timeout" and [e["code"] for e in ev if "again" in e["code"]] == ["dts.scan.again", "dts.scan.again_done"] * 3
+            and [e["error"] for e in ev if e.get("error")] == ["timeout"], str([e for e in ev if "again" in e["code"]]))
+    sc = Stalled({f"f{n}.mkv": 9 for n in range(6)})
+    rep3 = dts.scan(sc, [st])
+    c.check("K2 the drive is gone: after three in a row no more waiting", rep3["totals"]["errors"] == 6 and sorted(sc.asked.values()) == [1, 1, 1, 2, 2, 2], str(sc.asked))
+    seen = []
+    sc = Stalled({}, progress=seen.append)
+    r = dts.merge(sc, [os.path.join(st, "f0.mkv"), os.path.join(st, "f1.mkv")])
+    c.check("K3 progress of the merge only grows, to the end; the unfinished film is not .mkv", r["totals"]["merged"] == 2 and seen == sorted(seen)
+            and seen[-1] == 1.0 and len(seen) >= 6 and len(sc.outs) == 2 and all(x.endswith(".part") for x in sc.outs), f"{seen} {sc.outs}")
 
     # --- command line ------------------------------------------------------------------------------------------------
     cl = os.path.join(work, "cli")

@@ -16,11 +16,11 @@ import os
 import shutil
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
-from .context import Cancelled, ToolError
+from .context import Cancelled, ToolError, part_path
 from .mux import LIMIT_MS, MIN_OUTPUT, TIMELINE_FILTER, TIMELINE_INPUT, replace_file, temp_folder
 from .probe import get_duration, mkvmerge_info, normalize_lang, safe_float
 
@@ -28,6 +28,8 @@ SCAN_MS = 2000                # the scan of a library reports gaps from here
 FRAME = 1536                  # samples in a frame of AC-3 / E-AC-3
 TIME_TOL = 2                  # ms; MKV keeps whole milliseconds
 LAYOUT = {1: "mono", 2: "stereo", 3: "2.1", 4: "quad(side)", 5: "5.0(side)", 6: "5.1(side)"}
+# layouts the encoders of FFmpeg can write; another one than the film has would change the format in the middle of the track
+LAYOUTS = ("mono", "stereo", "2.1", "3.0", "3.0(back)", "3.1", "4.0", "quad", "quad(side)", "4.1", "5.0", "5.0(side)", "5.1", "5.1(side)")
 JOIN, ENCODE, KEEP = "join", "encode", "keep"
 EXTRA_NAME = "Compatibility DD 640kbps"
 PCM_KEEP = ("pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le")
@@ -59,6 +61,7 @@ class Start:
     vi: bool = False
     first_ms: int = None          # time of the first packet; None = the track has no packets
     size: int = 0                 # bytes of the first packet
+    layout: str = ""              # placement of the channels, "" = unknown
 
     @property
     def method(self):
@@ -67,7 +70,12 @@ class Start:
             return KEEP
         if c == "eac3" and self.channels > 6:
             return KEEP
-        return JOIN if c in ("ac3", "eac3") and self.channels in LAYOUT and self.size else ENCODE
+        return JOIN if c in ("ac3", "eac3") and self.size and (self.silence_layout in LAYOUTS) else ENCODE
+
+    @property
+    def silence_layout(self):
+        """Placement of the channels for the silent frames: as in the film; by the number of channels only when unknown."""
+        return self.layout or LAYOUT.get(self.channels, "")
 
 
 @dataclass
@@ -123,7 +131,8 @@ def starts(ctx, path, only=None):
         first, size = first_packet(ctx, path, s["index"])
         out.append(Start(path, s["index"], mkv_id, s.get("codec_name", ""), s.get("profile", "") or "", int(s.get("channels") or 2),
                          int(safe_float(s.get("sample_rate"), 48000)), int(rate), normalize_lang(tags.get("language", "und")),
-                         tags.get("title", ""), bool(disp.get("comment")), bool(disp.get("visual_impaired")), first, size))
+                         tags.get("title", ""), bool(disp.get("comment")), bool(disp.get("visual_impaired")), first, size,
+                         s.get("channel_layout", "") or ""))
     return out
 
 
@@ -161,7 +170,7 @@ def _silence(ctx, s, frames, tmp):
     """MKA with exactly the given number of silent frames in the format of the track."""
     raw, mka = os.path.join(tmp, f"silence.{s.codec}"), os.path.join(tmp, f"silence_{uuid.uuid4().hex[:6]}.mka")
     rate = round(s.size * 8 * s.rate / FRAME / 1000)
-    ctx.run([ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", f"anullsrc=r={s.rate}:cl={LAYOUT[s.channels]}",
+    ctx.run([ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", f"anullsrc=r={s.rate}:cl={s.silence_layout}",
              "-t", f"{frames * FRAME / s.rate + 0.5:.3f}", "-c:a", s.codec, "-b:a", f"{rate}k", raw])
     # the encoder adds a frame at the end; one frame too many would delay the film by 32 ms without any error
     ctx.run([ctx.tools.mkvmerge, "-q", "-o", mka, raw])
@@ -173,16 +182,22 @@ def _silence(ctx, s, frames, tmp):
     ctx.run([ctx.tools.mkvmerge, "-q", "-o", mka, raw])
     if len(sizes) < frames or len(_packets(ctx, mka, [0], tmp)[0]) != frames:
         raise GapError("join_differs", "number of silent frames")
+    made = _ffprobe(ctx, mka, "-show_entries", "stream=channels,channel_layout,sample_rate")["streams"][0]
+    got = (int(made.get("channels") or 0), made.get("channel_layout") or "", int(safe_float(made.get("sample_rate"), 0)))
+    if got != (s.channels, s.layout or got[1], s.rate):
+        raise GapError("join_differs", f"silence {got}, track {(s.channels, s.layout, s.rate)}")
     return mka
 
 
-def _join(ctx, s, total, tmp, original):
-    """Silent frames + the untouched track. original: packets of the track in its file. Every packet is compared."""
+def _join(ctx, s, total, tmp, original, copy=None):
+    """Silent frames + the untouched track. original: packets of the track in its film, every one is compared with the
+    result. copy: the track taken out of the film already (Start in a small file), None = it is read from the film."""
+    src = copy or s
     frames = total * s.rate // (FRAME * 1000)
     rest = round(total - frames * FRAME * 1000 / s.rate)
     own, out = (os.path.join(tmp, f"{x}_{uuid.uuid4().hex[:6]}.mka") for x in ("own", "join"))
     ctx.run([ctx.tools.mkvmerge, "-q", "-o", own, "--no-video", "--no-subtitles", "--no-chapters", "--no-attachments", "--no-global-tags",
-             "--audio-tracks", str(s.mkv_id), "--sync", f"{s.mkv_id}:{-s.first_ms}", s.path])
+             "--audio-tracks", str(src.mkv_id), "--sync", f"{src.mkv_id}:{-src.first_ms}", src.path])
     ctx.run([ctx.tools.mkvmerge, "-q", "-o", out, _silence(ctx, s, frames, tmp), "+", own])
     os.remove(own)
     new = _packets(ctx, out, [0], tmp)[0][frames:]
@@ -249,25 +264,61 @@ def needs(start, shift_ms):
     return total if total > LIMIT_MS else 0
 
 
-def fill(ctx, wanted, tmp):
+def _read_once(ctx, path, tracks, tmp, specs=()):
+    """One read of the film: packets of the tracks to be joined, their copy in a small file and hashes of other tracks (specs as
+    for hash_streams). Returns ({idx: packets}, {idx: Start in the copy}, {key: hashes})."""
+    from .dts.proof import hash_streams
+    idx = [s.idx for s in tracks]
+    own = os.path.join(tmp, f"tracks_{uuid.uuid4().hex[:6]}.mka")
+    keys = {i: f"j{i}" for i in idx}
+    want = [(keys[i], i, "audio", None) for i in idx] + list(specs)
+    take = [x for i in idx for x in ("-map", f"0:{i}")] + ["-map_metadata", "-1", "-map_chapters", "-1", "-c", "copy", "-f", "matroska", own]
+    dur = get_duration(ctx, path)
+    copy = {}
+    try:
+        got, _err = hash_streams(ctx, path, want, tmp, duration=dur, timeline=True, more=take if idx else ())
+        for n, i in enumerate(idx):
+            first, _size = first_packet(ctx, own, n)
+            if first is not None:
+                copy[i] = replace(next(s for s in tracks if s.idx == i), path=own, idx=n, mkv_id=n, first_ms=first)
+    except ToolError as e:
+        if not idx:
+            raise
+        ctx.emit("gap.copy_failed", level="warning", detail=str(e)[-300:])       # then every track is read from the film
+        got, _err = hash_streams(ctx, path, want, tmp, duration=dur, timeline=True)
+    packets = {i: [(round(t * 1000), size, md5) for t, size, md5 in got.pop(keys[i])] for i in idx}
+    return packets, copy, got
+
+
+def fill(ctx, wanted, tmp, also=None):
     """wanted: [(key, Start, delay in ms, make an AC-3 track when the original must stay?)]. Fills those that need it,
-    into tmp. Returns {key: Fill}. Files with joined tracks are read once more to compare every packet."""
+    into tmp. Returns {key: Fill}. Every film with a track to be joined is read once: the packets to compare and the tracks
+    themselves. also: {"path", "specs"} = tracks of that film to be hashed in the same read (result in also["hashes"])."""
     todo = [(k, s, needs(s, d), extra) for k, s, d, extra in wanted if needs(s, d)]
-    by_file, original = {}, {}
+    by_file, original, copies = {}, {}, {}
     for _k, s, _t, _e in todo:
         if s.method == JOIN:
-            by_file.setdefault(s.path, set()).add(s.idx)
-    for path, idx in by_file.items():
+            by_file.setdefault(s.path, {})[s.idx] = s
+    if also and todo:
+        by_file.setdefault(also["path"], {})
+    lo = 0.7 if by_file else 0.0
+    for n, (path, tracks) in enumerate(by_file.items()):
         ctx.emit("gap.read", path=path)
-        for i, p in _packets(ctx, path, sorted(idx), tmp).items():
-            original[(path, i)] = p
+        mine = bool(also) and also["path"] == path
+        with ctx.span(lo * n / len(by_file), lo * (n + 1) / len(by_file)):
+            packets, copy, hashes = _read_once(ctx, path, [tracks[i] for i in sorted(tracks)], tmp, also["specs"] if mine else ())
+        if mine:
+            also["hashes"] = hashes
+        original.update({(path, i): p for i, p in packets.items()})
+        copies.update({(path, i): c for i, c in copy.items()})
     out = {}
+    ctx.progress(lo)
     for n, (key, s, total, extra) in enumerate(todo, 1):
         ctx.check()
         ctx.emit("gap.fill", i=n, n=len(todo), idx=s.idx, lang=s.lang, codec=s.codec, gap_ms=total, method=s.method, extra=bool(extra))
         if s.method == JOIN:
             try:
-                out[key] = _join(ctx, s, total, tmp, original[(s.path, s.idx)])
+                out[key] = _join(ctx, s, total, tmp, original[(s.path, s.idx)], copies.get((s.path, s.idx)))
             except (GapError, ToolError) as e:
                 ctx.emit("gap.join_failed", level="warning", idx=s.idx, detail=str(e)[-300:])
                 out[key] = _encode(ctx, s, total, tmp)
@@ -278,7 +329,7 @@ def fill(ctx, wanted, tmp):
             if extra:
                 f.extra = _encode(ctx, s, total, tmp, codec="ac3").path
             out[key] = f
-        ctx.progress(n / len(todo))
+        ctx.progress(lo + (1 - lo) * n / len(todo))
     return out
 
 
@@ -434,6 +485,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery"):
     t0 = time.time()
     r = FixResult(path, in_place=in_place)
     tmp = part = None
+    ctx.emit("gap.start", path=path)
     try:
         st = os.stat(path)
         out = path if in_place else output_path(path, suffix)
@@ -449,7 +501,19 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery"):
             return any(b.codec in EXT_LIMIT and "atmos" not in b.profile.lower() and b.lang == s.lang and b.comment == s.comment
                        and b.vi == s.vi and b.idx != s.idx for b in tracks)
         tmp = temp_folder(ctx, "tf_gap_")
-        done = fill(ctx, [(s.idx, s, moved.get(s.idx, 0), not has_ac3(s)) for s in tracks], tmp)
+
+        def spec(key, s):
+            video = s["codec_type"] == "video"
+            return key, s["index"], s["codec_type"], VIDEO_NORMALIZE.get(s.get("codec_name")) if video else None
+
+        def real(p):
+            return [s for s in _ffprobe(ctx, p, "-show_streams")["streams"] if s.get("codec_type") in ("video", "audio", "subtitle")
+                    and not (s.get("disposition") or {}).get("attached_pic")]
+        old_s = real(path)
+        replaced = {s.idx for s in tracks if needs(s, moved.get(s.idx, 0)) and s.method != KEEP}
+        also = {"path": path, "specs": [spec(f"o{s['index']}", s) for s in old_s if s["index"] not in replaced]}
+        with ctx.span(0.01, 0.45):
+            done = fill(ctx, [(s.idx, s, moved.get(s.idx, 0), not has_ac3(s)) for s in tracks], tmp, also)
         # a lost shift under the limit needs no silence, only the delay
         small = {s.idx: moved[s.idx] for s in tracks if s.idx in moved and s.idx not in done}
         r.kept = [{"idx": i, "gap_ms": f.gap_ms, "ac3_added": bool(f.extra)} for i, f in done.items() if f.method == KEEP]
@@ -464,7 +528,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery"):
         props = {t["id"]: t.get("properties", {}) for t in info["tracks"]}
         by_id = {s.mkv_id: done[s.idx] for s in tracks if s.idx in done}
         keep = [str(s.mkv_id) for s in tracks if s.idx not in done or done[s.idx].method == KEEP]
-        part = os.path.join(folder, f"_gap_tmp_{uuid.uuid4().hex[:8]}.mkv")
+        part = part_path(folder, "gap")
         cmd = [ctx.tools.mkvmerge, "-o", part] + (["--audio-tracks", ",".join(keep)] if keep else ["--no-audio"])
         for s in tracks:
             if s.idx in small:
@@ -492,31 +556,27 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery"):
                 order.append(f"{n}:0")
                 n += 1
         ctx.emit("gap.merge", path=path)
-        ctx.run(cmd + ["--track-order", ",".join(order)])
+        with ctx.span(0.45, 0.7):
+            ctx.run(cmd + ["--track-order", ",".join(order)], tick=ctx.watch_output(part, st.st_size))
         if not os.path.exists(part) or os.path.getsize(part) < MIN_OUTPUT:
             raise GapError("no_output")
 
         # the rest of the file must be the same, packet by packet
         ctx.emit("gap.check", path=path)
-        old_s = [s for s in _ffprobe(ctx, path, "-show_streams")["streams"] if s.get("codec_type") in ("video", "audio", "subtitle")
-                 and not (s.get("disposition") or {}).get("attached_pic")]
-        new_s = [s for s in _ffprobe(ctx, part, "-show_streams")["streams"] if s.get("codec_type") in ("video", "audio", "subtitle")
-                 and not (s.get("disposition") or {}).get("attached_pic")]
+        new_s = real(part)
         if len(new_s) != len(old_s) + r.added or len(old_s) != len(info["tracks"]):
             raise GapError("check_streams", f"{len(old_s)} + {r.added} != {len(new_s)}")
         idx_of = dict(zip((t["id"] for t in info["tracks"]), old_s))
         shifts = {s.mkv_id: small[s.idx] / 1000 for s in tracks if s.idx in small}
         same = [(idx_of[i], new_s[k], i) for k, (what, i) in new_of.items() if what == "same"]
-
-        def specs(side):
-            return [(f"t{i}", p[side]["index"], p[side]["codec_type"], VIDEO_NORMALIZE.get(p[side].get("codec_name"))
-                     if p[side]["codec_type"] == "video" else None) for *p, i in same]
-        a, _e = hash_streams(ctx, path, specs(0), tmp)
-        b, err = hash_streams(ctx, part, specs(1), tmp)
+        # the original was already read when the tracks were filled; only a lost delay under the limit needs no filling
+        a = also.get("hashes") or hash_streams(ctx, path, also["specs"], tmp, timeline=True)[0]
+        with ctx.span(0.7, 1.0):
+            b, err = hash_streams(ctx, part, [spec(f"t{i}", n) for _o, n, i in same], tmp, duration=get_duration(ctx, path), timeline=True)
         if err:
             raise GapError("read_error_output", err[-300:])
         for o, _n, i in same:
-            old_p = [(p[0] + shifts.get(i, 0.0), *p[1:]) for p in a[f"t{i}"]]
+            old_p = [(p[0] + shifts.get(i, 0.0), *p[1:]) for p in a[f"o{o['index']}"]]
             ok, why = _same_packets(old_p, b[f"t{i}"], CHECK_TOL_VIDEO if o["codec_type"] == "video" else CHECK_TOL_OTHER)
             if not ok:
                 raise GapError("check_packets", f"track {i}: {why}")
@@ -530,6 +590,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery"):
         ctx.check()
         replace_file(part, out)
         r.out_path, r.status = out, "fixed"
+        ctx.progress(1.0)
         return r
     except Cancelled:
         r.status = r.reason = "cancelled"

@@ -209,7 +209,7 @@ def ensure_clean_media(work):
 def ensure_gap_media(work):
     """Small films of make_gap_media.py (gap at the start of an audio track)."""
     d = os.path.join(work, "gap")
-    if not os.path.exists(os.path.join(d, "library_other.mkv")) or _media_version(d) != "2":
+    if not os.path.exists(os.path.join(d, "library_other.mkv")) or _media_version(d) != "4":
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_gap_media.py"), d], check=True, env=media_env())
     return d
 
