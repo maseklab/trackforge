@@ -205,9 +205,8 @@ def _pcm_md5(ctx, path, idx, chain):
 def _encode(ctx, s, total, tmp, codec=None, bitrate=None, channels=None):
     """The track encoded with silence in front. FLAC and PCM are compared sample by sample."""
     move = total - s.first_ms
-    chain = TIMELINE_FILTER + (f",adelay={move}:all=1" if move > 0 else "")
-    if move < 0:
-        raise GapError("encode_failed", f"move {move}")
+    # a track that begins late by itself can be moved forward and still begin after the limit: then its silence is shortened
+    chain = TIMELINE_FILTER + (f",adelay={move}:all=1" if move > 0 else f",atrim=start={-move / 1000:.3f},asetpts=PTS-STARTPTS" if move < 0 else "")
     lossless = False
     if codec is None:
         if s.codec == "flac":

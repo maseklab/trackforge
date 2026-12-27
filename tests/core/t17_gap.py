@@ -71,9 +71,9 @@ def main():
     tg = probe_tracks(Ctx(), m("good.mkv"))
     good = mux.Item(0, "audio", tg["audio"][0])
 
-    def put(name, delay, tempo=1.0, extra=(), **kw):
-        dub = m(f"dub_{name}.mkv")
-        out = os.path.join(outd, f"{name}_{delay}_{tempo}.mkv")
+    def put(name, delay, tempo=1.0, extra=(), kind="dub", **kw):
+        dub = m(f"{kind}_{name}.mkv")
+        out = os.path.join(outd, f"{name}_{delay}_{tempo}.mkv" if kind == "dub" else f"{kind}_{name}_{delay}.mkv")
         tb = probe_tracks(Ctx(), dub)
         ctx = Ctx(collect=True)
         mux.run(ctx, mux.Job(good=m("good.mkv"), dub=dub, out=out, video_ids=tg["mkv_v"], delay_ms=delay, tempo=tempo, stretch=tempo != 1.0,
@@ -112,6 +112,19 @@ def main():
         c.check(f"A {name} +21017 ms: the original untouched with its delay, AC-3 from zero next to it", len(au) == 3 and same
                 and first(out, 2) == 21017 and au[2]["codec"] == "ac3" and first(out, 3) == 0 and near(t14.onset(out, 3), 21.017 + t14.onset(m(f"dub_{name}.mkv"), 1))
                 and au[2]["lang_raw"] == "cze" and not au[2]["is_default"], f"{au} {first(out, 3)}")
+    for name in ("ac3", "mp3", "flac", "dts"):            # the dub begins 3 s late by itself
+        src = t14.onset(m(f"late_{name}.mkv"), 1)
+        for delay in (-800, 434, 10000):
+            out, ev, _t = put(name, delay, kind="late")
+            i = 3 if name == "dts" else 2
+            on = t14.onset(out, i)
+            c.check(f"A {name} that begins 3 s late by itself, moved by {delay:+d} ms: from the start, the sound at its place",
+                    first(out, i) <= 32 and near(on, src + delay / 1000) and not any(e["code"] == "gap.join_failed" for e in ev), f"{first(out, i)} {on} {src}")
+        if name == "flac":
+            r = subprocess.run(["ffmpeg", "-v", "error", "-copyts", "-i", m("late_flac.mkv"), "-map", "0:1", "-af",
+                                "aresample=async=1:first_pts=0,atrim=start_sample=38400,asetpts=PTS-STARTPTS", "-c:a", "pcm_s32le", "-f", "md5", "-"],
+                               capture_output=True, text=True)
+            c.check("A flac shortened by 0.8 s: sample by sample the same", r.stdout.strip() == md5_pcm(os.path.join(outd, "late_flac_-800.mkv"), 2))
     tb = probe_tracks(Ctx(), m("dub_ac3.mkv"))["audio"][0]
     out, ev, _t = put("dts", 21017, extra=[mux.Item(1, "audio", dict(tb), mux.Flags(), m("cz_ac3.ac3"), 21017)])
     au = probe_tracks(Ctx(), out)["audio"]

@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-MEDIA_VERSION = "1"
+MEDIA_VERSION = "2"
 CODECS = {"ac3": ("ac3", ["-c:a", "ac3", "-b:a", "448k"], 6), "eac3": ("eac3", ["-c:a", "eac3", "-b:a", "640k"], 6),
           "eac3_st": ("eac3", ["-c:a", "eac3", "-b:a", "192k"], 2), "aac": ("mka", ["-c:a", "aac", "-b:a", "192k"], 2),
           "mp3": ("mp3", ["-c:a", "libmp3lame", "-b:a", "192k"], 2), "flac": ("flac", ["-c:a", "flac"], 6),
@@ -39,6 +39,10 @@ def main(out_dir):
     mk("good.mkv", "--title", "Film", p("v.mkv"), "--language", "0:eng", p("en.ac3"))
     with open(p("cz.srt"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("1\n00:00:01,000 --> 00:00:03,000\nAhoj\n")
+    # a dub that begins 3 s late by itself (real films do), then moved to both sides
+    for name in ("ac3", "mp3", "flac", "dts"):
+        ext = CODECS[name][0]
+        mk(f"late_{name}.mkv", p("v.mkv"), "--sync", "0:3000", "--language", "0:cze", p(f"cz_{name}.{ext}"))
     # a finished film as the library has it: names, flags, chapters
     with open(p("ch.txt"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("CHAPTER01=00:00:00.000\nCHAPTER01NAME=Start\n")
