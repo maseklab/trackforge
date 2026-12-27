@@ -12,11 +12,12 @@ import os
 import shutil
 import tempfile
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 GOOD, DUB = 0, 1
 MIN_OUTPUT = 10240            # a smaller file is not a movie
 STRETCH_CODEC, STRETCH_BITRATE = "ac3", "640k"
+LIMIT_MS = 500                # a gap at the start of an audio track up to here is an ordinary delay (gap.py)
 TRIM_FROM = 2.0               # seconds the dub may reach past the picture without a word
 TEXT_SUBS = (".srt", ".ass", ".ssa")
 
@@ -27,7 +28,7 @@ TIMELINE_FILTER = "aresample=async=1:first_pts=0"
 
 
 class MuxError(Exception):
-    """code: output_is_source, no_output, stretch_failed, no_video"""
+    """code: output_is_source, no_output, stretch_failed, no_video, audio_gap (a track still begins late), gap_failed"""
 
     def __init__(self, code, detail=""):
         self.code, self.detail = code, detail
@@ -148,6 +149,11 @@ def replace_file(src, dst):
         shutil.move(src, dst)
 
 
+def late_tracks(ctx, path):
+    from . import gap
+    return gap.late(ctx, path)
+
+
 def temp_folder(ctx, prefix):
     return tempfile.mkdtemp(prefix=prefix, dir=ctx.temp_dir if ctx.temp_dir and os.path.isdir(ctx.temp_dir) else None)
 
@@ -177,7 +183,8 @@ def _source_args(items, src, kind, sync):
 
 
 def build_command(mkvmerge, job, out, stretched=None):
-    """The mkvmerge command of a job. stretched: {position in job.items: file with the stretched dub track}."""
+    """The mkvmerge command of a job. stretched: {position in job.items: (file with the stretched dub
+    track, its delay in ms)}."""
     stretched = stretched or {}
     items = job.items
     scale = f",{1.0 / job.tempo:.6f}" if job.stretch else ""
@@ -194,9 +201,9 @@ def build_command(mkvmerge, job, out, stretched=None):
     n_in = 1
 
     # stretched dub tracks, each in its own file
-    for n, path in stretched.items():
+    for n, (path, sync) in stretched.items():
         i = items[n]
-        cmd += i.flags.options("0") + ["--sync", f"0:{job.delay_ms}", "--language", f"0:{i.track['lang_raw']}", path]
+        cmd += i.flags.options("0") + ["--sync", f"0:{sync}", "--language", f"0:{i.track['lang_raw']}", path]
         token[n] = f"{n_in}:0"
         n_in += 1
 
@@ -233,8 +240,57 @@ def build_command(mkvmerge, job, out, stretched=None):
     return cmd
 
 
+def _fill_gaps(ctx, job, stretched, tmp):
+    """Audio tracks that would begin later than gap.LIMIT_MS get silence in front (gap.py). Returns (job, stretched, tracks
+    that keep their gap: DTS-HD, TrueHD and Atmos stay untouched and an AC-3 track from zero comes next to them)."""
+    from . import gap
+    known = {}
+
+    def start_of(path, idx):
+        if path not in known:
+            known[path] = {s.idx: s for s in gap.starts(ctx, path)}
+        return known[path].get(idx)
+    wanted = []
+    for n, i in enumerate(job.items):
+        if i.kind != "audio" or n in stretched:
+            continue
+        src = i.path or (job.good if i.src == GOOD else job.dub)
+        s = start_of(src, 0 if i.path else i.track["idx"])
+        move = 0 if i.src == GOOD and not i.path else job.delay_ms if i.delay_ms is None else int(i.delay_ms)
+        if s is None or not gap.needs(s, move):
+            continue
+        has = any(o is not i and o.kind == "audio" and o.track.get("lang_raw") == i.track.get("lang_raw")
+                  and (m in stretched or str(o.track.get("codec", "")).lower() in ("ac3", "eac3"))
+                  and bool(o.flags.comment or o.track.get("is_comm")) == bool(i.flags.comment or i.track.get("is_comm"))
+                  for m, o in enumerate(job.items))
+        wanted.append((n, s, move, not has))
+    if not wanted:
+        return job, stretched, 0
+    try:
+        done = gap.fill(ctx, wanted, tmp)
+    except gap.GapError as e:
+        raise MuxError("gap_failed", str(e)) from e
+    items, moved, kept = [], {}, 0
+    for n, i in enumerate(job.items):
+        f = done.get(n)
+        if f is not None and f.path:
+            items.append(replace(i, path=f.path, delay_ms=f.sync_ms))
+            continue
+        if n in stretched:
+            moved[len(items)] = stretched[n]
+        items.append(i)
+        if f is not None:
+            kept += 1
+            if f.extra:
+                fl = replace(i.flags, default=False, name=gap.EXTRA_NAME, comment=i.flags.comment or bool(i.track.get("is_comm")) or None,
+                             vi=i.flags.vi or bool(i.track.get("is_ad")) or None)
+                items.append(Item(i.src, "audio", dict(i.track, codec="ac3"), fl, f.extra, 0))
+    return replace(job, items=items, track_order=True), moved, kept
+
+
 def run(ctx, job):
-    """Puts the movie together. Returns the path of the result. Nothing is left behind after an error or a
+    """Puts the movie together. Returns the path of the result. No audio track begins later than gap.LIMIT_MS (Plex could
+    not transcode it), except originals that cannot be filled without a loss. Nothing is left behind after an error or a
     cancellation, and an older file at the output stays until the new one is complete."""
     check_output(job.out, job.good, job.dub, *[i.path for i in job.items if i.path])
     if not job.video_ids:
@@ -250,20 +306,25 @@ def run(ctx, job):
     try:
         stretched = {}
         if job.stretch:
+            late = job.delay_ms > LIMIT_MS          # silence comes with the encoding that is done anyway
             todo = [(n, i) for n, i in enumerate(job.items) if i.src == DUB and i.kind == "audio" and not i.path]
             for k, (n, i) in enumerate(todo, 1):
                 ctx.check()
                 ctx.emit("mux.stretch", i=k, n=len(todo), idx=i.track["idx"], tempo=job.tempo)
                 path = os.path.join(tmp, f"dub_{k}.{STRETCH_CODEC}")
                 timeline_audio(ctx, job.dub, i.track["idx"], path, STRETCH_CODEC, STRETCH_BITRATE,
-                               extra_filter=f"atempo={job.tempo:.6f}")
-                stretched[n] = path
-                ctx.progress(0.8 * k / len(todo))
+                               extra_filter=f"atempo={job.tempo:.6f}" + (f",adelay={job.delay_ms}:all=1" if late else ""))
+                stretched[n] = (path, 0 if late else job.delay_ms)
+                ctx.progress(0.7 * k / len(todo))
+        job, stretched, kept = _fill_gaps(ctx, job, stretched, tmp)
         ctx.emit("mux.merge", out=job.out)
         ctx.run(build_command(ctx.tools.mkvmerge, job, os.path.join(folder, base + ext), stretched))
         made = pieces()               # with --split mkvmerge numbers the files (…-001.mkv)
         if not made or os.path.getsize(os.path.join(folder, made[0])) < MIN_OUTPUT:
             raise MuxError("no_output", job.out)
+        left = late_tracks(ctx, os.path.join(folder, made[0]))
+        if len(left) > kept:
+            raise MuxError("audio_gap", ", ".join(f"[{s.idx}] {s.lang} {s.first_ms / 1000:.1f} s" for s in left))
         replace_file(os.path.join(folder, made[0]), job.out)
         ctx.progress(1.0)
         return job.out

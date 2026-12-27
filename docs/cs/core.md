@@ -28,6 +28,9 @@ python -m trackforge_core [volby] <příkaz> ...
   dts verify CESTA...                   jádra DTS: úplný důkaz a kontrolní stopa u posunutého jádra (čte celé soubory)
   dts merge CESTA... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
                                         jádra DTS: odebrat samostatné jádro po důkazu a kontrole
+  gap scan CESTA... [--min 2.0] [--all]  zvuk, který začíná pozdě (Plex), a záložní AC-3 se ztraceným posunem
+  gap fix CESTA... [--min 2.0] [--in-place] [--suffix .bez_mezery]
+                                        doplní začátek tichem
   tools status                          je sada nástrojů této verze na disku? (nikam se nepřipojuje)
   tools install [--file ARCHIV]         stáhne sadu nástrojů (nebo ji vezme ze souboru), ověří ji a přepne na ni
 
@@ -46,7 +49,7 @@ Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cest
                  --temp SLOŽKA, --workers N
 ```
 
-Filmy zapisuje jen `dts merge`; `tools install` zapisuje jen do složky se sadami nástrojů; všechny ostatní příkazy jen
+Filmy zapisuje jen `dts merge` a `gap fix`; `tools install` zapisuje jen do složky se sadami nástrojů; všechny ostatní příkazy jen
 čtou.
 
 **Výstup je vždy jeden objekt JSON** na stdout (UTF-8), i po chybě:
@@ -251,6 +254,26 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
   ticho, co leží před nulou, se odřízne. Nová stopa proto nepotřebuje vlastní posun.
 - Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`; selhání nástroje vyvolá
   `ToolError`. Události: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
+
+### `gap scan`, `gap fix` a začátek zvuku (od 0.35.0-dev.7)
+
+Posun v kontejneru nechá díru: před prvním zvukem nejsou žádné pakety. Plex při převodu (DASH) drží jen posledních
+5 segmentů, takže u díry několika sekund první segment zmizí dřív, než zvuk začne, a převod se spouští pořád dokola.
+Začátek je čas **prvního paketu**; `start_time` z FFprobe u takové stopy hlásí 0.
+
+`mux.run` vyplní každou díru nad 0,5 s (`mux.LIMIT_MS`), `gap fix` opraví hotové soubory:
+
+| `method` | Stopy | Co se stane |
+|---|---|---|
+| `join` | AC-3, E-AC-3 bez Atmosu | tiché rámce stejného formátu před nezměněnou stopu, zbytek pod jeden rámec je posun; porovná se každý paket, jinak `encode` |
+| `encode` | FLAC, PCM (porovnané vzorek po vzorku), AAC; MP3 a ostatní do AC-3 | převod s tichem na začátku |
+| `keep` | DTS, DTS-HD, TrueHD, Atmos | stopa zůstane i s dírou, přidá se AC-3 640 kb/s od nuly, když jazyk AC-3 nemá |
+
+`gap scan`: `totals` (`files`, `with_gap`, `with_lost`, `errors`), `files[]`: `path`, `size`, `error`, `gaps[]` (`idx`, `lang`,
+`codec`, `profile`, `channels`, `title`, `first_ms`, `method`) a `lost[]` – AC-3 vyrobené do 0.35.0-dev.5 ze stopy s dírou:
+hraje o `shift_ms` dřív (`source` = stopa, ze které vzniklo, `places` = shoda po posunutí / tak, jak je).
+`gap fix`: `totals` a `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
+`in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. Než se výsledek uloží na místo, porovná se zbytek souboru paket po paketu.
 
 ### Úklid, zvyklosti a tagy (od 0.35.0-dev.6)
 

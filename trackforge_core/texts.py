@@ -432,6 +432,10 @@ MUX_ERRORS = {
     "no_output": {"cs": "Nástroj nevytvořil výstupní soubor.", "en": "The tool did not write the output file."},
     "stretch_failed": {"cs": "FFmpeg nevytvořil zvukovou stopu s upraveným tempem.",
                        "en": "FFmpeg did not write the audio track with the new tempo."},
+    "audio_gap": {"cs": "Zvuková stopa ve výsledku začíná příliš pozdě, Plex by film nepřevedl.",
+                  "en": "An audio track of the result begins too late, Plex could not transcode the film."},
+    "gap_failed": {"cs": "Začátek zvukové stopy se nepodařilo doplnit tichem.",
+                   "en": "The start of an audio track could not be filled with silence."},
     "no_video": {"cs": "V souboru nejde najít obraz (mkvmerge).", "en": "No video was found in the file (mkvmerge)."},
 }
 
@@ -440,3 +444,35 @@ def mux_error_text(code, detail="", lang="cs"):
     """trackforge_core.mux.MuxError as a sentence."""
     text = MUX_ERRORS.get(code, {}).get(lang) or code
     return f"{text} ({detail})" if detail else text
+
+
+GAP_METHODS = {
+    "join": {"cs": "bezztrátově (ticho před původní stopu)", "en": "lossless (silence before the untouched track)"},
+    "encode": {"cs": "převod s tichem", "en": "encoded with silence"},
+    "keep": {"cs": "originál zůstane, vedle něj AC-3 od nuly", "en": "the original stays, AC-3 from zero next to it"},
+    "delay": {"cs": "jen posun", "en": "delay only"},
+}
+GAP_REASONS = {
+    "output_exists": {"cs": "výstupní soubor už existuje", "en": "the output file exists"},
+    "no_space": {"cs": "málo místa na disku", "en": "not enough space"},
+    "track_map_failed": {"cs": "stopy ffprobe a mkvmerge si neodpovídají", "en": "tracks of ffprobe and mkvmerge do not match"},
+    "join_differs": {"cs": "spojená stopa se liší od původní", "en": "the joined track differs from the original"},
+    "seam": {"cs": "přechod z ticha do filmu se nedekóduje čistě", "en": "the change from silence to the film does not decode cleanly"},
+    "encode_failed": {"cs": "převod stopy se nepovedl", "en": "the track could not be encoded"},
+    "no_output": {"cs": "mkvmerge nevytvořil soubor", "en": "mkvmerge did not write the file"},
+    "check_streams": {"cs": "kontrola: nesedí počet stop", "en": "check: the number of tracks differs"},
+    "check_packets": {"cs": "kontrola: ostatní stopy nejsou stejné jako v originálu", "en": "check: the other tracks differ from the original"},
+    "read_error_output": {"cs": "kontrola: výsledek nejde přečíst", "en": "check: the result cannot be read"},
+    "gap_left": {"cs": "stopa i po opravě začíná pozdě", "en": "a track still begins late"},
+    "source_changed": {"cs": "původní soubor se mezitím změnil", "en": "the original changed meanwhile"},
+    "tool_failed": {"cs": "nástroj skončil chybou", "en": "a tool failed"},
+    "os_error": {"cs": "chyba čtení nebo zápisu", "en": "read or write error"},
+}
+
+
+def gap_method_text(code, lang="cs"):
+    return GAP_METHODS.get(code, {}).get(lang) or code
+
+
+def gap_reason_text(code, lang="cs"):
+    return GAP_REASONS.get(code, {}).get(lang) or code

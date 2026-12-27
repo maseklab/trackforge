@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from tfcheck import REPO, Checker, args, ensure_dts_media
+from tfcheck import REPO, Checker, args, ensure_dts_media, ensure_gap_media
 
 
 def main():
@@ -70,7 +70,8 @@ def main():
     orig_log = app.log
     app.log = lambda t: (log.append(t), orig_log(t))
     tabs = [app.notebook.tab(t, "text").strip() for t in app.notebook.tabs()]
-    c.check("A1 window with 11 tabs, Jádra DTS is tab 9", len(tabs) == 11 and tabs[8] == "💾 9. Jádra DTS", str(tabs))
+    c.check("A1 window with 12 tabs, Jádra DTS is tab 9, Začátek zvuku tab 10", len(tabs) == 12 and tabs[8] == "💾 9. Jádra DTS"
+            and tabs[9] == "⏱️ 10. Začátek zvuku (Plex)", str(tabs))
     for t in app.notebook.tabs():
         app.notebook.select(t)
         root.update()
@@ -163,6 +164,41 @@ def main():
         c.check("B9 the word 'svědek' is nowhere in the log or the dialogs", not any("svěd" in str(x).lower() for x in log + asked))
     else:
         c.skip("B1-B4 tab Jádra DTS", "no DTS-HD MA sample (--dts-sample)")
+    # --- tab Začátek zvuku: scan of a folder, repair into copies ---
+    gdir = os.path.join(a.work, "t06_gap")
+    shutil.rmtree(gdir, ignore_errors=True)
+    os.makedirs(gdir)
+    media = ensure_gap_media(a.work)
+    for f in ("library.mkv", "library_lost.mkv", "good.mkv"):
+        shutil.copy(os.path.join(media, f), gdir)
+    g = {"step": "scan", "t0": time.time()}
+
+    def gap_poll():
+        idle = app.btn_gap_scan["state"] == "normal"
+        if g["step"] == "scan" and idle and app.gap_items:
+            g["rows"] = sorted(app.tv_gap.set(i, "tracks") for i in app.gap_items)
+            g["summary"] = app.lbl_gap_summary.cget("text")
+            shot("zacatek_zvuku.png")
+            app.start_gap_fix()
+            g["step"] = "fix"
+        elif g["step"] == "fix" and idle and any("Začátek zvuku: opraveno" in x for x in log):
+            g["states"] = [app.tv_gap.set(i, "state") for i in app.gap_items]
+            root.quit()
+            return
+        if time.time() - g["t0"] > 120:
+            root.quit()
+            return
+        root.after(200, gap_poll)
+    app.notebook.select(app.tab_gap)
+    app.gap_target_var.set(gdir)
+    app.start_gap_scan()
+    root.after(300, gap_poll)
+    root.mainloop()
+    c.check("G1 scan in the tab: two of three films listed, with the tracks and the fallback that lost its delay", len(g.get("rows", [])) == 2
+            and any("[2] CZE eac3 6ch od 21.0 s" in x for x in g["rows"]) and any("hraje o 8.0 s dřív než stopa [1]" in x for x in g["rows"])
+            and "zvuk začíná pozdě: 2" in g["summary"], str(g))
+    c.check("G2 repair in the tab: both into copies", g.get("states") == ["✔ opraveno"] * 2 and sorted(os.listdir(gdir)) == [
+        "good.mkv", "library.bez_mezery.mkv", "library.mkv", "library_lost.bez_mezery.mkv", "library_lost.mkv"], str(g.get("states")) + str(os.listdir(gdir)))
     # --- the tool set in the window ---
     text = "\n".join(log)
     c.check("T1 no set and no internet: own tools stay in use, marked as not verified, the reason is in the log",

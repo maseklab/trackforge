@@ -29,6 +29,9 @@ python -m trackforge_core [options] <command> ...
   dts verify PATH...                    DTS cores: full proof and the control track for a shifted core (reads whole files)
   dts merge PATH... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
                                         DTS cores: remove the separate core after the proof and check
+  gap scan PATH... [--min 2.0] [--all]  audio that begins late (Plex) and AC-3 fallbacks that lost their delay
+  gap fix PATH... [--min 2.0] [--in-place] [--suffix .bez_mezery]
+                                        fill the start with silence
   tools status                          is the tool set of this version on the disk? (never connects anywhere)
   tools install [--file ARCHIVE]        download the tool set (or take it from a file), check it and switch to it
 
@@ -47,7 +50,7 @@ Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool
                  --temp DIR, --workers N
 ```
 
-Only `dts merge` writes to films; `tools install` writes only into the folder of the tool sets; every other command only
+Only `dts merge` and `gap fix` write to films; `tools install` writes only into the folder of the tool sets; every other command only
 reads.
 
 **The output is always one JSON object** on stdout (UTF-8), also after an error:
@@ -254,6 +257,27 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
   silence, what lies before zero is cut. The new track therefore needs no delay of its own.
 - Errors: `mux.MuxError` with `code` `output_is_source`, `no_output`, `stretch_failed`, `no_video`; a failed tool raises
   `ToolError`. Events: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
+
+### `gap scan`, `gap fix` and the start of the audio (since 0.35.0-dev.7)
+
+A delay of the container leaves a gap: no packets before the first sound. Plex keeps only the last 5 segments while
+transcoding (DASH), so with a gap of several seconds the first segment is gone before the audio begins and the transcoder
+is restarted again and again. The start is the time of the **first packet**; FFprobe's `start_time` says 0 for such a track.
+
+`mux.run` fills every gap over 0.5 s (`mux.LIMIT_MS`), `gap fix` repairs finished files:
+
+| `method` | Tracks | What happens |
+|---|---|---|
+| `join` | AC-3, E-AC-3 without Atmos | silent frames of the same format in front of the untouched track, the rest under one frame is a delay; every packet is compared, otherwise `encode` |
+| `encode` | FLAC, PCM (compared sample by sample), AAC; MP3 and the rest as AC-3 | encoded with silence in front |
+| `keep` | DTS, DTS-HD, TrueHD, Atmos | the track stays with its gap, AC-3 640 kbit/s from zero is added unless the language has AC-3 |
+
+`gap scan`: `totals` (`files`, `with_gap`, `with_lost`, `errors`), `files[]`: `path`, `size`, `error`, `gaps[]` (`idx`, `lang`,
+`codec`, `profile`, `channels`, `title`, `first_ms`, `method`) and `lost[]` – AC-3 made up to 0.35.0-dev.5 from a track with a
+gap: it plays `shift_ms` too early (`source` = the track it was made from, `places` = match when moved / as it is).
+`gap fix`: `totals` and `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
+`in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. The rest of the file is compared packet by packet before the result is
+put in place.
 
 ### Cleaning, conventions and tags (since 0.35.0-dev.6)
 

@@ -1,0 +1,219 @@
+"""t17 – gap at the start of an audio track (0.35.0-dev.7, Plex): a track delayed by more than 0.5 s is filled with silence.
+
+A  putting the film together: every codec, moved by +21 s and over the limit; the sound keeps its place, AC-3 and E-AC-3
+   packets stay the same bit by bit, FLAC and PCM sample by sample
+B  the Plex case itself: segments of the picture written before the first sound (DASH, 1 s, window of 5)
+C  finished films: scan, repair into a copy and in place, fallback tracks that lost their delay
+D  what goes wrong: damaged silence, cancellation, command line"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+import t14_mux as t14
+from tfcheck import REPO, Checker, args, cli, ensure_gap_media, media_env
+
+from trackforge_core import gap, mux
+from trackforge_core.context import Cancelled, Ctx
+from trackforge_core.probe import probe_tracks
+
+EXACT = 0.012                 # s; the AC-3 encoder adds 5.3 ms
+
+
+def first(path, idx):
+    return gap.first_packet(Ctx(), path, idx)[0]
+
+
+def pk(path, idx, tmp):
+    return gap._packets(Ctx(), path, [idx], tmp)[idx]
+
+
+def md5_pcm(path, idx, delay=0):
+    """Samples on the timeline of the file, with silence in front."""
+    r = subprocess.run(["ffmpeg", "-v", "error", "-copyts", "-i", path, "-map", f"0:{idx}", "-af", "aresample=async=1:first_pts=0"
+                        + (f",adelay={delay}:all=1" if delay else ""), "-c:a", "pcm_s32le", "-f", "md5", "-"], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def sha(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def segments_before_sound(path, idx, work):
+    """DASH like Plex (segments of 1 s, window of 5): video segments opened before the first audio one."""
+    d = os.path.join(work, "dash")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    ff = shutil.which("ffmpeg", path=media_env().get("PATH")) or "ffmpeg"
+    r = subprocess.run([ff, "-v", "verbose", "-i", path, "-map", "0:v:0", "-map", f"0:{idx}", "-c:v", "copy", "-c:a", "aac", "-ac", "2",
+                        "-t", "40", "-f", "dash", "-seg_duration", "1", "-window_size", "5", "-extra_window_size", "0", "m.mpd"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=d)
+    n = 0
+    for s in re.findall(r"Opening '[^']*chunk-stream(\d)-\d+", r.stderr):
+        if s == "1":
+            return n
+        n += 1
+    return None
+
+
+def main():
+    a = args(__doc__)
+    c = Checker("t17_gap")
+    d = ensure_gap_media(a.work)
+    m = lambda n: os.path.join(d, n)  # noqa: E731
+    outd = os.path.join(a.work, "t17")
+    shutil.rmtree(outd, ignore_errors=True)
+    os.makedirs(outd)
+    tg = probe_tracks(Ctx(), m("good.mkv"))
+    good = mux.Item(0, "audio", tg["audio"][0])
+
+    def put(name, delay, tempo=1.0, extra=(), **kw):
+        dub = m(f"dub_{name}.mkv")
+        out = os.path.join(outd, f"{name}_{delay}_{tempo}.mkv")
+        tb = probe_tracks(Ctx(), dub)
+        ctx = Ctx(collect=True)
+        mux.run(ctx, mux.Job(good=m("good.mkv"), dub=dub, out=out, video_ids=tg["mkv_v"], delay_ms=delay, tempo=tempo, stretch=tempo != 1.0,
+                             items=[good, mux.Item(1, "audio", tb["audio"][0], mux.Flags(default=True, name="Dabing"))] + list(extra), **kw))
+        return out, ctx.events, tb["audio"][0]
+
+    # ---------------------------------------------------------------- A
+    for name in ("ac3", "eac3", "eac3_st"):
+        for delay in (21017, 501):
+            out, ev, _t = put(name, delay)
+            src, new = pk(m(f"dub_{name}.mkv"), 1, outd), pk(out, 2, outd)
+            n = len(new) - len(src)
+            off = max(abs(y[0] - x[0] - delay) for x, y in zip(src, new[n:]))
+            c.check(f"A {name} +{delay} ms: from {new[0][0]} ms, {n} silent frames, the film bit by bit the same, time ±{off} ms",
+                    new[0][0] <= 32 and n == delay // 32 and [x[1:] for x in new[n:]] == [x[1:] for x in src] and off <= 2
+                    and not any(e["code"] == "gap.join_failed" for e in ev), str(ev)[-500:])
+    for name in ("ac3", "flac"):
+        out, ev, _t = put(name, 500)
+        c.check(f"A {name} +500 ms: stays an ordinary delay", first(out, 2) == 500 and not any(e["code"].startswith("gap.") for e in ev))
+        out, ev, _t = put(name, -1500)
+        c.check(f"A {name} −1500 ms: from the start, nothing filled", first(out, 2) < 100 and near(t14.onset(out, 2), 3.5, 0.1)
+                and not any(e["code"].startswith("gap.") for e in ev), str(first(out, 2)))
+    for name in ("flac", "pcm"):
+        out, ev, t = put(name, 21017)
+        c.check(f"A {name} +21017 ms: from the start, sample by sample the same", first(out, 2) == 0
+                and md5_pcm(out, 2) == md5_pcm(m(f"dub_{name}.mkv"), 1, 21017), f"{first(out, 2)}")
+    for name, want in (("aac", "aac"), ("mp3", "ac3")):
+        out, ev, _t = put(name, 21017)
+        on, src = t14.onset(out, 2), t14.onset(m(f"dub_{name}.mkv"), 1)
+        c.check(f"A {name} +21017 ms: encoded as {want}, from the start, the sound at its place ({(on - src - 21.017) * 1000:+.1f} ms)",
+                first(out, 2) <= 32 and near(on, src + 21.017) and probe_tracks(Ctx(), out)["audio"][1]["codec"] == want, f"{on} {src}")
+    for name in ("dts", "truehd"):
+        out, ev, t = put(name, 21017)
+        au = probe_tracks(Ctx(), out)["audio"]
+        same = [x[1:] for x in pk(out, 2, outd)] == [x[1:] for x in pk(m(f"dub_{name}.mkv"), 1, outd)]
+        c.check(f"A {name} +21017 ms: the original untouched with its delay, AC-3 from zero next to it", len(au) == 3 and same
+                and first(out, 2) == 21017 and au[2]["codec"] == "ac3" and first(out, 3) == 0 and near(t14.onset(out, 3), 21.017 + t14.onset(m(f"dub_{name}.mkv"), 1))
+                and au[2]["lang_raw"] == "cze" and not au[2]["is_default"], f"{au} {first(out, 3)}")
+    tb = probe_tracks(Ctx(), m("dub_ac3.mkv"))["audio"][0]
+    out, ev, _t = put("dts", 21017, extra=[mux.Item(1, "audio", dict(tb), mux.Flags(), m("cz_ac3.ac3"), 21017)])
+    au = probe_tracks(Ctx(), out)["audio"]
+    c.check("A dts with an AC-3 of the same language: no second AC-3; the external AC-3 is filled too",
+            [x["codec"] for x in au] == ["ac3", "dts", "ac3"] and first(out, 3) <= 32 and near(t14.onset(out, 3), 26.017), str(au))
+    out, ev, _t = put("eac3", 8000, 24 / 25)
+    c.check("A stretched dub +8 s: silence comes with the encoding", first(out, 2) == 0 and near(t14.onset(out, 2), 8 + 5 * 25 / 24, 0.03),
+            f"{first(out, 2)} {t14.onset(out, 2)}")
+    out, ev, _t = put("eac3", 21017, trim_to=50.0)
+    c.check("A trimmed at the end of the picture", first(out, 2) <= 32 and near(t14.onset(out, 2), 26.017), str(first(out, 2)))
+    out, ev, _t = put("pcm", 21017, trim_to=50.0)
+    c.check("A PCM stays PCM (FLAC could not be trimmed)", first(out, 2) == 0 and probe_tracks(Ctx(), out)["audio"][1]["codec"].startswith("pcm"))
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "1", "-show_entries", "stream=start_time", "-of", "json", m("library_dts.mkv")],
+                       capture_output=True, text=True)
+    c.info(f"start_time of a track with a gap of 8 s by FFprobe: {json.loads(r.stdout)['streams'][0].get('start_time')} (first packet {first(m('library_dts.mkv'), 1)} ms)")
+
+    # ---------------------------------------------------------------- B
+    before, after = segments_before_sound(m("library.mkv"), 2, outd), segments_before_sound(os.path.join(outd, "eac3_21017_1.0.mkv"), 2, outd)
+    normal = segments_before_sound(m("good.mkv"), 1, outd)
+    c.check(f"B Plex: a gap of 21 s = {before} video segments before the first sound (the window has 5), filled = {after}, a "
+            f"track that always began at zero = {normal}", before is not None and before > 5 and after is not None and after <= 1)
+
+    # ---------------------------------------------------------------- C
+    lib = os.path.join(outd, "library")
+    os.makedirs(lib)
+    for n in ("library.mkv", "library_dts.mkv", "library_lost.mkv", "library_other.mkv", "good.mkv"):
+        shutil.copy(m(n), lib)
+    p = lambda n: os.path.join(lib, n)  # noqa: E731
+    sums = {n: sha(p(n)) for n in os.listdir(lib)}
+    rep = gap.scan(Ctx(), [lib])
+    by = {os.path.basename(f.path): f for f in rep["files"]}
+    c.check("C1 scan: tracks with a gap", {n: [(s.idx, s.first_ms, s.method) for s in f.gaps] for n, f in by.items()} == {
+        "good.mkv": [], "library.mkv": [(2, 21007, "join"), (3, 9001, "join"), (4, 6000, "encode")], "library_dts.mkv": [(1, 8000, "keep")],
+        "library_lost.mkv": [(1, 8000, "keep")], "library_other.mkv": [(1, 8000, "keep")]}, str([f.to_dict() for f in rep["files"]])[:900])
+    c.check("C1 scan: a fallback that lost its delay is found, another AC-3 is not", [(x.start.idx, x.shift_ms) for x in by["library_lost.mkv"].lost]
+            == [(2, 8000)] and not by["library_other.mkv"].lost, str(by["library_lost.mkv"].to_dict()["lost"]) + str(by["library_other.mkv"].lost))
+    c.check("C1 scan writes nothing", {n: sha(p(n)) for n in os.listdir(lib)} == sums)
+
+    r = gap.fix_file(Ctx(), p("library.mkv"))
+    c.check("C2 repair into a copy: three tracks, the original untouched", r.status == "fixed" and len(r.fixed) == 3
+            and r.out_path == p("library.bez_mezery.mkv") and sha(p("library.mkv")) == sums["library.mkv"], str(r))
+    if r.status == "fixed":
+        x, y = t14.meta(p("library.mkv")), t14.meta(r.out_path)
+        strip = lambda t: ([q[:9] for q in t[0]], t[1], t[2])  # noqa: E731  (without the time of the first packet)
+        c.check("C2 names, languages, flags, order, chapters and title as before", strip(x) == strip(y)
+                and t14.info(r.out_path)["container"]["properties"].get("title") == "Film", f"{x}\n{y}")
+        c.check("C2 every sound at its place", all(near(t14.onset(r.out_path, i), t14.onset(p("library.mkv"), i)) for i in (2, 3, 4))
+                and not gap.late(Ctx(), r.out_path))
+        c.check("C2 again: nothing to repair, an existing copy is never overwritten", gap.fix_file(Ctx(), r.out_path).status == "nothing"
+                and gap.fix_file(Ctx(), p("library.mkv")).reason == "output_exists")
+    r = gap.fix_file(Ctx(), p("library_dts.mkv"), in_place=True)
+    au = probe_tracks(Ctx(), p("library_dts.mkv"))["audio"]
+    c.check("C3 DTS in place: the original track stays, AC-3 from zero added", r.status == "fixed" and r.added == 1 and [q["codec"] for q in au]
+            == ["dts", "ac3"] and first(p("library_dts.mkv"), 2) == 0 and near(t14.onset(p("library_dts.mkv"), 2), t14.onset(m("library_dts.mkv"), 1)), f"{r} {au}")
+    c.check("C3 once more: nothing to do, the DTS is reported as kept", (lambda q: q.status == "nothing" and len(q.kept) == 1)(gap.fix_file(Ctx(), p("library_dts.mkv"))))
+    r = gap.fix_file(Ctx(), p("library_lost.mkv"), in_place=True)
+    c.check("C4 fallback that lost its delay: moved back by 8 s and filled, bit by bit the same", r.status == "fixed" and r.added == 0
+            and near(t14.onset(p("library_lost.mkv"), 2), t14.onset(m("library_lost.mkv"), 1)) and [q[1:] for q in pk(p("library_lost.mkv"), 2, outd)[250:]]
+            == [q[1:] for q in pk(m("library_lost.mkv"), 2, outd)] and not gap.scan_file(Ctx(), p("library_lost.mkv")).lost, str(r))
+    c.check("C4 nothing left behind", not [n for n in os.listdir(lib) if n.startswith("_")], str(os.listdir(lib)))
+
+    # ---------------------------------------------------------------- D
+    real = gap._silence
+
+    def one_more(ctx, s, frames, tmp):
+        return real(ctx, s, frames + 1, tmp)
+    gap._silence = one_more                       # the trap of the encoder: one silent frame too many
+    try:
+        out, ev, _t = put("eac3", 7777)
+    finally:
+        gap._silence = real
+    c.check("D1 one silent frame too many (32 ms): noticed, the track is encoded instead and sits right",
+            any(e["code"] == "gap.join_failed" for e in ev) and near(t14.onset(out, 2), 12.777) and first(out, 2) == 0, str(ev)[-400:])
+    folder = os.path.join(outd, "cancel")
+    os.makedirs(folder)
+    shutil.copy(m("library.mkv"), folder)
+    f = os.path.join(folder, "library.mkv")
+    seen, err = [], None
+    try:
+        gap.fix_file(Ctx(cancel=lambda: any(e == "gap.merge" for e in seen), on_event=lambda e: seen.append(e["code"])), f, in_place=True)
+    except Cancelled as e:
+        err = e
+    c.check("D2 cancelled: the file as it was, nothing left behind", err is not None and sha(f) == sums["library.mkv"] and os.listdir(folder) == ["library.mkv"])
+    rc, data, e = cli("gap", "scan", folder)
+    c.check("D3 command line gap scan", rc == 0 and data["totals"]["with_gap"] == 1 and data["files"][0]["gaps"][0]["first_ms"] == 21007, f"{data} {e[-200:]}")
+    rc, data, e = cli("gap", "fix", folder)
+    c.check("D3 command line gap fix", rc == 0 and data["totals"]["fixed"] == 1 and os.path.exists(os.path.join(folder, "library.bez_mezery.mkv")),
+            f"{data} {e[-200:]}")
+    suite, app = t14.make(os.path.join(REPO, "legacy", "TrackForge.py"), "tf_new17")
+    out = os.path.join(outd, "app.mkv")
+    ok = t14.pair(app, suite, m("good.mkv"), m("dub_eac3.mkv"), out, 1.0, 21.017, 0.0)
+    c.check("D4 the app: filled, said in the log, no warning of the integrity check", ok is True and first(out, 2) <= 32
+            and any("bezztrátově" in x for x in app._lines) and not any("začíná až" in x and "VAROVÁNÍ" in x for x in app._lines), str(app._lines)[-600:])
+    del app._lines[:]
+    app.verify_mkv_integrity(m("library.mkv"))
+    c.check("D4 the integrity check warns about a finished film with a gap", sum("VAROVÁNÍ INTEGRITY: Zvuk" in x for x in app._lines) == 3, str(app._lines))
+    return c.done()
+
+
+def near(x, y, tol=EXACT):
+    return x is not None and y is not None and abs(x - y) <= tol
+
+
+if __name__ == "__main__":
+    sys.exit(main())

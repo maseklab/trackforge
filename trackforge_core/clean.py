@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from . import tags as mkvtags
 from .context import ToolError
 from .fallback import is_lossless
-from .mux import MIN_OUTPUT, MuxError, replace_file, temp_folder
+from .mux import MIN_OUTPUT, MuxError, late_tracks, replace_file, temp_folder
 from .probe import get_duration, is_picture_video_track, mkvmerge_info, normalize_lang, probe_tracks
 from .roles import label_role
 
@@ -272,6 +272,7 @@ class Checked:
     audio: int = 0
     subs: int = 0
     pictures: int = 0             # cover pictures stored as video tracks (a warning)
+    late: list = field(default_factory=list)     # audio tracks with a gap at the start (gap.Start; a warning: Plex)
 
     @property
     def ok(self):
@@ -299,6 +300,8 @@ def check(ctx, path, expected_duration=None, expect_audio=True):
         r.problem = "no_video"
     elif not r.audio and expect_audio:
         r.problem = "no_audio"
+    if r.audio and not r.problem:
+        r.late = late_tracks(ctx, path)
     if expected_duration and expected_duration > 10:
         r.difference = abs(r.duration - expected_duration)
     return r

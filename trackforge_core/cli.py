@@ -251,6 +251,28 @@ def cmd_dts(args, ctx):
     return out
 
 
+def cmd_gap(args, ctx):
+    from . import gap
+    if args.gap_cmd == "scan":
+        rep = gap.scan(ctx, args.paths, recursive=not args.no_recursive, min_ms=round(args.min * 1000))
+        out = _base("gap scan")
+        out["totals"], out["seconds"] = rep["totals"], rep["seconds"]
+        out["files"] = [f.to_dict() for f in rep["files"] if args.all or f.gaps or f.lost or f.error]
+        return out
+    from .dts import list_media
+    results = []
+    for f in list_media(args.paths, recursive=not args.no_recursive):
+        s = gap.scan_file(ctx, f, round(args.min * 1000))
+        if s.gaps or s.lost:
+            results.append(gap.fix_file(ctx, f, in_place=args.in_place, suffix=args.suffix))
+        elif s.error:
+            results.append(gap.FixResult(f, reason="tool_failed", detail=s.error))
+    out = _base("gap fix")
+    out["totals"] = {k: sum(1 for r in results if r.status == k) for k in ("fixed", "nothing", "refused", "error")}
+    out["results"] = [r.to_dict() for r in results]
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------
 def build_parser():
     ap = argparse.ArgumentParser(prog="python -m trackforge_core", description=__doc__,
@@ -319,6 +341,20 @@ def build_parser():
     q.add_argument("--accept-shifted", action="store_true",
                    help="remove also a separate core that plays at another time than DTS-HD; else such files wait")
 
+    p = sub.add_parser("gap", help="gap at the start of an audio track (Plex cannot transcode such a film)")
+    gsub = p.add_subparsers(dest="gap_cmd", required=True)
+    for name, hlp in (("scan", "files with such a track and fallback tracks that lost their delay (writes nothing)"),
+                      ("fix", "fill the gaps with silence; new file or --in-place")):
+        q = gsub.add_parser(name, help=hlp)
+        q.add_argument("paths", nargs="+")
+        q.add_argument("--no-recursive", action="store_true")
+        q.add_argument("--min", type=float, default=2.0, help="files with a gap longer than this many seconds (default 2.0)")
+        if name == "scan":
+            q.add_argument("--all", action="store_true", help="list also files without a gap")
+        else:
+            q.add_argument("--in-place", action="store_true", help="replace the original after the check passed")
+            q.add_argument("--suffix", default=".bez_mezery", help="suffix of the new file (without --in-place)")
+
     p = sub.add_parser("tools", help="the tool set (FFmpeg, MKVToolNix) that belongs to this version")
     tsub = p.add_subparsers(dest="tools_cmd", required=True)
     tsub.add_parser("status", help="is the set installed? (never connects anywhere)")
@@ -343,7 +379,8 @@ def main(argv=None):
         res.update(ok=False, error={"code": "not_found", "message": "; ".join(missing)})
         _out(res, args)
         return 1
-    handlers = {"probe": cmd_probe, "roles": cmd_roles, "solve": cmd_solve, "verify": cmd_verify, "dts": cmd_dts}
+    handlers = {"probe": cmd_probe, "roles": cmd_roles, "solve": cmd_solve, "verify": cmd_verify, "dts": cmd_dts,
+                "gap": cmd_gap}
     try:
         if args.cmd == "tools":
             res = cmd_tools(args)

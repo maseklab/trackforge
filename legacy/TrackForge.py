@@ -39,6 +39,7 @@ try:
     from trackforge_core import clean as tfc_clean
     from trackforge_core import dts as tfc_dts
     from trackforge_core import fallback as tfc_fallback
+    from trackforge_core import gap as tfc_gap
     from trackforge_core import measure as tfc_measure
     from trackforge_core import mux as tfc_mux
     from trackforge_core import probe as tfc_probe
@@ -64,7 +65,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.6"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.7"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -1684,6 +1685,9 @@ class TrackForgeApp:
                       "no_video": "   ❌ CHYBA INTEGRITY: Výstupní soubor neobsahuje žádnou video stopu!",
                       "no_audio": "   ❌ CHYBA INTEGRITY: Výstupní soubor neobsahuje žádnou zvukovou stopu!"}[r.problem])
             return False
+        for t in r.late:
+            self.log(f"   ⚠️ VAROVÁNÍ INTEGRITY: Zvuk [{t.idx}] {t.lang.upper()} {t.codec} začíná až v {t.first_ms / 1000:.1f} s – Plex film s touto "
+                     f"stopou nepřevede (záložka 10).")
         counts = f"Zvuků: {r.audio}, Titulků: {r.subs}"
         if r.difference is None:
             self.log(f"   ✨ Integrita OK: Video v pořádku ({r.duration:.1f}s), {counts}.")
@@ -1767,6 +1771,7 @@ class TrackForgeApp:
         self.tab_roles = ttk.Frame(self.notebook)
         self.tab_fallback = ttk.Frame(self.notebook)
         self.tab_dts = ttk.Frame(self.notebook)
+        self.tab_gap = ttk.Frame(self.notebook)
         self.tab_cleaner = ttk.Frame(self.notebook)
         self.tab_settings = ttk.Frame(self.notebook)
 
@@ -1779,8 +1784,9 @@ class TrackForgeApp:
         self.notebook.add(self.tab_roles, text=" 🎙️ 7. Komentáře a AD ")
         self.notebook.add(self.tab_fallback, text=" 🔊 8. Fallback stopy ")
         self.notebook.add(self.tab_dts, text=" 💾 9. Jádra DTS ")
-        self.notebook.add(self.tab_cleaner, text=" 🧹 10. Čistič Prázdných Titulků ")
-        self.notebook.add(self.tab_settings, text=" ⚙️ 11. Cesty a Nastavení ")
+        self.notebook.add(self.tab_gap, text=" ⏱️ 10. Začátek zvuku (Plex) ")
+        self.notebook.add(self.tab_cleaner, text=" 🧹 11. Čistič Prázdných Titulků ")
+        self.notebook.add(self.tab_settings, text=" ⚙️ 12. Cesty a Nastavení ")
 
         self.build_tab_single()
         self.build_tab_batch()
@@ -1791,6 +1797,7 @@ class TrackForgeApp:
         self.build_tab_roles()
         self.build_tab_fallback()
         self.build_tab_dts()
+        self.build_tab_gap()
         self.build_tab_cleaner()
         self.build_tab_settings()
 
@@ -3451,7 +3458,7 @@ class TrackForgeApp:
         self.btn_junk_verify = tk.Button(btn_row, text="✅ ZKONTROLOVAT INTEGRITU SOUBORŮ", command=lambda: self.start_junk_pipeline(do_clean=False, do_ac3=False, do_verify=True), bg="#d9edf7", font=("Arial", 9, "bold"), height=2)
         self.btn_junk_verify.pack(side="left", padx=5, expand=True, fill="x")
 
-        self.btn_junk_style = tk.Button(f_junk, text="🎨 POUŽÍT MOJE ZVYKLOSTI (pořadí zvuku, názvy stop, Default vypnutý; nastavení v záložce 10)", command=lambda: self.start_junk_pipeline(do_clean=False, do_ac3=False, do_verify=False, do_style=True), bg="#e6ccff", font=("Arial", 9, "bold"), height=2)
+        self.btn_junk_style = tk.Button(f_junk, text="🎨 POUŽÍT MOJE ZVYKLOSTI (pořadí zvuku, názvy stop, Default vypnutý; nastavení v záložce 12)", command=lambda: self.start_junk_pipeline(do_clean=False, do_ac3=False, do_verify=False, do_style=True), bg="#e6ccff", font=("Arial", 9, "bold"), height=2)
         self.btn_junk_style.pack(fill="x", padx=5, pady=(0, 6))
 
     def start_junk_pipeline(self, do_clean=True, do_ac3=False, do_verify=False, do_style=False):
@@ -4351,6 +4358,203 @@ class TrackForgeApp:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    # -------------------------------------------------------------------------
+    # ZÁLOŽKA 10: ZAČÁTEK ZVUKU (díra na začátku stopy – Plex ji při převodu nepřehraje)
+    # -------------------------------------------------------------------------
+    def build_tab_gap(self):
+        self.gap_items = {}
+        f_top = tk.LabelFrame(self.tab_gap, text="⏱️ Zvuk, který začíná pozdě: kontrola a oprava hotových filmů", font=("Arial", 10, "bold"), padx=12, pady=6)
+        f_top.pack(fill="x", padx=12, pady=6)
+        tk.Label(f_top, justify="left", text=(
+            "Stopa posunutá o několik sekund nemá na začátku žádná data. Přímé přehrávání to nevadí, ale Plex takový film při snížené kvalitě\n"
+            "převádí pořád dokola. Kontrola jen čte začátky stop a najde i záložní AC-3, které do verze 0.35.0-dev.5 ztratily posun své předlohy.\n"
+            "   • AC-3 a E-AC-3: před původní stopu se bezztrátově vloží ticho. FLAC a PCM zůstanou bezztrátové, ostatní se převedou.\n"
+            "   • DTS, DTS-HD, TrueHD a Atmos zůstanou beze změny, přidá se k nim AC-3 od začátku filmu (když ho jazyk nemá).\n"
+            "   • Výsledek se celý přečte a porovná s originálem; když něco nesedí, nic se neuloží.")).pack(anchor="w")
+        row = tk.Frame(f_top)
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text="Cíl (soubor nebo složka):").pack(side="left")
+        self.gap_target_var = tk.StringVar()
+        tk.Entry(row, textvariable=self.gap_target_var, width=60).pack(side="left", padx=5, fill="x", expand=True)
+        tk.Button(row, text="Vybrat soubor", command=lambda: self.cleaner_browse_into(self.gap_target_var, True)).pack(side="left", padx=3)
+        tk.Button(row, text="Vybrat složku", command=lambda: self.cleaner_browse_into(self.gap_target_var, False)).pack(side="left", padx=3)
+        r2 = tk.Frame(f_top)
+        r2.pack(fill="x")
+        self.gap_recursive_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(r2, variable=self.gap_recursive_var, text="Včetně podsložek").pack(side="left")
+        tk.Label(r2, text="Hlásit stopy, které začínají později než (s):").pack(side="left", padx=(12, 2))
+        self.gap_min_var = tk.StringVar(value="2.0")
+        tk.Entry(r2, textvariable=self.gap_min_var, width=5).pack(side="left")
+        self.btn_gap_scan = tk.Button(r2, text="🔍 ZKONTROLOVAT", command=self.start_gap_scan, bg="green", fg="white",
+                                      font=("Arial", 10, "bold"), cursor="hand2")
+        self.btn_gap_scan.pack(side="right", ipadx=10)
+        self.lbl_gap_summary = tk.Label(f_top, text="Zatím nezkontrolováno.", justify="left", fg="#0055aa", font=("Arial", 9, "bold"))
+        self.lbl_gap_summary.pack(anchor="w", pady=(4, 0))
+
+        f_list = tk.Frame(self.tab_gap)
+        f_list.pack(fill="both", expand=True, padx=12, pady=2)
+        self.tv_gap = ttk.Treeview(f_list, columns=("tracks", "size", "state"), show="tree headings", height=12, selectmode="browse")
+        self.tv_gap.heading("#0", text="Soubor / opravit")
+        self.tv_gap.column("#0", width=380, stretch=True)
+        for c, t, w in (("tracks", "Stopy k opravě", 480), ("size", "Velikost", 90), ("state", "Stav", 260)):
+            self.tv_gap.heading(c, text=t, anchor="w")
+            self.tv_gap.column(c, width=w, stretch=(c == "state"), anchor="w")
+        ysb = ttk.Scrollbar(f_list, orient="vertical", command=self.tv_gap.yview)
+        self.tv_gap.configure(yscrollcommand=ysb.set)
+        self.tv_gap.grid(row=0, column=0, sticky="nsew")
+        ysb.grid(row=0, column=1, sticky="ns")
+        f_list.rowconfigure(0, weight=1)
+        f_list.columnconfigure(0, weight=1)
+        for tag, color in (("done", "#d4edda"), ("refused", "#fff3cd"), ("error", "#f8d7da")):
+            self.tv_gap.tag_configure(tag, background=color)
+        self.tv_gap.bind("<Button-1>", self.gap_on_click)
+
+        f_act = tk.Frame(self.tab_gap)
+        f_act.pack(fill="x", padx=12, pady=4)
+        self.gap_inplace_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(f_act, variable=self.gap_inplace_var,
+                       text="Přepsat původní soubory až po úspěšné kontrole (jinak se vedle uloží kopie s koncovkou .bez_mezery.mkv; "
+                            "zdroje a torrenty nepřepisujte)").pack(anchor="w")
+        btns = tk.Frame(f_act)
+        btns.pack(fill="x", pady=3)
+        tk.Button(btns, text="☑ Zaškrtnout vše", command=lambda: self.gap_set_checks(True)).pack(side="left", padx=2)
+        tk.Button(btns, text="☐ Odškrtnout vše", command=lambda: self.gap_set_checks(False)).pack(side="left", padx=2)
+        self.btn_gap_fix = tk.Button(btns, text="⏱️ OPRAVIT ZAŠKRTNUTÉ", command=self.start_gap_fix, bg="#d9534f", fg="white",
+                                     font=("Arial", 10, "bold"), cursor="hand2")
+        self.btn_gap_fix.pack(side="right", padx=4, ipadx=8)
+
+    def gap_on_click(self, event):
+        iid = self.tv_gap.identify_row(event.y)
+        if iid in self.gap_items and self.tv_gap.identify_column(event.x) == "#0":
+            self.gap_toggle(iid)
+            return "break"
+
+    def gap_toggle(self, iid, value=None):
+        it = self.gap_items[iid]
+        if it["done"]:
+            return
+        it["checked"] = (not it["checked"]) if value is None else value
+        self.tv_gap.item(iid, text=("☑ " if it["checked"] else "☐ ") + it["name"])
+
+    def gap_set_checks(self, value):
+        for iid in self.gap_items:
+            self.gap_toggle(iid, value)
+
+    def gap_set_busy(self, busy):
+        for b in (self.btn_gap_scan, self.btn_gap_fix):
+            b.config(state="disabled" if busy else "normal")
+        self.btn_global_cancel.config(state="normal" if busy else "disabled")
+
+    @staticmethod
+    def gap_tracks_text(r):
+        out = [f"[{s.idx}] {s.lang.upper()} {s.codec} {s.channels}ch od {s.first_ms / 1000:.1f} s ({tfc_texts.gap_method_text(s.method, 'cs')})" for s in r.gaps]
+        out += [f"[{x.start.idx}] {x.start.lang.upper()} {x.start.codec} hraje o {x.shift_ms / 1000:.1f} s dřív než stopa [{x.source.idx}]" for x in r.lost]
+        return "; ".join(out)
+
+    def start_gap_scan(self):
+        target = self.gap_target_var.get().strip()
+        if not target or not os.path.exists(target):
+            messagebox.showwarning("Začátek zvuku", "Vyberte soubor nebo složku.", parent=self.root)
+            return
+        recursive, min_ms = self.gap_recursive_var.get(), max(tfc_mux.LIMIT_MS, round(safe_float(self.gap_min_var.get(), 2.0) * 1000))
+        self.cancel_flag = False
+        self.gap_set_busy(True)
+        self.tv_gap.delete(*self.tv_gap.get_children())
+        self.gap_items = {}
+        self.lbl_gap_summary.config(text="⏳ Hledám soubory…")
+
+        def _ev(ev):
+            if ev.get("code") == "gap.scan.file":
+                if ev["i"] % 20 == 0 or ev["i"] == ev["n"]:
+                    self.root.after(0, lambda i=ev["i"], n=ev["n"]: self.lbl_gap_summary.config(text=f"⏳ Kontrola {i} / {n} souborů…"))
+                if ev.get("error"):
+                    self.log(f"   ⚠️ {os.path.basename(ev['path'])}: nejde přečíst ({ev['error'][:120]})")
+
+        def _worker():
+            try:
+                self.log(f"\n⏱️ Začátek zvuku – kontrola: {target}")
+                ctx = self.core_ctx(progress=lambda x: self.progress_var.set(x * 100), on_event=_ev)
+                rep = tfc_gap.scan(ctx, [target], recursive=recursive, min_ms=min_ms)
+                tot = rep["totals"]
+                summary = (f"Zkontrolováno {tot['files']} souborů za {rep['seconds']:.0f} s · zvuk začíná pozdě: {tot['with_gap']} · "
+                           f"záložní stopa mimo: {tot['with_lost']}" + (f" · nečitelné: {tot['errors']}" if tot["errors"] else ""))
+                found = [r for r in rep["files"] if r.gaps or r.lost]
+                self.log("   " + summary)
+                for r in found:
+                    self.log(f"   • {os.path.basename(r.path)}: {self.gap_tracks_text(r)}")
+
+                def _fill():
+                    for r in found:
+                        name = os.path.relpath(r.path, target) if os.path.isdir(target) else os.path.basename(r.path)
+                        iid = self.tv_gap.insert("", "end", text="☑ " + name, values=(self.gap_tracks_text(r), tfc_dts.fmt_bytes(r.size), "čeká"))
+                        self.gap_items[iid] = {"scan": r, "checked": True, "name": name, "done": False}
+                    self.lbl_gap_summary.config(text=summary)
+                self.root.after(0, _fill)
+            except CoreCancelled:
+                self.log("🛑 Kontrola přerušena.")
+                self.root.after(0, lambda: self.lbl_gap_summary.config(text="Kontrola přerušena."))
+            except Exception as e:
+                self.log(f"❌ Kontrola selhala: {e}")
+            finally:
+                self.root.after(0, lambda: self.gap_set_busy(False))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def start_gap_fix(self):
+        todo = [(iid, it) for iid, it in self.gap_items.items() if it["checked"] and not it["done"]]
+        if not todo:
+            messagebox.showinfo("Začátek zvuku", "Nejdřív spusťte kontrolu a zaškrtněte soubory.", parent=self.root)
+            return
+        in_place = self.gap_inplace_var.get()
+        how = "Původní soubory se PŘEPÍŠOU (až po úspěšné kontrole)." if in_place else "Vedle filmů vzniknou kopie s koncovkou .bez_mezery.mkv."
+        if not messagebox.askyesno("Opravit začátek zvuku?", f"Souborů: {len(todo)}\n{how}\n\nKaždý film se celý přečte a zapíše. Pokračovat?", parent=self.root):
+            return
+        self.cancel_flag = False
+        self.gap_set_busy(True)
+
+        def _state(iid, text, tag=None):
+            def _u():
+                self.tv_gap.set(iid, "state", text)
+                if tag:
+                    self.tv_gap.item(iid, tags=(tag,))
+            self.root.after(0, _u)
+
+        def _worker():
+            fixed = bad = 0
+            try:
+                ctx = self.core_ctx()
+                ctx.temp_dir = self.temp_dir_var.get() or None
+                for n, (iid, it) in enumerate(todo, 1):
+                    self.log(f"\n⏱️ [{n}/{len(todo)}] {os.path.basename(it['scan'].path)}")
+                    _state(iid, "⏳ probíhá…")
+                    r = tfc_gap.fix_file(ctx, it["scan"].path, in_place=in_place)
+                    kept = "; ".join(f"[{k['idx']}] zůstává beze změny" + (", přidáno AC-3" if k["ac3_added"] else "") for k in r.kept)
+                    if r.status == "fixed":
+                        fixed += 1
+                        it["done"] = True
+                        what = "; ".join(f"[{x['idx']}] {tfc_texts.gap_method_text(x['method'], 'cs')}" for x in r.fixed)
+                        self.log(f"   ✅ Opraveno: {'; '.join(x for x in (what, kept) if x)} → {os.path.basename(r.out_path)}")
+                        _state(iid, "✔ opraveno", "done")
+                    elif r.status == "nothing":
+                        it["done"] = True
+                        self.log("   – Není co opravit" + (f": {kept}" if kept else "") + ".")
+                        _state(iid, "není co opravit")
+                    else:
+                        bad += 1
+                        why = tfc_texts.gap_reason_text(r.reason, "cs")
+                        self.log(f"   ❌ Neopraveno: {why}" + (f" ({r.detail[:200]})" if r.detail else "") + " – originál beze změny.")
+                        _state(iid, f"neopraveno: {why}", "refused" if r.status == "refused" else "error")
+                    self.progress_var.set(n / len(todo) * 100)
+            except CoreCancelled:
+                self.log("🛑 Oprava přerušena (rozpracovaný soubor zůstal beze změny).")
+            except Exception as e:
+                self.log(f"❌ Chyba: {e}")
+            finally:
+                self.log(f"\n⏱️ Začátek zvuku: opraveno {fixed} z {len(todo)} souborů" + (f"; neopraveno {bad}" if bad else "") + ".")
+                self.root.after(0, lambda: self.gap_set_busy(False))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def build_tab_cleaner(self):
         f_clean = tk.LabelFrame(self.tab_cleaner, text="🧹 Chytrý čistič prázdných MKV titulků (SRT / ASS / SSA / PGS / VobSub)", font=("Arial", 10, "bold"), padx=15, pady=15)
         f_clean.pack(fill="x", padx=15, pady=15)
@@ -4891,6 +5095,20 @@ class TrackForgeApp:
             self.log(f"   -> ✅ Zvoleno [{name(ev['candidate'])}]: tempo {ev['tempo']:.6f}, posun {ev['delay']:.3f} s.")
         elif c == "mux.stretch":
             self.log(f"   -> FFmpeg: Převádím zvukovou stopu {ev['i']}/{ev['n']} (atempo={ev['tempo']:.6f})...")
+        elif c == "gap.read":
+            self.log(f"   -> Čtu zvuk kvůli kontrole: {os.path.basename(ev['path'])}…")
+        elif c == "gap.fill":
+            keep = ev["method"] == tfc_gap.KEEP
+            what = tfc_texts.gap_method_text(ev["method"], "cs") if not keep or ev["extra"] else "originál zůstane (jazyk už AC-3 má)"
+            self.log(f"   -> 🔇 Stopa [{ev['idx']}] {ev['lang'].upper()} {ev['codec']} by začínala až v {ev['gap_ms'] / 1000:.3f} s – {what}…")
+            if keep:
+                self.log("      ⚠️ Plex tuhle stopu při převodu nepřehraje (Direct Play ano) – v Plexu zvolte AC-3 od začátku filmu.")
+        elif c == "gap.join_failed":
+            self.log(f"      ⚠️ Bezztrátové spojení neprošlo kontrolou ({ev['detail'][:120]}), stopa se převede s tichem.")
+        elif c == "gap.merge":
+            self.log("   -> Skládám MKV (mkvmerge, ostatní stopy beze změny)…")
+        elif c == "gap.check":
+            self.log("   -> Kontroluji výsledek paket po paketu…")
         elif c == "mux.merge":
             self.log("   -> MKVMerge: Skládám finální soubor...")
         elif c == "fallback.encode":

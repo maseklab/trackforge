@@ -226,10 +226,10 @@ def main():
 
     if ref:
         g, b = m("good.mkv"), m("dub.mkv")
-        both("move later", lambda app, s, o: pair(app, s, g, b, o, 1.0, 1.25, 0.0))
+        both("move later", lambda app, s, o: pair(app, s, g, b, o, 1.0, 0.45, 0.0))       # over 0.5 s: t17
         both("move earlier, no trim", lambda app, s, o: pair(app, s, g, b, o, 1.0, -5.5, 0.0))
         both("stretched (PAL), subtitles", lambda app, s, o: pair(app, s, g, b, o, PAL, -0.8, 1.6))
-        both("FLAC = never trimmed", lambda app, s, o: pair(app, s, g, m("dub_flac.mkv"), o, 1.0, 1.0, 0.0))
+        both("FLAC = never trimmed", lambda app, s, o: pair(app, s, g, m("dub_flac.mkv"), o, 1.0, 0.4, 0.0))
         both("chapters of the dub", lambda app, s, o: pair(app, s, g, b, o, 1.0, 0.5, 0.0, chap=(False, True)))
         both("no subtitles", lambda app, s, o: pair(app, s, g, b, o, PAL, 0.5, 1.6, subs=False))
         both("preview, moved", lambda app, s, o: pair(app, s, g, b, o, 1.0, 0.5, 0.0, plan=big_plan(d)))
