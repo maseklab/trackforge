@@ -249,7 +249,8 @@ def main():
     c.check(f"E2 the film is read once for the check and all joined tracks, once by mkvmerge ({n} with the FLAC)", r.status == "fixed" and n == 4,
             f"{r} " + " | ".join(" ".join(x)[-200:] for x in w.whole_reads(f)))
     c.check(f"E2 progress only grows, to the end ({len(seen)} steps)", len(seen) >= 4 and seen == sorted(seen) and seen[-1] == 1.0, str(seen))
-    parts = [x[x.index("-o") + 1] for x in w.cmds if "-o" in x and os.path.dirname(x[x.index("-o") + 1]) == once]
+    full = lambda p: os.path.normcase(os.path.abspath(p))  # noqa: E731  (--work can be relative or with other slashes)
+    parts = [x[x.index("-o") + 1] for x in w.cmds if "-o" in x and full(os.path.dirname(x[x.index("-o") + 1])) == full(once)]
     c.check("E3 the unfinished film is not .mkv (Plex must not see it)", len(parts) == 1 and parts[0].endswith(".part"), str(parts))
     os.remove(os.path.join(once, "library.bez_mezery.mkv"))
     w = Watched(fail="matroska", collect=True)
