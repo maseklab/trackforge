@@ -326,9 +326,11 @@ def wanted(ref, dub, delay, points, same_lang):
             before, after = float(np.median([p[1] for p in parts[k - 1][-5:]])), float(np.median([p[1] for p in part[:5]]))
             if abs(after - before) > MAX_JUMP:
                 raise RepairError("cut", f"{after - before:+.2f}")
-            lo, hi = max(0.0, parts[k - 1][-1][0] - WINDOW / 2), min(end, part[0][0] + WINDOW / 2)
+            # an unclear place is measured on LONG: its middle may be behind the jump although most of its sound is before it
+            lo, hi = max(0.0, parts[k - 1][-1][0] - LONG / 2), min(end, part[0][0] + LONG / 2)
             a = max(lo - AROUND, parts[k - 1][0][0] - WINDOW / 2, 0.0)
             b = min(hi + AROUND, part[-1][0] + WINDOW / 2, end)
+            lo, hi = max(lo, a), min(hi, b)
             since, until = jump_between(jump_hits(ref, dub, delay, before, after, a, b, same_lang), lo, hi)
             at = jump_place(ref, dub, delay, before, after, since, until, same_lang) if until - since > 2 / RATE else (since + until) / 2
             jumps.append((at - delay - before, before, after, since, until))

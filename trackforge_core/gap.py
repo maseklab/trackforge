@@ -499,7 +499,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, e
     replaces the original after every packet of the rest was compared. check_lost=False: does not look for tracks that lost their
     gap; then numpy is not needed (with True and no numpy the file is left alone, reason needs_numpy). extra_name: the name of an
     added AC-3 track (None = Compatibility DD and its bit rate). Returns FixResult (raises only Cancelled)."""
-    from .dts.merge import _same_packets
+    from .dts.merge import _same_packets, _same_video
     from .dts.model import CHECK_TOL_OTHER, CHECK_TOL_VIDEO, VIDEO_NORMALIZE
     from .dts.proof import hash_streams
     t0 = time.time()
@@ -597,9 +597,10 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, e
             b, err = hash_streams(ctx, part, [spec(f"t{i}", n) for _o, n, i in same], tmp, duration=get_duration(ctx, path), timeline=True)
         if err:
             raise GapError("read_error_output", err[-300:])
-        for o, _n, i in same:
+        for o, n, i in same:
             old_p = [(p[0] + shifts.get(i, 0.0), *p[1:]) for p in a[f"o{o['index']}"]]
-            ok, why = _same_packets(old_p, b[f"t{i}"], CHECK_TOL_VIDEO if o["codec_type"] == "video" else CHECK_TOL_OTHER)
+            ok, why = (_same_video(ctx, old_p, b[f"t{i}"], CHECK_TOL_VIDEO, path, o["index"], part, n["index"]) if o["codec_type"] == "video" else
+                       _same_packets(old_p, b[f"t{i}"], CHECK_TOL_OTHER))
             if not ok:
                 raise GapError("check_packets", f"track {i}: {why}")
         kept_new = {new_s[k]["index"] for k, (what, i) in new_of.items() if what == "same" and i in by_id}

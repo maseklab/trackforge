@@ -255,6 +255,25 @@ def main():
     au = probe_tracks(Ctx(), p("library_dts.mkv"))["audio"]
     c.check("C3 DTS in place: the original track stays, AC-3 from zero added", r.status == "fixed" and r.added == 1 and [q["codec"] for q in au]
             == ["dts", "ac3"] and first(p("library_dts.mkv"), 2) == 0 and near(t14.onset(p("library_dts.mkv"), 2), t14.onset(m("library_dts.mkv"), 1)), f"{r} {au}")
+    # 0.35.0-dev.15: H.265 straight from HandBrake, mkvmerge copies the header of the track into the first frame
+    from trackforge_core.dts import first_frame
+    merge = sys.modules["trackforge_core.dts.merge"]                # (dts.merge is the function)
+    real_first, asked = merge.same_first_frame, []
+    try:
+        merge.same_first_frame = lambda *a: asked.append(1)
+        q0 = gap.fix_file(Ctx(), m("library_hevc.mkv"), suffix=".hevc", check_lost=False)
+        merge.same_first_frame = real_first
+        q1 = gap.fix_file(Ctx(), m("library_hevc.mkv"), suffix=".hevc", check_lost=False)
+    finally:
+        merge.same_first_frame = real_first
+    head, one = first_frame._read(Ctx(), m("library_hevc.mkv"), 0)
+    two = first_frame._read(Ctx(), q1.out_path, 0)[1] if q1.out_path else []
+    kinds = lambda x: [u[0] >> 1 & 63 for u in x]   # noqa: E731
+    c.check(f"C3 H.265 that mkvmerge has not touched: repaired, the first frame {kinds(one)} → {kinds(two)}, header {kinds(head)}", asked == [1]
+            and (q0.status, q0.reason, q0.detail) == ("refused", "check_packets", "track 0: frame 0 differs") and q1.status == "fixed"
+            and 39 in kinds(two) and 39 not in kinds(one), f"{q0} {q1}")
+    if q1.out_path:
+        os.remove(q1.out_path)
     named = []
     for n, kw in (("library_dts", {}), ("library_dts20", {}), ("library_dts20", {"extra_name": "Compatibility Track"})):
         q = gap.fix_file(Ctx(), m(n + ".mkv"), suffix=".name", check_lost=False, **kw)

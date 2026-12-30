@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 
-MEDIA_VERSION = "4"    # 4 = cores that differ only at the end (0.35.0-dev.14)
+MEDIA_VERSION = "5"    # 5 = cores that differ only at the end, H.265 not touched by mkvmerge (0.35.0-dev.15)
 
 
 def run(cmd):
@@ -121,6 +121,10 @@ def main(sample, out_dir):
     HD, CORE = ("hd.dts", "eng", True, "Surround"), ("core.dts", "eng", False, "Surround")
     mkv("pair_h264.mkv", "v_h264.mkv", [HD, CORE, ("cz.ac3", "cze", False, "")])
     mkv("pair_hevc.mkv", "v_hevc.mkv", [HD, CORE])
+    with open(p("chapters_hb.txt"), "w", encoding="utf-8") as fh:             # numbered 1, 2 as HandBrake does
+        fh.write(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=30083\ntitle=Zacatek\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=30083\nEND=60000\ntitle=Pulka\n")
+    ff("-i", p("v_hevc.mkv"), "-i", p("hd.dts"), "-i", p("core.dts"), "-i", p("chapters_hb.txt"), "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map_chapters", "3", "-c", "copy",
+       "-metadata:s:a", "language=eng", p("pair_hevc_raw.mkv"))            # as from HandBrake: the SEI of x265 only in the header
     mkv("pair_av1.mkv", "v_av1.mkv", [HD, CORE])
     mkv("pair_mpeg2.mkv", "v_mpeg2.mkv", [HD, CORE])
     mkv("default_core.mkv", "v_h264.mkv", [("hd.dts", "eng", False, ""), ("core.dts", "eng", True, "")])
@@ -146,6 +150,7 @@ def main(sample, out_dir):
     expected = {
         "pair_h264.mkv": (1, "merged", None),
         "pair_hevc.mkv": (1, "merged", None),
+        "pair_hevc_raw.mkv": (1, "merged", None),
         "pair_av1.mkv": (1, "merged", None),
         "pair_mpeg2.mkv": (1, "merged", None),
         "default_core.mkv": (1, "merged", None),

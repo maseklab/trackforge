@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-MEDIA_VERSION = "5"
+MEDIA_VERSION = "6"
 CODECS = {"ac3": ("ac3", ["-c:a", "ac3", "-b:a", "448k"], 6), "eac3": ("eac3", ["-c:a", "eac3", "-b:a", "640k"], 6),
           "eac3_st": ("eac3", ["-c:a", "eac3", "-b:a", "192k"], 2), "aac": ("mka", ["-c:a", "aac", "-b:a", "192k"], 2),
           "mp3": ("mp3", ["-c:a", "libmp3lame", "-b:a", "192k"], 2), "flac": ("flac", ["-c:a", "flac"], 6),
@@ -58,6 +58,11 @@ def main(out_dir):
     mk("library_dts.mkv", p("v.mkv"), "--sync", "0:8000", "--language", "0:cze", "--track-name", "0:Kino", p("cz_dts.dts"))
     ff("-i", p("cz_dts.dts"), "-ac", "2", "-c:a", "dca", "-strict", "-2", "-b:a", "768k", p("cz_dts20.dts"))
     mk("library_dts20.mkv", p("v.mkv"), "--sync", "0:8000", "--language", "0:cze", p("cz_dts20.dts"))
+    # H.265 as it comes from HandBrake: not touched by mkvmerge yet, the settings of x265 (SEI) only in the header of the track
+    ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-t", "60", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none",
+       "-pix_fmt", "yuv420p10le", p("v265.mkv"))
+    ff("-i", p("v265.mkv"), "-itsoffset", "8", "-i", p("cz_ac3.ac3"), "-map", "0:v", "-map", "1:a", "-c", "copy", "-metadata:s:a:0", "language=cze",
+       p("library_hevc.mkv"))
     # what TrackForge up to 0.35.0-dev.5 made: the fallback of a track with a gap begins at zero
     ff("-i", p("cz_dts.dts"), "-c:a", "ac3", "-b:a", "448k", p("fb.ac3"))
     mk("library_lost.mkv", p("v.mkv"), "--sync", "0:8000", "--language", "0:cze", p("cz_dts.dts"),

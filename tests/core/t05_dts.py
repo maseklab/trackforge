@@ -17,6 +17,7 @@ from trackforge_core.dts.scan import PROBE_TIMEOUT
 EXPECTED = {
     "pair_h264.mkv": (1, "merged", None),
     "pair_hevc.mkv": (1, "merged", None),
+    "pair_hevc_raw.mkv": (1, "merged", None),
     "pair_av1.mkv": (1, "merged", None),
     "pair_mpeg2.mkv": (1, "merged", None),
     "default_core.mkv": (1, "merged", None),
@@ -68,10 +69,10 @@ def main():
     rep = dts.scan(ctx, [work])
     tot = rep["totals"]
     by = {os.path.basename(f.path): f for f in rep["files"]}
-    c.check("A1 analysis: 21 files, 18 with a pair, 20 pairs, no read error",
-            (tot["files"], tot["files_with_pairs"], tot["pairs"], tot["errors"]) == (21, 18, 20, 0), json.dumps(tot)[:300])
+    c.check("A1 analysis: 22 files, 19 with a pair, 21 pairs, no read error",
+            (tot["files"], tot["files_with_pairs"], tot["pairs"], tot["errors"]) == (22, 19, 21, 0), json.dumps(tot)[:300])
     c.check("A2 pairs per file as expected", all(len(by[f].pairs) == v[0] for f, v in EXPECTED.items()))
-    c.check("A3 savings exactly from mkvmerge statistics (no estimate)", tot["saving_estimated_files"] == 0 and tot["saving"] > 0)
+    c.check("A3 savings exactly from mkvmerge statistics, estimated only for the file mkvmerge has not made", tot["saving_estimated_files"] == 1 and tot["saving"] > 0)
     c.check("A4 frame counts: 5 pairs disagree (+1, +6, +7, −1, −200)",
             sorted(p.frames_diff for f in rep["files"] for p in f.pairs if p.frames_equal is False) == [-200, -1, 1, 6, 7])
     paths = dts.write_report(rep, os.path.join(a.work, "t05_report"), roots=[work])

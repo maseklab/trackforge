@@ -219,7 +219,7 @@ def ensure_clean_media(work):
 def ensure_gap_media(work):
     """Small films of make_gap_media.py (gap at the start of an audio track)."""
     d = os.path.join(work, "gap")
-    if not os.path.exists(os.path.join(d, "library_other.mkv")) or _media_version(d) != "5":
+    if not os.path.exists(os.path.join(d, "library_other.mkv")) or _media_version(d) != "6":
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_gap_media.py"), d], check=True, env=media_env())
     return d
 
@@ -250,7 +250,7 @@ def ensure_roles_media(work):
 
 def ensure_dts_media(work, sample):
     d = os.path.join(work, "dts")
-    if not os.path.exists(os.path.join(d, "shifted_gap.mkv")) or _media_version(d) != "4":   # an older set is built again
+    if not os.path.exists(os.path.join(d, "shifted_gap.mkv")) or _media_version(d) != "5":   # an older set is built again
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_dts_media.py"), sample, d], check=True, env=media_env(),
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return d

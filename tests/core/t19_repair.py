@@ -128,6 +128,16 @@ def main():
                     and 138 <= u["from"] <= 156 and 164 <= u["to"] <= 198 and abs(u["jump"] + 0.4) < 0.02 and os.path.isfile(t["path"]), f"{err[-300:]} {str(t)[:400]}")
     from trackforge_core import repair
     from trackforge_core.repair import RepairError, jump_between
+    # a place measured on the long piece (45 s) may say the offset before a jump although its middle is behind it
+    x, y = repair.read_sounds(ctx, [(Track(m("g_talk"), 1, 2, "eng"), None), (Track(m("d_talk"), 2, 2, "cze"), None)], outd, keep=True)
+    points = [z for z in repair.curve(ctx, x, y, -1.256, False)[0] if not 148 < z[0] < 188]
+    before = float(np.median([o for t, o in points if t < 148]))
+    points = sorted(points + [(t, before) for t in (150.0, 154.0, 158.0, 162.0, 166.0, 170.0)])
+    found = repair.wanted(x, y, -1.256, points, False)[1]
+    for z in (x, y):
+        os.remove(z.pcm)
+    c.check(f"B9 places of the long piece behind the jump do not move the stretch: {found[0][3]:.1f}–{found[0][4]:.1f} s, the jump is at 160", len(found) == 1
+            and found[0][3] <= 160 <= found[0][4], str(found))
     pts = [(x / 2, 0, 2.0) for x in range(40)] + [(x / 2, 1, 2.0) for x in range(100, 140)]
     more = sorted(pts + [(30.0 + x, 0, 8.0) for x in range(6)] + [(33.0, 0, 2.0), (34.5, 0, 2.0), (40.0, 0, 2.0), (41.0, 1, 2.0)])
     thin = sorted(pts + [(20.5, 0, 2.0), (22.0, 0, 2.0), (23.5, 0, 2.0)])

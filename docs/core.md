@@ -211,8 +211,9 @@ inside it.
    (`skipped`). Everything else stays: picture, other audio, subtitles, chapters, attachments, global tags, track names
    and flags. If the core was the default track, DTS-HD gets the Default flag.
 4. **Check** (one full read of the result): every kept track frame by frame the same as in the original (video after
-   removing the parameter sets mkvmerge may add; audio and subtitle times may differ by rounding up to 5.5 ms, never by
-   a shift of the whole track), chapters, attachments, global tags, track names and flags.
+   removing the parameter sets mkvmerge may add; into the first frame of H.265 also an SEI that is byte by byte in the header of the
+   track, as HandBrake leaves it there, since 0.35.0-dev.15; audio and subtitle times may differ by rounding up to 5.5 ms, never by
+   a shift of the whole track), chapters (their numbers may change only when HandBrake numbered them 1, 2, 3…), attachments, global tags, track names and flags.
 5. **Result:** a new file `<name>.dts_slouceno.mkv` next to the original. With `--in-place` the original is replaced
    – only after a passed check, through a temporary file in the same folder and after checking the free space. Do not
    use `--in-place` for files you still share (torrents): their content changes.

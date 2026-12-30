@@ -13,6 +13,7 @@ from ..context import Cancelled, ToolError, part_path
 from ..probe import safe_float
 from .model import CHECK_TOL_OTHER, CHECK_TOL_VIDEO, EDGE_MAX, IGNORED_FORMAT_TAGS, VIDEO_NORMALIZE, DtsError, MergeResult
 from .control import SHIFTED, accepted, assess, proposal_of
+from .first_frame import same_first_frame
 from .proof import _ffprobe_full, ffmpeg_has_bsf, hash_streams, prove
 from .scan import scan, scan_file
 
@@ -46,6 +47,14 @@ def _same_packets(a, b, tol, shift_tol=0.0011):
     return True, ""
 
 
+def _same_video(ctx, a, b, tol, old, old_idx, new, new_idx):
+    """_same_packets for a picture: the first frame may also have what mkvmerge copied into it from the header of the track."""
+    same, why = _same_packets(a, b, tol)
+    if not same and why == "frame 0 differs" and same_first_frame(ctx, old, old_idx, new, new_idx):
+        return _same_packets(a, [(b[0][0], *a[0][1:])] + b[1:], tol)
+    return same, why
+
+
 def _stream_meta(s):
     tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
     disp = s.get("disposition") or {}
@@ -64,6 +73,14 @@ def _chapters(d):
     from the file duration, which moves by a millisecond when mkvmerge re-times the audio."""
     return [(c.get("id"), round(safe_float(c.get("start_time")), 3), (c.get("tags") or {}).get("title", ""))
             for c in d.get("chapters", [])]
+
+
+def _same_chapters(old, new):
+    """HandBrake numbers the chapters 1, 2, 3…, mkvmerge gives such chapters new numbers of its own: then only the times and
+    the names are compared. Other numbers have to stay."""
+    if [c[0] for c in old] == list(range(1, len(old) + 1)):
+        old, new = ([c[1:] for c in x] for x in (old, new))
+    return old == new
 
 
 def _attachments(j):
@@ -205,8 +222,9 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
         problems = []
         types = {s["index"]: s.get("codec_type") for s in streams}
         for old_i, new_i in pairs_map:
-            tol = CHECK_TOL_VIDEO if types.get(old_i) == "video" else CHECK_TOL_OTHER
-            same, why = _same_packets(h_orig[f"s{old_i}"], h_new[f"s{new_i}"], tol)
+            a, b = h_orig[f"s{old_i}"], h_new[f"s{new_i}"]
+            same, why = (_same_video(ctx, a, b, CHECK_TOL_VIDEO, path, old_i, tmp_mkv, new_i) if types.get(old_i) == "video" else
+                         _same_packets(a, b, CHECK_TOL_OTHER))
             if not same:
                 problems.append(f"stream {old_i}: {why}")
         if problems:
@@ -217,7 +235,7 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
                 m_old["default"] = 1
             if m_old != m_new:
                 raise DtsError("check_meta", f"stream {s_old['index']}: {m_old} != {m_new}")
-        if _chapters(info) != _chapters(info2):
+        if not _same_chapters(_chapters(info), _chapters(info2)):
             raise DtsError("check_chapters")
         if _format_tags(info) != _format_tags(info2):
             raise DtsError("check_tags", f"{_format_tags(info)} != {_format_tags(info2)}")

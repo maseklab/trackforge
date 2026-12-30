@@ -253,6 +253,34 @@ def main():
             sp(fr(50), [(t + (0.002 if i % 7 == 0 else 0), z, h) for i, (t, z, h) in enumerate(fr(50))], 0.0055)[0]
             and not sp(fr(50), [(t + 0.002, z, h) for t, z, h in fr(50)], 0.0055)[0])
 
+    from trackforge_core.dts import first_frame as ff
+    mg = sys.modules["trackforge_core.dts.merge"]                   # (dts.merge is the function)
+    nal = lambda kind, text: bytes([kind << 1, 1]) + text   # noqa: E731
+    vps, sps, sei, hdr, pic, pic2 = nal(32, b"v"), nal(33, b"s"), nal(39, b"x265 settings"), nal(39, b"HDR10+ of this frame"), nal(20, b"picture"), nal(1, b"next")
+    head = [vps, sps, sei]
+    box = b"\x01" + bytes(20) + b"\x03" + b"\x03" + b"".join(bytes([u[0] >> 1]) + b"\0\1" + len(u).to_bytes(2, "big") + u for u in head)
+    raw = b"".join(len(u).to_bytes(4, "big") + u for u in (sei, pic))
+    c.check("E18 H.265: header of the track and units of a frame are read", ff.header_units(box) == (head, 4) and ff.frame_units(raw, 4) == [sei, pic])
+    add = ff.only_header_added
+    c.check("E18 first frame: what is in the header may be put in, an SEI of the frame stays where it was", add([pic], [vps, sps, sei, pic], head)
+            and add([hdr, pic], [vps, sei, hdr, pic], head) and add([pic], [pic], head) and add([vps, pic], [pic], head))
+    c.check("E18 first frame: another SEI, a lost SEI, another picture, a lost or swapped unit = refused", not any(add(x, y, head) for x, y in (
+        ([pic], [vps, sps, nal(39, b"x265 setting"), pic]), ([hdr, pic], [vps, sei, pic]), ([pic], [vps, sei, nal(20, b"pictura")]), ([pic, pic2], [sei, pic]),
+        ([pic, pic2], [sei, pic2, pic]), ([pic], [sei, pic, hdr]), ([pic], [sei]), ([], [sei]))))
+    real = mg.same_first_frame
+    try:
+        mg.same_first_frame = lambda *a: True
+        vid, one, two = fr(50), fr(50, bad=(0,)), fr(50, bad=(0, 7))
+        c.check("E18 only the first frame is looked at once more, a difference later = refused", mg._same_video(None, vid, one, 0.0015, "", 0, "", 0)[0]
+                and mg._same_video(None, vid, two, 0.0015, "", 0, "", 0) == (False, "frame 7 differs") and not mg._same_packets(vid, one, 0.0015)[0])
+    finally:
+        mg.same_first_frame = real
+
+    ch = lambda *ids: [(i, 10.0 * k, f"ch {k}") for k, i in enumerate(ids)]   # noqa: E731
+    c.check("E19 chapters: new numbers only instead of 1, 2, 3; times and names always the same", mg._same_chapters(ch(1, 2, 3), ch(77, -5, 9)) and mg._same_chapters(ch(7, 9), ch(7, 9))
+            and not mg._same_chapters(ch(7, 9), ch(7, 8)) and not mg._same_chapters(ch(1, 2), ch(7, 8)[::-1]) and not mg._same_chapters(ch(1, 2), ch(7, 8, 9))
+            and mg._same_chapters([], []) and not mg._same_chapters([], ch(7)))
+
     # --- command line -------------------------------------------------------------------------------------------------
     r = subprocess.run([sys.executable, "-m", "trackforge_core", "--help"], cwd=REPO, capture_output=True, text=True)
     c.check("F1 --help", r.returncode == 0 and "dts" in r.stdout)

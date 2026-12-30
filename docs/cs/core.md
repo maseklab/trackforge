@@ -209,8 +209,9 @@ najdou jádro uvnitř DTS-HD.
    (`skipped`). Všechno ostatní zůstane: obraz, ostatní zvuk, titulky, kapitoly, přílohy, globální tagy, názvy
    a příznaky stop. Pokud bylo výchozí stopou jádro, dostane příznak Default stopa DTS-HD.
 4. **Kontrola** (jedno úplné čtení výsledku): každá ponechaná stopa rámec po rámci stejná jako v originálu (obraz po
-   odstranění sad parametrů, které mkvmerge může přidat; časy zvuku a titulků se smí lišit zaokrouhlením do 5,5 ms,
-   nikdy posunem celé stopy), kapitoly, přílohy, globální tagy, názvy a příznaky stop.
+   odstranění sad parametrů, které mkvmerge může přidat; do prvního snímku H.265 i SEI, které je bajt po bajtu v hlavičce stopy –
+   tam ho nechává HandBrake; od 0.35.0-dev.15; časy zvuku a titulků se smí lišit zaokrouhlením do 5,5 ms,
+   nikdy posunem celé stopy), kapitoly (jejich čísla se smí změnit, jen když je HandBrake očísloval 1, 2, 3…), přílohy, globální tagy, názvy a příznaky stop.
 5. **Výsledek:** nový soubor `<název>.dts_slouceno.mkv` vedle originálu. S `--in-place` se originál nahradí – až po
    prošlé kontrole, přes dočasný soubor ve stejné složce a po kontrole volného místa. `--in-place` nepoužívejte
    u souborů, které ještě sdílíte (torrenty): změní se jejich obsah.
