@@ -8,7 +8,7 @@ The computing part of TrackForge as a Python package without any window. The des
 - **No window, no configuration:** the core never reads the settings of an application. Tool paths and options are
   passed in (`Ctx`, `Tools`).
 - **Only numpy.** Cross-correlation and polyphase resampling are written in numpy (the desktop app used SciPy before;
-  the results agree to the rounding of floating point numbers).
+  the results agree to the rounding of floating point numbers). Filling the start of the audio works even without numpy, see `gap fix`.
 - **Relative imports only:** the package also works when copied under another name.
 - **Version inside:** `trackforge_core.__version__` (same as the app), JSON format version `trackforge_core.SCHEMA`.
 
@@ -312,6 +312,10 @@ gap: it plays `shift_ms` too early (`source` = the track it was made from, `plac
 `gap fix`: `totals` and `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
 `in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. The rest of the file is compared packet by packet before the result is
 put in place.
+
+From Python without numpy (since 0.35.0-dev.12): `gap.starts(ctx, path)` and `gap.fix_file(ctx, path, in_place=True, check_lost=False)`.
+`check_lost=False` leaves out the search for AC-3 tracks that lost their delay, the only part that needs numpy; with the default
+`True` and no numpy the file stays as it is (`status` `error`, `reason` `needs_numpy`). FFmpeg, FFprobe and mkvmerge are enough.
 
 Since 0.35.0-dev.8 the film is read once for the check and for all `join` tracks, once by mkvmerge and the result once
 (`encode` and an added AC-3 read it again). While it is being written the result is called `_gap_tmp_….part`. Events: `gap.start`, `gap.read`, `gap.fill`,

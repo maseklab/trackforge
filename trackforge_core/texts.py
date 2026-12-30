@@ -570,6 +570,7 @@ GAP_METHODS = {
 GAP_REASONS = {
     "output_exists": {"cs": "výstupní soubor už existuje", "en": "the output file exists"},
     "no_space": {"cs": "málo místa na disku", "en": "not enough space"},
+    "needs_numpy": {"cs": "chybí numpy, bez něj nejde hledat ztracený posun", "en": "numpy is missing, a lost delay cannot be looked for"},
     "track_map_failed": {"cs": "stopy ffprobe a mkvmerge si neodpovídají", "en": "tracks of ffprobe and mkvmerge do not match"},
     "join_differs": {"cs": "spojená stopa se liší od původní", "en": "the joined track differs from the original"},
     "seam": {"cs": "přechod z ticha do filmu se nedekóduje čistě", "en": "the change from silence to the film does not decode cleanly"},

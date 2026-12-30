@@ -16,16 +16,16 @@ from DTS-HD only repeats the timing of its source. That is why DTS-HD is never s
   - otherwise    no_track, few_points, unreliable (the places do not repeat the shift known from the proof), unclear.
 A control track may have a constant offset of its own (the 256 samples of an AC-3 encoder = 5.3 ms): where the core and
 DTS-HD agree (the part of the film before a missing frame), the offset is measured and taken off; where they never
-agree, up to CONTROL_BIAS_MAX of it is tolerated."""
+agree, up to CONTROL_BIAS_MAX of it is tolerated.
+
+numpy and the measurement are loaded only when they are used: gap.py takes the comparison of packets from this package and
+has to work without numpy."""
 import time
 from concurrent.futures import ThreadPoolExecutor
 from math import ceil
+from statistics import median
 
-import numpy as np
-
-from ..measure import Model, Track, measure_anchor
 from ..probe import normalize_lang
-from ..roles import RE_AD, RE_COMMENT, RE_SCORE
 from .model import (CONTROL_BIAS_MAX, CONTROL_GAP, CONTROL_MIN_POINTS, CONTROL_MIN_SHARE, CONTROL_POINTS, CONTROL_TOL,
                     CONTROL_WINDOW, PTS_TOL)
 
@@ -37,6 +37,7 @@ def choose_control(streams, pair, pairs=()):
     not a commentary, audio description or isolated score (flag or title). Preferred: 3 and more channels (the
     measurement leaves the centre with the dialogue out), a track that is not DTS (another encoder), more channels, the
     lower index. Returns the ffprobe stream or None."""
+    from ..roles import RE_AD, RE_COMMENT, RE_SCORE
     lang = pair.hd.lang
     if not lang or lang == "und":
         return None
@@ -85,6 +86,9 @@ def measure_places(ctx, path, duration, control_idx, hd_idx, core_idx, points=CO
     """DTS-HD and the core against the control track at `points` places. hd_ms / core_ms = how much later the track plays
     than the control track (ms; None = no clear place), *_psr = quality, *_method = the measured signal ("…+wave" = refined
     on the waveform)."""
+    import numpy as np
+
+    from ..measure import Model, Track, measure_anchor
     w, h, c = Track(path, control_idx), Track(path, hd_idx), Track(path, core_idx)
     jobs = []
     for p in np.linspace(span[0], span[1], points):
@@ -111,7 +115,7 @@ def measure_places(ctx, path, duration, control_idx, hd_idx, core_idx, points=CO
 
 
 def _median(xs):
-    return float(np.median(xs)) if xs else None
+    return float(median(xs)) if xs else None
 
 
 def find(places, segments, tol=CONTROL_TOL, min_points=CONTROL_MIN_POINTS, min_share=CONTROL_MIN_SHARE,

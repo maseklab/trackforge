@@ -5,7 +5,9 @@ A  putting the film together: every codec, moved by +21 s and over the limit; th
 B  the Plex case itself: segments of the picture written before the first sound (DASH, 1 s, window of 5)
 C  finished films: scan, repair into a copy and in place, fallback tracks that lost their delay
 D  what goes wrong: damaged silence, cancellation, command line
-E  0.35.0-dev.8: the film is read once, progress, unfinished files are not .mkv, silence in the placement of the channels"""
+E  0.35.0-dev.8: the film is read once, progress, unfinished files are not .mkv, silence in the placement of the channels
+F  0.35.0-dev.12: HB Cluster repairs the start of the audio in its workers, which have no numpy – the core from a .zip, numpy
+   forbidden, only FFmpeg, FFprobe and mkvmerge; the result must be the same as with numpy"""
 import hashlib
 import json
 import os
@@ -13,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 
 import t14_mux as t14
 from tfcheck import REPO, Checker, args, cli, ensure_gap_media, media_env
@@ -22,6 +25,29 @@ from trackforge_core.context import Cancelled, Ctx, ToolError
 from trackforge_core.probe import probe_tracks
 
 EXACT = 0.012                 # s; the AC-3 encoder adds 5.3 ms
+
+# Runs in a Python of its own: the core from argv[1] with numpy forbidden, files as {name: [path, keywords of fix_file]}
+NO_NUMPY = r"""
+import json, sys
+
+class Forbidden:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("numpy", "scipy"):
+            raise ImportError(name + " is forbidden in this test")
+
+sys.meta_path.insert(0, Forbidden())
+sys.path.insert(0, sys.argv[1])
+from trackforge_core import Ctx, Tools, gap
+import trackforge_core.dts, trackforge_core.mux, trackforge_core.probe, trackforge_core.tags
+tools = Tools.find(mkvextract="/not/here", mkvpropedit="/not/here")
+out = {}
+for name, (path, kw) in json.loads(sys.argv[2]).items():
+    before = [s.first_ms for s in gap.starts(Ctx(tools=tools), path)]
+    r = gap.fix_file(Ctx(tools=tools), path, in_place=True, **kw)
+    out[name] = {"before": before, "after": [s.first_ms for s in gap.starts(Ctx(tools=tools), path)], **r.to_dict()}
+lost = gap.scan_file(Ctx(tools=tools), path)
+print(json.dumps({"files": out, "scan": lost.to_dict(), "core": gap.__file__, "numpy": "numpy" in sys.modules}))
+"""
 
 
 def first(path, idx):
@@ -49,6 +75,24 @@ def layouts(path, idx):
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", str(idx), "-show_entries", "frame=channel_layout", "-of", "csv=p=0", path],
                        capture_output=True, text=True)
     return sorted({x.strip(", ") for x in r.stdout.split() if x.strip(", ")})
+
+
+def packets_of(path):
+    """Every packet of a film with its time (picture, sound, subtitles)."""
+    r = subprocess.run(["ffmpeg", "-v", "error", "-copyts", "-i", path, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-f", "framemd5", "-"],
+                       capture_output=True, text=True)
+    return [x for x in r.stdout.splitlines() if not x.startswith("#")]
+
+
+def core_zip(path):
+    """The core as HB Cluster will carry it: a fixed copy in one .zip."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for folder, _dirs, files in os.walk(os.path.join(REPO, "trackforge_core")):
+            for f in files:
+                if f.endswith(".py"):
+                    p = os.path.join(folder, f)
+                    z.write(p, os.path.relpath(p, REPO))
+    return path
 
 
 class Watched(Ctx):
@@ -289,6 +333,48 @@ def main():
     del app._lines[:]
     app.verify_mkv_integrity(m("library.mkv"))
     c.check("D4 the integrity check warns about a finished film with a gap", sum("VAROVÁNÍ INTEGRITY: Zvuk" in x for x in app._lines) == 3, str(app._lines))
+
+    # ---------------------------------------------------------------- F
+    names = ("library", "library_dts", "library_video", "late_ac3", "late_flac", "late_mp3", "late_dts", "good")
+    here = {}
+    for who in ("with", "without"):
+        here[who] = os.path.join(outd, f"{who}_numpy")
+        os.makedirs(here[who])
+        for n in (*names, "library_lost"):
+            shutil.copy(m(n + ".mkv"), here[who])
+    without = lambda n: os.path.join(here["without"], n + ".mkv")  # noqa: E731
+    want = {n: gap.fix_file(Ctx(), os.path.join(here["with"], n + ".mkv"), in_place=True).to_dict() for n in names}
+    lost = sha(without("library_lost"))
+    todo = {n: [without(n), {"check_lost": False}] for n in names}
+    todo["refused"] = [without("library_lost"), {}]
+    r = subprocess.run([sys.executable, "-c", NO_NUMPY, core_zip(os.path.join(outd, "core.zip")), json.dumps(todo)], capture_output=True, cwd=outd)
+    try:
+        res = json.loads(r.stdout.decode("utf-8"))
+    except ValueError:
+        res = None
+    if c.check("F1 the core loads from a .zip and works with numpy forbidden", bool(res) and not res["numpy"] and "core.zip" in res["core"],
+               r.stderr.decode("utf-8", "replace")[-600:]):
+        same = ("status", "reason", "fixed", "kept", "added")
+        for n in names:
+            x = res["files"][n]
+            late = [t for t in x["after"] if t > mux.LIMIT_MS]
+            c.check(f"F2 {n} without numpy: {x['status']}, starts {x['before']} → {x['after']} ms, every packet as with numpy",
+                    {k: x[k] for k in same} == {k: want[n][k] for k in same} and x["status"] == ("nothing" if n == "good" else "fixed")
+                    and len(late) == len(x["kept"]) and packets_of(without(n)) == packets_of(os.path.join(here["with"], n + ".mkv")), str(x))
+        x = res["files"]["refused"]
+        c.check("F3 a lost delay cannot be looked for without numpy: said so, the film as it was", (x["status"], x["reason"]) == ("error", "needs_numpy")
+                and sha(without("library_lost")) == lost and "needs_numpy" in res["scan"]["error"], str(x))
+        c.check("F3 nothing left behind", not [n for n in os.listdir(here["without"]) if n.startswith("_")], str(os.listdir(here["without"])))
+    found = []
+    real_lost = gap.find_lost
+    gap.find_lost = lambda *a, **k: found.append(1) or real_lost(*a, **k)
+    try:
+        r1 = gap.fix_file(Ctx(), without("library_lost"), suffix=".f4", check_lost=False)
+        r2 = gap.fix_file(Ctx(), without("library_lost"), suffix=".f4")
+    finally:
+        gap.find_lost = real_lost
+    c.check("F4 check_lost=False leaves the search out, otherwise it is done as before", r1.status == "nothing" and r2.status == "fixed"
+            and found == [1] and r2.fixed[0]["lost"], f"{r1} {r2} {found}")
     return c.done()
 
 

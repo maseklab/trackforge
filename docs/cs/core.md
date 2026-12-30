@@ -7,7 +7,7 @@ i [HB Cluster](https://github.com/maseklab/hb-cluster), takže se jejich výsled
 
 - **Bez okna a bez nastavení:** jádro nečte nastavení žádné aplikace. Cesty k nástrojům a volby dostává (`Ctx`, `Tools`).
 - **Jen numpy.** Vzájemná korelace a převzorkování jsou napsané v numpy (desktopová aplikace dřív používala SciPy;
-  výsledky se shodují až na zaokrouhlení desetinných čísel).
+  výsledky se shodují až na zaokrouhlení desetinných čísel). Vyplnění začátku zvuku funguje i bez numpy, viz `gap fix`.
 - **Jen relativní importy:** balík funguje i jako kopie pod jiným názvem.
 - **Verze uvnitř:** `trackforge_core.__version__` (stejná jako aplikace), verze formátu JSON `trackforge_core.SCHEMA`.
 
@@ -308,6 +308,10 @@ Začátek je čas **prvního paketu**; `start_time` z FFprobe u takové stopy hl
 hraje o `shift_ms` dřív (`source` = stopa, ze které vzniklo, `places` = shoda po posunutí / tak, jak je).
 `gap fix`: `totals` a `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
 `in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. Než se výsledek uloží na místo, porovná se zbytek souboru paket po paketu.
+
+Z Pythonu bez numpy (od 0.35.0-dev.12): `gap.starts(ctx, cesta)` a `gap.fix_file(ctx, cesta, in_place=True, check_lost=False)`.
+`check_lost=False` vynechá hledání stop AC-3, které ztratily posun – jen to numpy potřebuje. S výchozím `True` bez numpy zůstane
+soubor beze změny (`status` `error`, `reason` `needs_numpy`). Stačí FFmpeg, FFprobe a mkvmerge.
 
 Od 0.35.0-dev.8 se film čte jednou pro kontrolu i všechny stopy `join`, jednou ho čte mkvmerge a jednou se čte výsledek
 (`encode` a přidané AC-3 ho čtou znovu). Rozepsaný výsledek se jmenuje `_gap_tmp_….part`. Události: `gap.start`, `gap.read`, `gap.fill`,

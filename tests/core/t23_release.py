@@ -45,6 +45,8 @@ def main():
         return c.done()
     git("init", "--bare", hub, cwd=work)
     git("init")
+    # as on the author's Windows: CRLF in the folder, LF in the history – from the first commit, the tree itself may have CRLF
+    git("config", "core.autocrlf", "true")
     with open(os.path.join(tree, "old.txt"), "w", encoding="utf-8") as fh:
         fh.write("the state before\n")
     git("add", ".")
@@ -63,7 +65,6 @@ def main():
     git("commit", "-m", "Development")
     git("remote", "add", "origin", hub)
     git("push", "-q", "origin", "main", "dev")
-    git("config", "core.autocrlf", "true")                # as on the author's Windows: CRLF in the folder, LF in the history
     for p in ("CHANGELOG.md", "VERSION", "legacy/TrackForge.py", "scripts/release.py", "trackforge_core/__init__.py"):
         os.remove(os.path.join(tree, p))
     git("checkout", "--", ".")

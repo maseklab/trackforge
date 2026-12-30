@@ -10,6 +10,8 @@ client asks for segment 0 and the transcoder is started again and again. So a ga
            from zero is added next to it, unless the language has one
 
 The start is the time of the first packet. FFprobe's start_time says 0 for such a track, so it must not be used.
+
+The module works without numpy – the workers of HB Cluster have none. Only find_lost needs it (fix_file: check_lost).
 """
 import json
 import os
@@ -17,8 +19,6 @@ import shutil
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, replace
-
-import numpy as np
 
 from .context import Cancelled, ToolError, part_path
 from .mux import LIMIT_MS, MIN_OUTPUT, TIMELINE_FILTER, TIMELINE_INPUT, replace_file, temp_folder
@@ -37,7 +37,7 @@ LOST_WINDOW, LOST_PLACES = 30.0, (0.3, 0.5, 0.7)
 
 
 class GapError(Exception):
-    """code: join_differs, seam, encode_failed, gap_left, output_exists, no_space, check_packets, source_changed…"""
+    """code: join_differs, seam, encode_failed, gap_left, output_exists, no_space, check_packets, source_changed, needs_numpy…"""
 
     def __init__(self, code, detail=""):
         self.code, self.detail = code, detail
@@ -367,7 +367,17 @@ class FileGaps:
                 "lost": [{**t(x.start), "source": x.source.idx, "shift_ms": x.shift_ms, "places": x.places} for x in self.lost]}
 
 
+def _numpy():
+    """numpy, loaded only where the sound is compared."""
+    try:
+        import numpy
+    except ImportError as e:
+        raise GapError("needs_numpy", str(e)) from e
+    return numpy
+
+
 def _piece(ctx, s, at):
+    np = _numpy()
     raw = ctx.run([ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-ss", f"{at:.3f}", "-i", s.path, "-map", f"0:{s.idx}", "-t", f"{LOST_WINDOW:.1f}",
                    "-af", "aresample=async=1:first_pts=0,aresample=8000", "-ac", "1", "-f", "f32le", "-"], text=False)
     return np.frombuffer(raw, dtype=np.float32).astype(np.float64)
@@ -375,6 +385,7 @@ def _piece(ctx, s, at):
 
 def _match(a, b, reach=0.1):
     """Highest correlation of two pieces when moved by at most reach seconds (1 = the same sound)."""
+    np = _numpy()
     n = min(len(a), len(b))
     if n < 8000 * 5:
         return 0.0
@@ -390,7 +401,7 @@ def _match(a, b, reach=0.1):
 
 def find_lost(ctx, path, tracks):
     """Fallback tracks that lost the gap of their source. Only measured when a track has a gap and another AC-3 /
-    E-AC-3 of its language begins at zero."""
+    E-AC-3 of its language begins at zero. Needs numpy."""
     out = []
     dur = None
     for s in tracks:
@@ -476,9 +487,11 @@ def output_path(path, suffix=".bez_mezery"):
     return stem + suffix + (ext or ".mkv")
 
 
-def fix_file(ctx, path, in_place=False, suffix=".bez_mezery"):
+def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True):
     """Repairs one finished file: fills the gaps and moves the fallback tracks that lost theirs. The result is a new file, or
-    replaces the original after every packet of the rest was compared. Returns FixResult (raises only Cancelled)."""
+    replaces the original after every packet of the rest was compared. check_lost=False: does not look for tracks that lost their
+    gap; then numpy is not needed (with True and no numpy the file is left alone, reason needs_numpy). Returns FixResult (raises
+    only Cancelled)."""
     from .dts.merge import _same_packets
     from .dts.model import CHECK_TOL_OTHER, CHECK_TOL_VIDEO, VIDEO_NORMALIZE
     from .dts.proof import hash_streams
@@ -487,12 +500,14 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery"):
     tmp = part = None
     ctx.emit("gap.start", path=path)
     try:
+        if check_lost:
+            _numpy()                  # said at once, not only at the first film that needs it
         st = os.stat(path)
         out = path if in_place else output_path(path, suffix)
         if not in_place and os.path.exists(out):
             raise GapError("output_exists", out)
         tracks = starts(ctx, path)
-        moved = {x.start.idx: x.shift_ms for x in find_lost(ctx, path, tracks)}
+        moved = {x.start.idx: x.shift_ms for x in find_lost(ctx, path, tracks)} if check_lost else {}
         folder = os.path.dirname(os.path.abspath(path))
         if shutil.disk_usage(folder).free < st.st_size * 1.02 + 256 * 1024 * 1024:
             raise GapError("no_space", folder)
@@ -596,7 +611,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery"):
         r.status = r.reason = "cancelled"
         raise
     except GapError as e:
-        r.status = "error" if e.code in ("no_space", "no_output", "track_map_failed") else "refused"
+        r.status = "error" if e.code in ("no_space", "no_output", "track_map_failed", "needs_numpy") else "refused"
         r.reason, r.detail = e.code, e.detail
         return r
     except ToolError as e:
