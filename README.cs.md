@@ -26,6 +26,7 @@ stopy. Obraz ani původní stopy se znovu nepřevádějí.
 - **Automatická synchronizace:** posun najde porovnáním společné zvukové stopy (nebo ruchů, nebo střihů v obraze).
 - **Rozdílné snímkování:** pozná PAL zrychlení (25 fps) proti 23,976 / 24 fps a přidaný zvuk natáhne.
 - **Kontroluje vlastní výsledek:** hotovou synchronizaci změří po celé délce filmu a nepotvrzený výsledek odmítne.
+- **Opraví dabing, který plave nebo skáče:** stopu AC-3 nebo E-AC-3 srovná bez převodu, po celých rámcích v tichých místech.
 - **Rozdílné sestřihy:** pozná skok v posunu (chybějící scéna, jiné logo) místo toho, aby vydal špatný výsledek.
 - **Role stop:** komentáře a zvukový popis pro nevidomé pozná porovnáním zvuku s hlavní stopou, u titulků pozná vynucené
   a SDH a vynucené titulky vytáhne z Blu-ray (PGS) i DVD titulků bez Javy.

@@ -21,13 +21,13 @@ SOLVE = [
     ("add_ok", "add_good", "add_ok", ["--add", "1"],
      {"status": "verified", "tempo": 1.0, "delay": -2.0, "tol": 0.002, "roles": ("reference", "added")}),
     ("add_shift", "add_good", "add_shift", ["--add", "1"],
-     {"status": "unverified", "reason": "added", "failed": {"added": "offset"}, "median": {"added": -0.350}}),
+     {"status": "verified", "tempo": 1.0, "delay": -2.0, "tol": 0.002, "extra": -0.350}),
     ("add_cut", "add_good", "add_cut", ["--add", "1"],
      {"status": "unverified", "reason": "added", "failed": {"added": "jump"}}),
     ("add_cz_ok", "add_good_cz", "add_ok", ["--add", "1"],
      {"status": "verified", "tempo": 1.0, "delay": -2.0, "tol": 0.002, "roles": ("reference", "added", "dub_vs_dub")}),
     ("add_cz_shift", "add_good_cz", "add_shift", ["--add", "1"],
-     {"status": "unverified", "reason": "added", "failed": {"added": "offset", "dub_vs_dub": "offset"}}),
+     {"status": "verified", "tempo": 1.0, "delay": -2.0, "tol": 0.002, "extra": -0.350}),
     ("jmp_small", "jmp_good", "jmp_small", [],
      {"status": "verified", "tempo": 1.0, "jump": (-0.070, 0.50)}),
     ("jmp_big", "jmp_good", "jmp_big", [],
@@ -90,6 +90,10 @@ def run_solve(c, media, n, case, proto):
         ch = by_role.get(role)
         c.check(f"{n}.9 {name}: {role} median {med * 1000:+.0f} ms (±5 ms)",
                 ch is not None and ch["median"] is not None and abs(ch["median"] - med) <= 0.005, str(ch and ch["median"]))
+    if "extra" in exp:       # since 0.35.0-dev.9 the same offset in the whole film is added to the delay of the track
+        a = (d.get("added_tracks") or [{}])[0]
+        c.check(f"{n}.13 {name}: the track gets {exp['extra'] * 1000:+.0f} ms of its own (±3 ms)",
+                a.get("ok") and abs(a["extra"] - exp["extra"]) <= 0.003, str(a))
     if "jump" in exp:
         size, pct = exp["jump"]
         ref = by_role.get("reference", {})

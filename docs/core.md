@@ -20,7 +20,7 @@ python -m trackforge_core [options] <command> ...
   probe FILE...                         tracks of files as the desktop app reads them
   roles PATH... [--no-audio]            commentary and audio description among the audio tracks
   solve GOOD BAD [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
-                [--add IDX...] [--keep-good IDX...] [--no-fps]
+                [--add IDX...] [--keep-good IDX...] [--no-fps] [--repair DIR]
                                         tempo and delay of a dub + verification over the whole film
   verify GOOD BAD --tempo T --delay D [--mode classic|envelope] [--rule anchors|legacy]
                 [--add IDX...] [--keep-good IDX...]
@@ -41,6 +41,8 @@ solve / verify:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe index)
                  --keep-good IDX...             tracks kept from GOOD (a track of the same language is checked
                                                 against the added one); default all audio tracks of GOOD
                  --no-fps                       do not use the frame rates of the videos (solve)
+                 --repair DIR                   an added AC-3 / E-AC-3 track that drifts or jumps is repaired without
+                                                a loss into this folder (solve)
 roles / dts:     --no-recursive                 folders are otherwise searched for .mkv recursively
 Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool paths (otherwise the tool set,
                                                 otherwise PATH)
@@ -50,7 +52,7 @@ Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool
                  --temp DIR, --workers N
 ```
 
-Only `dts merge` and `gap fix` write to films; `tools install` writes only into the folder of the tool sets; every other command only
+Only `dts merge` and `gap fix` write to films; `solve --repair` writes new tracks into its folder; `tools install` writes only into the folder of the tool sets; every other command only
 reads.
 
 **The output is always one JSON object** on stdout (UTF-8), also after an error:
@@ -115,7 +117,7 @@ The sync model is `t_good = delay + t_dub / tempo` (seconds; a positive delay pl
 | `status` | Meaning |
 |---|---|
 | `verified` | the verification over the whole film passed, and so did the check of every added track |
-| `unverified` | the verification did not pass: refuse the result or let a person decide; `message.reason` says why (see below, `added` = an added track does not fit, with the failed checks in `message.checks`); `message.refined` = `true` when the delay is the median of the few clear places that agree (a better suggestion than the radar) |
+| `unverified` | the verification did not pass: refuse the result or let a person decide; `message.reason` says why (see below, `added` = an added track does not fit, with `track`, `lang`, `verdict`, `where` and its failed checks in `message.checks`); `message.refined` = `true` when the delay is the median of the few clear places that agree (a better suggestion than the radar) |
 | `optical_unverified` | optical mode (picture cuts), not verified by sound |
 | `refused_cut` | a jump in the delay (different cut); `message`: `offset_before`, `offset_after`, `around_pct` |
 | `refused_parts` | too few consistent measurements; `message`: `valid`, `points` |
@@ -125,13 +127,28 @@ Further `tempo`, `delay`, `drift`, `source` (`prescan` = a standard frame rate c
 `verification`, `radar` (`all`, `valid`, `win_sec`, `points`, `kind`, `cut_suspect`), `durations`, `pair` (`good`,
 `bad`, `lang`, `lang_bad`), `rule`, `fps` (`good`, `bad` or `null`) and `added[]` (`idx`, `lang`, `same_lang_good`).
 
+`relation` says how the two files were put together: `sound` or `picture` (see *An added dub*). `added_tracks[]` is what is known
+about every added track:
+
+| Field | Meaning |
+|---|---|
+| `track`, `lang`, `ok` | ffprobe index in the dub file, language, may it be used |
+| `verdict` | `fits`, `offset`, `drifts`, `jumps`, `contradiction`, `unmeasurable` |
+| `via` | `direct` = measured against the good film, `dub_file` = over the original of its own file |
+| `extra` | seconds to add to `delay` for this track only |
+| `where` | against what a drift or a jump was seen: `good` or `own` (the original of its own file) |
+| `repaired`, `path`, `delay_ms` | the repaired track and its delay in the film (instead of `delay` and `extra`) |
+| `inserted`, `dropped`, `edits[]`, `share` | silent frames put in, frames left out, the places (`t`, `frames`, `level` in dB), share of the places within 40 ms afterwards |
+| `repair_error`, `repair_detail` | why it was not repaired: `format`, `tempo`, `few_places`, `hole`, `cut`, `too_many`, `read_error`, `frames`, `check`, `tool` |
+
 `verification` (`verify` returns it at the top level): `passed` and `checks[]`:
 
 | Field | Meaning |
 |---|---|
-| `role` | `reference` = the pair the sync was measured on; `added` = an added track against the reference track of the good file; `dub_vs_dub` = against a track of the same language kept from the good file |
-| `rule` | `anchors`, `anchors_added` or `legacy` |
-| `passed`, `reason` | why it failed: `few_anchors`, `jump`, `inconsistent`, `drift`, `spread`, `offset` (see Measuring) |
+| `role` | `reference` = the pair the sync was measured on; `added` = an added track against the reference track of the good file; `dub_vs_dub` = against a track of the same language kept from the good file; `added_vs_bad_ref` = against the original of its own file; `picture` = the pictures of both files |
+| `rule` | `anchors`, `anchors_added`, `anchors_own`, `picture` or `legacy` |
+| `passed`, `reason` | why it failed: `few_anchors`, `jump`, `inconsistent`, `drift`, `spread`, `offset` (see Measuring); the picture: `no_picture`, `few_places`, `picture_differs` |
+| `replaced` | `true` = failed or unclear, but the track was verified another way |
 | `ok`, `measured`, `total` | clear places that agree / clear places / places measured (`legacy`: points within the tolerance / measured points) |
 | `median`, `tol` | median difference from the model of the places that agree (s), tolerance around it |
 | `jumps[]` | `pct`, `t`, `before`, `after`, `size` (s), `n_before`, `n_after`, `consistent` (both parts agree inside) |
@@ -141,7 +158,8 @@ Further `tempo`, `delay`, `drift`, `source` (`prescan` = a standard frame rate c
 
 Events (`events[]`, field `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
 `prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (label `added` for
-added tracks), `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`, `tempo.same_fps`,
+added tracks, `corrected` with the offset added, `repaired`), `added.result`, `picture.start`, `repair.start`, `repair.read`,
+`repair.curve`, `repair.check`, `repair.result`, `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`, `tempo.same_fps`,
 `tempo.candidates`, `tempo.nonstandard`, `tempo.fallback_1to1`, `candidate`, `solve.chosen`. The desktop app writes
 its log from exactly these events.
 
@@ -246,6 +264,7 @@ job = mux.Job(good="good.mkv", dub="dub.mkv", out="film.mkv", video_ids=tracks_g
               items=[mux.Item(mux.GOOD, "audio", tracks_good["audio"][0]),
                      mux.Item(mux.DUB, "audio", tracks_dub["audio"][0], mux.Flags(default=False, name="Czech")),
                      mux.Item(2, "subs", {"lang_raw": "cze"}, path="film.srt", delay_ms=0)])
+sol.apply(job.items)      # own offsets and repaired tracks of the dub (since 0.35.0-dev.9; repair.repair_added makes them)
 mux.run(ctx, job)
 fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film.mkv")   # t: from fallback.candidates
 ```
@@ -333,3 +352,25 @@ at the start and the end), the same places are measured again with 60 s windows 
 no tempo candidate passes, 1:1 stays the suggestion – never another tempo. A frame rate conversion found by phase 0
 but not confirmed stays the suggestion when the radar does not verify anything either. Every track added from the
 dub file is checked after the reference pair passed; when one does not fit, the result is `unverified`.
+
+### An added dub (since 0.35.0-dev.9)
+
+A direct measurement of the added track against the good film always decides when it says anything clear. Only then come the
+other ways:
+
+1. **Another mix of the original.** When the good film has another mix, the added dub has hardly anything in common with it. The
+   dub is then measured against the reference track of its own file (rule `anchors_own`: at least 6 clear places in all thirds of
+   the film). The two files already fit together, so dub → original of its file → good film. A dub that drifts or jumps there
+   does not pass, and neither does one where the few clear places against the good film agree on another offset.
+2. **The same offset in the whole film.** When the clear places agree in all thirds of the film, the offset belongs to the delay of
+   this one track (`extra`). The track is measured again with it. Subtitles and other tracks keep the common delay.
+3. **The picture as the referee.** When the reference tracks of the two files do not agree, the pictures are compared at 8 places of
+   6 s (8 more when it is not enough): black bars cut off, 32×18 grey pictures with equal brightness and contrast. At least 4
+   clear places in both halves of the film must agree within a frame. The picture only says how the files fit together; the
+   dub is always measured by sound too, and also a small offset it has against the good film (from 15 ms) is added then.
+
+**Repair without encoding.** A dub that drifts or jumps can be repaired when it is AC-3 or E-AC-3 without Atmos and its tempo does not
+change. Both tracks are decoded once from the beginning to the end and the offset is measured in pieces of 16 s every 4 s. Whole frames
+(32 ms) are then left out, or silent ones put in, in quiet places; a jump is changed where it happens. All other frames stay as
+they were. The finished track is measured over the whole film again: at least 90 % of the places within 40 ms, otherwise it is
+not used. A jump over 1 s is another cut and is not repaired; missing scenes are not filled.

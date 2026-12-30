@@ -43,6 +43,7 @@ try:
     from trackforge_core import measure as tfc_measure
     from trackforge_core import mux as tfc_mux
     from trackforge_core import probe as tfc_probe
+    from trackforge_core import repair as tfc_repair
     from trackforge_core import roles as tfc_roles
     from trackforge_core import sync as tfc_sync
     from trackforge_core import tags as tfc_tags
@@ -66,7 +67,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.8"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.9"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -5051,6 +5052,17 @@ class TrackForgeApp:
         """Protokol kontrolního měření (check = slovník CheckResult z jádra). Pravidlo „legacy“ jako do 0.35.0-dev.2,
         kotvy (od 0.35.0-dev.3): jednoznačná místa s kvalitou PSR, měřený signál, medián, skoky a důvod."""
         tol = check["tol"]
+        if check.get("role") == "picture":
+            self.log(f"   🎞️ KONTROLA OBRAZEM: místa po {(check.get('limits') or {}).get('window', 6):.0f} s, černé pruhy oříznuté, tolerance ±{tol*1000:.0f} ms kolem mediánu")
+            for p in check["points"]:
+                ms = f"{p['offset']*1000:+8.1f} ms (shoda {p['quality']:.2f})" if p["offset"] is not None else ""
+                fits = check["median"] is not None and p["offset"] is not None and abs(p["offset"] - check["median"]) <= tol
+                self.log(f"      {int(round(p['pct']*100)):3d} %  " + ((("✅ " if fits else "❌ ") + ms) if p["counted"] else
+                         " ·  nejde načíst" if p.get("note") == "read_error" else " ·  nejednoznačné (nehybná nebo opakovaná scéna)"))
+            self.log(f"   -> Obraz sedí na {check['ok']} z {check['measured']} jednoznačných míst -> {'POSUN SOUBORŮ POTVRZEN' if check['passed'] else 'NEPOTVRZENO'}")
+            if not check["passed"]:
+                self.log(f"   -> ❌ Důvod: {tfc_texts.verify_reason_text(check, 'cs')}")
+            return
         if not str(check.get("rule", "")).startswith("anchors"):
             self.log(f"   🔍 KONTROLNÍ MĚŘENÍ {label}(tolerance ±{tol*1000:.0f} ms):")
             for p in check["points"]:
@@ -5106,7 +5118,27 @@ class TrackForgeApp:
             self.log(f"   -> 🎯 Nalezen převod [{name(ev['candidate'])}] (metoda {ev['method']}), předběžný posun {ev['delay']:.3f} s. Ověřuji po celé délce...")
         elif c == "verify.result":
             lbl = ev.get("label") or ""
-            self.log_verification(ev["check"], "" if not lbl or lbl == "added" else f"[{name(lbl)}] ")
+            self.log_verification(ev["check"], "" if not lbl or lbl == "added" else "s přičteným posunem " if lbl == "corrected" else "opravené stopy " if lbl == "repaired" else f"[{name(lbl)}] ")
+        elif c == "picture.start":
+            self.log("   -> 🎞️ Společné stopy obou souborů se po filmu neshodují. Porovnávám obraz (asi minuta)…")
+        elif c == "repair.start":
+            self.log(f"   -> 🔧 Stopa [{ev['idx']}] {ev['lang'].upper()} {'skáče' if ev['verdict'] == 'jumps' else 'plave'}: zkusím ji opravit bez převodu "
+                     "(vložit nebo vynechat celé rámce po 32 ms v tichých místech).")
+        elif c == "repair.read":
+            self.log("      Čtu obě stopy po celé délce filmu (u velkých filmů to může trvat i několik minut)…")
+        elif c == "repair.curve":
+            self.log(f"      Posun změřen na {ev['clear']} z {ev['tried']} míst: od {ev['lo']*1000:+.0f} do {ev['hi']*1000:+.0f} ms.")
+        elif c == "repair.check":
+            self.log(f"      Nová stopa: {ev['edits']} zásahů, {ev['inserted']} tichých rámců vloženo, {ev['dropped']} vynecháno. Měřím ji znovu po celé délce…")
+        elif c == "repair.result":
+            if ev["ok"]:
+                for x in ev["edits"]:
+                    self.log(f"      {int(x['t']) // 3600}:{int(x['t']) // 60 % 60:02d}:{int(x['t']) % 60:02d}  {x['frames'] * 32:+d} ms (hlasitost {x['level']:.0f} dB)")
+                self.log(f"   -> ✅ Stopa [{ev['track']}] {ev['lang'].upper()} {tfc_texts.added_text(ev, 'cs')}.")
+            else:
+                self.log(f"   -> ⚠️ Stopu [{ev['track']}] {ev['lang'].upper()} opravit nejde: {tfc_texts.repair_error_text(ev, 'cs')}.")
+        elif c == "added.result":
+            self.log(f"   -> {'✅' if ev['ok'] else '❌'} Přidávaná stopa [{ev['track']}] {ev['lang'].upper()}: {tfc_texts.added_text(ev, 'cs')}.")
         elif c == "prescan.same_fps":
             self.log(f"   -> Obě videa mají stejné snímkování ({ev['fps']:.3f} FPS): poměr délek {ev['ratio']:.4f} neznamená převod, 0. fázi vynechávám.")
         elif c == "prescan.fallback":
@@ -5232,6 +5264,9 @@ class TrackForgeApp:
                 sol = tfc_sync.solve_sync(self.core_ctx(), good_t, bad_t, dur_g, dur_b,
                                           tfc_sync.SolveOptions(points=num_points, mode=self.radar_mode_code(mode_str)),
                                           fps=fps, added=added)
+                if tfc_repair.wanted_tracks(sol):
+                    self.core_mux(lambda ctx: tfc_repair.repair_added(ctx, sol, good_t, bad_t, added, dur_g, dur_b, temp_dir),
+                                  progress=lambda x: self.progress_var.set(x * 50))
             except CoreCancelled:
                 raise CancelException()
             rd = sol.radar
@@ -5257,15 +5292,14 @@ class TrackForgeApp:
             elif not verification.passed:
                 ref = verification.reference
                 if (sol.message or {}).get("reason") == "added":
-                    parts = []
-                    for chk in verification.checks:
-                        if chk.role == "reference" or chk.passed:
-                            continue
-                        t = next((x for x in sel_bad_aud if x["idx"] == chk.track), {})
-                        parts.append(f"stopa [{chk.track}] {t.get('lang_raw', 'und').upper()} "
-                                     f"({tfc_texts.check_role_text(chk.role, 'cs')}): {tfc_texts.verify_reason_text(chk.to_dict(), 'cs')}")
-                    msg = ("Společná stopa sedí, ale přidávaná stopa z dabingu NESEDÍ – " + "; ".join(parts) +
-                           ". Výsledek by pravděpodobně nebyl synchronní.")
+                    bad_ones = [a for a in sol.added if not a.ok]
+                    parts = [f"stopa [{a.track}] {a.lang.upper()} {tfc_texts.added_text(a.to_dict(), 'cs')}" +
+                             (f" (opravit nejde: {tfc_texts.repair_error_text(a.to_dict(), 'cs')})" if a.repair_error else "") for a in bad_ones]
+                    unknown = all(a.verdict == "unmeasurable" for a in bad_ones)
+                    msg = (("Obraz obou souborů sedí" if sol.relation == "picture" else "Společná stopa sedí") +
+                           (", ale přidávanou stopu z dabingu se nepodařilo ověřit – " if unknown else ", ale přidávaná stopa z dabingu NESEDÍ – ") +
+                           "; ".join(parts) + (". Výsledek před použitím zkontrolujte poslechem." if unknown else
+                                               ". Výsledek by pravděpodobně nebyl synchronní."))
                 elif str(ref.rule).startswith("anchors"):
                     msg = (f"Kontrolní měření NEPOTVRDILO synchronizaci: {tfc_texts.verify_reason_text(ref.to_dict(), 'cs')}. "
                            f"Výsledek by pravděpodobně nebyl synchronní.")
@@ -5339,6 +5373,7 @@ class TrackForgeApp:
 
             items = self.plan_items(plan, file_good, file_bad, temp_dir) if plan else \
                 self.selection_items([(0, t) for t in sel_good_aud] + [(1, t) for t in sel_bad_aud], all_subs)
+            sol.apply(items)
             job = tfc_mux.Job(good=file_good, dub=file_bad, out=file_out, items=items, video_ids=v_mkv_ids,
                               tempo=tempo, delay_ms=delay_ms, stretch=stretch, chapters_good=bool(keep_g_chap),
                               chapters_dub=bool(keep_b_chap), trim_to=dur_g if do_trim else None)
@@ -5346,6 +5381,8 @@ class TrackForgeApp:
 
             self.log(f"📦 Složeno: {os.path.basename(file_out)}")
             tag_plan = self.tags_plan_for_mux(src_tags, plan, sel_bad_aud, [t for src, t in all_subs if src == 1], sync_status)
+            if sync_status == tfc_tags.VERIFIED and tag_plan["AUDIO"].status == tfc_tags.VERIFIED:
+                tag_plan["AUDIO"].method = sol.verified_by()
             self.run_postprocessing_pipeline(file_out, expected_dur=dur_g, plan_locked=bool(plan), tag_plan=tag_plan,
                                              expect_audio=any(i.kind == "audio" for i in items))
             self.progress_var.set(100)

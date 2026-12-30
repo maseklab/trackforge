@@ -159,6 +159,9 @@ VERIFY_REASON = {
         "jump": "skok v posunu {size:+.0f} ms kolem {pct:.0f} % filmu",
         "drift": "posun se po filmu mění o {drift:.0f} ms (špatné tempo)",
         "added": "přidávaná stopa nesedí",
+        "no_picture": "v jednom ze souborů není video",
+        "few_places": "obraz jde jednoznačně porovnat jen na {measured} z {total} míst",
+        "picture_differs": "obraz se na různých místech filmu rozchází různě (jiný sestřih)",
     },
     "en": {
         "few_anchors": "too few clear places ({measured} of {total}, at least {need} needed)",
@@ -168,6 +171,9 @@ VERIFY_REASON = {
         "jump": "a jump in the offset of {size:+.0f} ms around {pct:.0f} % of the film",
         "drift": "the offset changes by {drift:.0f} ms along the film (wrong tempo)",
         "added": "an added track does not fit",
+        "no_picture": "one of the files has no video",
+        "few_places": "the pictures can be clearly compared only at {measured} of {total} places",
+        "picture_differs": "the pictures differ by another offset at different places (another cut)",
     },
 }
 
@@ -178,10 +184,91 @@ SIGNAL_NAME = {
 
 CHECK_ROLE = {
     "cs": {"reference": "společná stopa", "added": "přidávaná stopa × kvalitní soubor",
-           "dub_vs_dub": "přidávaná stopa × stopa stejného jazyka"},
+           "dub_vs_dub": "přidávaná stopa × stopa stejného jazyka",
+           "added_vs_bad_ref": "přidávaná stopa × originál z jejího souboru", "picture": "obraz obou souborů"},
     "en": {"reference": "reference track", "added": "added track × good file",
-           "dub_vs_dub": "added track × track of the same language"},
+           "dub_vs_dub": "added track × track of the same language",
+           "added_vs_bad_ref": "added track × original of its own file", "picture": "pictures of both files"},
 }
+
+# What is known about an added track (trackforge_core.added): {where} = against what it was seen
+ADDED_VERDICT = {
+    "cs": {
+        "fits": "sedí",
+        "offset": "je celá posunutá stejně, ale ani po přičtení posunu nesedí",
+        "drifts": "plave: posun se {where} po filmu plynule mění",
+        "jumps": "skáče: posun se {where} mění skokem",
+        "contradiction": "sedí na originál ze svého souboru, ale proti kvalitnímu filmu jednoznačná místa ukazují jiný posun",
+        "unmeasurable": "nejde změřit (málo jednoznačných míst) – může sedět, ale nic to nepotvrdilo",
+    },
+    "en": {
+        "fits": "fits",
+        "offset": "has the same offset all along, but does not fit even with the offset added",
+        "drifts": "drifts: its offset changes slowly along the film {where}",
+        "jumps": "jumps: its offset changes in steps {where}",
+        "contradiction": "fits the original of its own file, but clear places against the good film show another offset",
+        "unmeasurable": "cannot be measured (too few clear places) – it may fit, but nothing confirmed it",
+    },
+}
+ADDED_WHERE = {"cs": {"good": "proti kvalitnímu filmu", "own": "už proti originálu ze svého souboru"},
+               "en": {"good": "against the good film", "own": "even against the original of its own file"}}
+ADDED_VIA = {
+    "cs": {"direct": "přímo proti kvalitnímu filmu",
+           "dub_file": "přes originál ze svého souboru (kvalitní film má jiný mix, přímo se měřit nedá)"},
+    "en": {"direct": "directly against the good film",
+           "dub_file": "over the original of its own file (the good film has another mix and cannot be measured directly)"},
+}
+
+
+REPAIR_ERROR = {
+    "cs": {
+        "format": "bez převodu umím opravit jen AC-3 a E-AC-3 bez Atmosu ({detail})",
+        "tempo": "dabing se zároveň natahuje na jiné tempo, to dohromady zatím neumím",
+        "few_places": "posun se dá spolehlivě změřit jen na {detail} místech",
+        "hole": "{detail} minut v kuse se posun nedá změřit",
+        "cut": "posun skočí o {detail} s – to je jiný sestřih, ten zatím neopravuji",
+        "too_many": "bylo by potřeba {detail} zásahů, to už není jen posunutý dabing",
+        "read_error": "chyba při čtení stopy",
+        "frames": "nová stopa nesouhlasí s původní rámec po rámci",
+        "check": "opravená stopa při kontrole neseděla ({detail}), proto ji nepoužívám",
+        "tool": "nástroj selhal ({detail})",
+    },
+    "en": {
+        "format": "only AC-3 and E-AC-3 without Atmos can be repaired without encoding ({detail})",
+        "tempo": "the dub also gets another tempo, both together cannot be done yet",
+        "few_places": "the offset can be measured only at {detail} places",
+        "hole": "the offset cannot be measured for {detail} minutes in a row",
+        "cut": "the offset jumps by {detail} s – that is another cut of the film, which is not repaired yet",
+        "too_many": "{detail} changes would be needed, that is not just a badly timed dub",
+        "read_error": "error while reading the track",
+        "frames": "the new track does not agree with the original one frame by frame",
+        "check": "the repaired track did not fit when measured again ({detail}), so it is not used",
+        "tool": "a tool failed ({detail})",
+    },
+}
+
+
+def repair_error_text(result, lang="cs"):
+    """Why a track could not be repaired (dict of AddedTrack). Empty = it was not tried."""
+    code = result.get("repair_error")
+    return REPAIR_ERROR[_lang(lang)].get(code, code).format(detail=result.get("repair_detail") or "") if code else ""
+
+
+def added_text(result, lang="cs"):
+    """One sentence about an added track (dict of AddedTrack): how it was verified, or what is wrong with it."""
+    lg = _lang(lang)
+    if result.get("repaired"):
+        what = (result.get("inserted") or 0, result.get("dropped") or 0, len(result.get("edits") or []), (result.get("share") or 0) * 100)
+        return (("opravena bez převodu: {2} zásahů ({0} tichých rámců vloženo, {1} vynecháno), při kontrole sedí na {3:.0f} % míst" if lg == "cs" else
+                 "repaired without encoding: {2} changes ({0} silent frames in, {1} frames out), it fits at {3:.0f} % of the places")
+                .format(*what))
+    if not result.get("ok"):
+        return ADDED_VERDICT[lg].get(result.get("verdict"), "?").format(where=ADDED_WHERE[lg].get(result.get("where"), ""))
+    out = ("sedí, ověřeno " if lg == "cs" else "fits, verified ") + ADDED_VIA[lg].get(result.get("via"), "")
+    if result.get("extra"):
+        ms = result["extra"] * 1000
+        out += f"; má vlastní stálý posun, přičítám {ms:+.0f} ms" if lg == "cs" else f"; it has an offset of its own, {ms:+.0f} ms is added"
+    return out
 
 
 def signal_name(method, lang="cs"):

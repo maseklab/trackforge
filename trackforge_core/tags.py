@@ -4,6 +4,7 @@ library overview is in docs/tags.md).
 Global tags (the whole film): ENCODING_* (written by HB Cluster), AUDIO_SYNC_* and SUB_SYNC_* (written here) stay, the
 rest goes. Tags of tracks: only the statistics stay (MediaInfo shows the bit rate from them).
   verified = the check over the whole film confirmed the sync,  manual = a person set or accepted it.
+  AUDIO_SYNC_METHOD (since 0.35.0-dev.9) only when the dub was not simply measured against the good film.
 """
 import copy
 import datetime
@@ -94,12 +95,13 @@ def now_utc():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def sync_values(kind, status, when=None):
-    """kind 'AUDIO' / 'SUB' → (prefix to remove, new values). status None = only remove what is no longer true."""
+def sync_values(kind, status, when=None, method=""):
+    """kind 'AUDIO' / 'SUB' → (prefix to remove, new values). status None = only remove what is no longer true.
+    method: how it was verified, when it was not the direct measurement (sync.SyncSolution.verified_by)."""
     prefix = f"{kind}_SYNC_"
     if not status:
         return prefix, {}
-    return prefix, {f"{prefix}CHECK": status, f"{prefix}DATE": when or now_utc()}
+    return prefix, {f"{prefix}CHECK": status, f"{prefix}DATE": when or now_utc(), **({f"{prefix}METHOD": method} if method else {})}
 
 
 def track_stats(tags):
@@ -207,6 +209,7 @@ class Origin:
     sync status is no longer true; status: "verified", "manual", or None = cannot be told (the older one only goes)."""
     changed: bool = False
     status: str = None
+    method: str = ""
 
 
 def result_tags(source_tags, audio=None, subs=None, filtered=True, when=None):
@@ -217,7 +220,7 @@ def result_tags(source_tags, audio=None, subs=None, filtered=True, when=None):
     out = keep_global(source_tags, KEEP_GLOBAL_PREFIXES if filtered else None)
     for kind, o in (("AUDIO", audio), ("SUB", subs)):
         if o is not None and o.changed:
-            prefix, values = sync_values(kind, o.status, when)
+            prefix, values = sync_values(kind, o.status, when, o.method)
             out = set_values(out, prefix, values)
     return out
 

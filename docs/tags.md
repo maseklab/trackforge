@@ -20,6 +20,7 @@ ffprobe -v error -show_entries format_tags -of default=nw=1 movie.mkv
 | `ENCODING_DATE` | HB Cluster | end of the encode, UTC, ISO 8601: `2026-12-08T12:20:00Z` |
 | `AUDIO_SYNC_CHECK` | TrackForge | `verified` or `manual` |
 | `AUDIO_SYNC_DATE` | TrackForge | when the dub was synced, same format as `ENCODING_DATE` |
+| `AUDIO_SYNC_METHOD` | TrackForge | only when the verified dub was not simply measured against the good film (since 0.35.0-dev.9), see below |
 | `SUB_SYNC_CHECK` | TrackForge | `verified` or `manual` |
 | `SUB_SYNC_DATE` | TrackForge | when the subtitles were synced, same format as `ENCODING_DATE` |
 
@@ -28,6 +29,10 @@ ffprobe -v error -show_entries format_tags -of default=nw=1 movie.mkv
 - `manual` = a person set the delay or accepted an unconfirmed result: the manual surgeon, an external file added in
   the preview, "continue anyway" after an unconfirmed measurement, the optical mode in tab 1, a manual fix without
   a check.
+- `AUDIO_SYNC_METHOD` is one or more of these words, separated by commas: `dub_file` = checked over the original of the dub's own
+  file, because the good film has another mix; `offset` = the dub got an offset of its own; `picture` = the picture said how the
+  two files fit together; `repaired` = frames were put in or left out so that the dub no longer drifts or jumps. Without the tag
+  the dub was measured directly.
 - Subtitles from the second (dub) file get the same status as the audio (they are shifted by the same delay and
   tempo). External subtitles are always `manual`.
 - When a dub or subtitles come from somewhere else, the earlier `AUDIO_SYNC_*` / `SUB_SYNC_*` no longer apply: the new

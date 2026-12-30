@@ -20,6 +20,7 @@ ffprobe -v error -show_entries format_tags -of default=nw=1 film.mkv
 | `ENCODING_DATE` | HB Cluster | konec převodu, UTC, ISO 8601: `2026-12-08T12:20:00Z` |
 | `AUDIO_SYNC_CHECK` | TrackForge | `verified` nebo `manual` |
 | `AUDIO_SYNC_DATE` | TrackForge | kdy se dabing synchronizoval, stejný tvar jako `ENCODING_DATE` |
+| `AUDIO_SYNC_METHOD` | TrackForge | jen když se ověřený dabing neměřil prostě proti kvalitnímu filmu (od 0.35.0-dev.9), viz níže |
 | `SUB_SYNC_CHECK` | TrackForge | `verified` nebo `manual` |
 | `SUB_SYNC_DATE` | TrackForge | kdy se titulky synchronizovaly, stejný tvar jako `ENCODING_DATE` |
 
@@ -27,6 +28,9 @@ ffprobe -v error -show_entries format_tags -of default=nw=1 film.mkv
   nástroje `tools/fix_dub_sync.py` kontrola kopie, kde všechny CZ stopy vyšly „sedí“).
 - `manual` = posun nastavil nebo neověřený výsledek přijal člověk: ruční chirurg, externí soubor přidaný v náhledu,
   „přesto pokračovat“ po nepotvrzeném měření, optický režim v záložce 1, ruční oprava bez kontroly.
+- `AUDIO_SYNC_METHOD` je jedno nebo víc z těchto slov oddělených čárkou: `dub_file` = ověřeno přes originál ze souboru s dabingem,
+  protože kvalitní film má jiný mix; `offset` = dabing dostal vlastní posun; `picture` = jak k sobě soubory sedí, řekl obraz;
+  `repaired` = vložené nebo vynechané rámce, aby dabing neplaval a neskákal. Bez tagu se dabing měřil přímo.
 - Titulky z horšího souboru dostanou stejný stav jako zvuk (posouvají se stejným posunem a tempem).
   Externí titulky jsou vždy `manual`.
 - Když do filmu přijde dabing nebo titulky odjinud, dřívější `AUDIO_SYNC_*` / `SUB_SYNC_*` neplatí: nahradí je nový

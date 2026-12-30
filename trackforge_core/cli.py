@@ -198,6 +198,10 @@ def cmd_solve(args, ctx):
     fps = None if args.no_fps else (get_video_fps(ctx, args.good), get_video_fps(ctx, args.bad))
     sol = solve_sync(ctx, good, bad, dur_g, dur_b, SolveOptions(points=args.points, mode=args.mode, rule=_rule(args)),
                      fps=fps, added=added)
+    if args.repair:
+        from .repair import repair_added
+        os.makedirs(args.repair, exist_ok=True)
+        repair_added(ctx, sol, good, bad, added, dur_g, dur_b, args.repair)
     out = _base("solve")
     out["pair"] = {"good": good.idx, "bad": bad.idx, "lang": good.lang, "lang_bad": bad.lang}
     out["rule"] = _rule(args).name
@@ -209,21 +213,28 @@ def cmd_solve(args, ctx):
 
 
 def cmd_verify(args, ctx):
+    from .added import judge, replaced
     from .measure import Model
-    from .verify import added_checks, reference_check, verify
+    from .verify import reference_check, verify
     good, bad, dur_g, dur_b, added = _pair(args, ctx)
     rule = _rule(args)
-    checks = [reference_check(good, bad, args.mode == "envelope", rule)]
+    model = Model(args.tempo, args.delay)
+    ver = verify(ctx, model, [reference_check(good, bad, args.mode == "envelope", rule)], dur_g, dur_b)
+    tracks = []
     for trk, same in added:
         if (trk.path, trk.idx) != (bad.path, bad.idx):
-            checks += added_checks(good, trk, same)
-    ver = verify(ctx, Model(args.tempo, args.delay), checks, dur_g, dur_b)
+            res, checks = judge(ctx, good, bad, trk, same, model, dur_g, dur_b, own=ver.passed)
+            replaced(checks, res)
+            tracks.append(res.to_dict())
+            ver.checks += checks
+            ver.passed = ver.passed and res.ok and not res.extra       # the given delay itself is what is verified here
     out = _base("verify")
     out["pair"] = {"good": good.idx, "bad": bad.idx, "lang": good.lang, "lang_bad": bad.lang}
     out["rule"] = rule.name
     out["added"] = _added_json(added)
     out["model"] = {"tempo": args.tempo, "delay": args.delay}
     out.update(ver.to_dict())
+    out["added_tracks"] = tracks
     out["events"] = ctx.events
     return out
 
@@ -337,6 +348,8 @@ def build_parser():
         if name == "solve":
             p.add_argument("--points", type=int, default=10, choices=(5, 10, 15, 25))
             p.add_argument("--mode", choices=("classic", "envelope", "optical"), default="classic")
+            p.add_argument("--repair", metavar="FOLDER",
+                           help="an added AC-3 / E-AC-3 track that drifts or jumps is repaired without a loss into this folder (.mka)")
             p.add_argument("--no-fps", action="store_true",
                            help="do not use the frame rates of the videos (same rate = only 1:1)")
         else:

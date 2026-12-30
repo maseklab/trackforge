@@ -50,6 +50,10 @@ project uses Semantic Versioning.
 - The repair of the start of the audio reads the film once for the check and all joined tracks (before: once more for every track). Progress is shown inside every film, on the command line (`--progress`) also the current step.
 - `trackforge_core.clean` and `trackforge_core.tags`: the junk cleaner, "My conventions", the integrity check and the MKV tags are part of the core too; `tools/mkv_tags.py` and `tools/fix_dub_sync.py` use the same code. Results stay the same.
 - `trackforge_core.mux` and `trackforge_core.fallback`: putting the resulting film together and the AC3 / E-AC3 tracks are part of the core. The desktop app (tab 1, batch, remux without a dub, Chirurg) uses it with the same results as before.
+- Sync: a dub is verified also when the good film has another mix of the original – it is then checked against the original of its own file. When the sound of the two files does not agree at all, the picture is compared (also with different black bars or HDR against SDR). A dub that drifts or jumps never passes this way.
+- Sync: a dub with the same offset in the whole film gets this offset added and is measured again, instead of being refused.
+- Sync: an AC-3 or E-AC-3 dub that drifts or jumps is repaired without encoding: whole frames are left out or silent ones put in, in quiet places, and the finished track is measured again over the whole film. A jump over 1 s (another cut) is still refused.
+- The log says plainly whether the dub drifts, jumps or only cannot be measured, and the tag `AUDIO_SYNC_METHOD` says how it was verified.
 
 ### Changed
 - A film that is still being written next to its final place is called `….part`, not `.mkv`, so Plex and others do not take it into their library.

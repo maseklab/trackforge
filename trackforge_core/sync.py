@@ -8,17 +8,20 @@ The flow of the desktop app since 0.1.0-dev.1 (analyze_and_mux_pair up to the de
              tempo candidates (only 1:1 when both files have the same frame rate; when nothing is verified, 1:1 wins –
              8.5 point 7), refinement with two anchors, verification of every candidate,
   checks   – since 0.35.0-dev.3 verification by anchors (verify.RULE_ANCHORS) refines the delay, and the tracks added
-             from the dub file are checked against the good file too (8.5 point 3).
+             from the dub file are checked against the good file too (8.5 point 3); since 0.35.0-dev.9 also when the good
+             file has another mix of the original (added.py), and the picture decides when the reference tracks of the two
+             files do not agree (picture.py).
 Every step goes out as an event (code + numbers); the desktop app turns them into its log.
 Muxing is not here – the result is SyncSolution with status, tempo and delay.
 """
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
+from .added import DRIFTS, JUMPS, judge, replaced, shape
 from .context import Cancelled
 from .measure import Model, Signal, Track, measure_point, optical_offset, radar_window
-from .verify import RULE_ANCHORS, Rule, Verification, added_checks, reference_check, verify
+from .verify import RULE_ANCHORS, Rule, Verification, reference_check, verify
 
 FPS_23976 = 24000.0 / 1001.0
 
@@ -78,10 +81,35 @@ class SyncSolution:
     radar: dict = field(default_factory=dict)
     durations: dict = field(default_factory=dict)
     message: dict = None
+    added: list = field(default_factory=list)       # AddedTrack of every track added from the dub file
+    relation: str = "sound"                         # what says how the two files fit together: "sound" or "picture"
+
+    def extra_ms(self, idx):
+        """Milliseconds an added track needs on top of the common delay."""
+        return next((int(round(a.extra * 1000)) for a in self.added if a.track == idx), 0)
+
+    def apply(self, items):
+        """Puts what was found about the added tracks into the items of the film (mux.Item with src=DUB)."""
+        for i in items:
+            if i.src == 1 and i.kind == "audio" and not i.path:
+                a = next((a for a in self.added if a.track == i.track["idx"]), None)
+                if a is not None and a.repaired:
+                    i.path, i.delay_ms = a.path, a.delay_ms
+                elif a is not None:
+                    i.extra_ms = self.extra_ms(a.track)
+
+    def verified_by(self):
+        """How the added tracks were verified, for the tag AUDIO_SYNC_METHOD: "" = measured directly, nothing special."""
+        out = {"picture"} if self.relation == "picture" else set()
+        for a in self.added:
+            out |= ({"dub_file"} if a.via == "dub_file" else set()) | ({"offset"} if a.extra else set()) | ({"repaired"} if a.repaired else set())
+        return ",".join(sorted(out)) if self.status == STATUS_VERIFIED else ""
 
     def to_dict(self):
-        d = {k: v for k, v in asdict(self).items() if k != "verification"}
+        d = {k: v for k, v in asdict(replace(self, added=[])).items() if k != "verification"}
         d["verification"] = self.verification.to_dict() if self.verification is not None else None
+        del d["added"]
+        d["added_tracks"] = [a.to_dict() for a in self.added]
         return d
 
 
@@ -477,21 +505,46 @@ def _finish(ctx, sol, good, bad, dur_g, dur_b, added):
         sol.tempo = 1.0
     if abs(sol.delay) < 0.015:
         sol.delay = 0.0
+    if added and sol.status == STATUS_VERIFIED:
+        _check_added(ctx, sol, good, bad, dur_g, dur_b, [a for a in added if (a[0].path, a[0].idx) != (bad.path, bad.idx)])
+    elif added and sol.status == STATUS_UNVERIFIED:
+        _ask_picture(ctx, sol, good, bad, dur_g, dur_b, added)
     if sol.radar:
         sol.radar.update(tempo=sol.tempo, delay=sol.delay)
-    if sol.status == STATUS_VERIFIED and added:
-        final = Model(sol.tempo, sol.delay)
-        failed = []
-        for trk, same_good in added:
-            if trk.path == bad.path and trk.idx == bad.idx:
-                continue
-            for r in verify(ctx, final, added_checks(good, trk, same_good), dur_g, dur_b, label="added").checks:
-                sol.verification.checks.append(r)
-                if not r.passed:
-                    failed.append({"track": trk.idx, "lang": trk.lang, "role": r.role, "reason": r.reason,
-                                   "median": r.median, "jumps": r.jumps, "anchors": r.measured, "total": r.total})
-        sol.verification.passed = all(c.passed for c in sol.verification.checks)
-        if failed:
-            sol.status = STATUS_UNVERIFIED
-            sol.message = {"reason": "added", "checks": failed}
     return sol
+
+
+def _check_added(ctx, sol, good, bad, dur_g, dur_b, added, own=True):
+    """Checks the added tracks with the found sync; a track that does not fit makes the whole result unverified."""
+    failed = []
+    for trk, same_good in added:
+        res, checks = judge(ctx, good, bad, trk, same_good, Model(sol.tempo, sol.delay), dur_g, dur_b, own=own, refine=sol.relation == "picture")
+        replaced(checks, res)
+        ctx.emit("added.result", **res.to_dict())
+        sol.added.append(res)
+        sol.verification.checks += checks
+        if not res.ok:
+            failed.append({"track": trk.idx, "lang": trk.lang, "verdict": res.verdict, "where": res.where, "checks": [
+                {"role": r.role, "reason": r.reason, "median": r.median, "jumps": r.jumps, "anchors": r.measured, "total": r.total}
+                for r in checks if not r.passed]})
+    sol.verification.passed = not failed
+    sol.status = STATUS_UNVERIFIED if failed else STATUS_VERIFIED
+    sol.message = {"reason": "added", "checks": failed} if failed else None
+
+
+def _ask_picture(ctx, sol, good, bad, dur_g, dur_b, added):
+    """The reference tracks of the two files do not agree (other mixes, seen: 40–140 ms apart): the picture says how the files
+    fit together, and the added tracks are then measured with its offset. The picture alone never verifies a dub."""
+    from .picture import check_picture
+    ref = sol.verification.reference
+    pic = check_picture(ctx, good.path, bad.path, Model(sol.tempo, sol.delay), dur_g, dur_b)
+    ctx.emit("verify.result", label="", check=pic.to_dict())
+    sol.verification.checks.append(pic)
+    if not pic.passed:
+        return
+    ref.replaced = True
+    sol.delay += pic.median
+    if abs(sol.delay) < 0.015:
+        sol.delay = 0.0
+    sol.relation = "picture"
+    _check_added(ctx, sol, good, bad, dur_g, dur_b, added, own=shape(ref) not in (DRIFTS, JUMPS))

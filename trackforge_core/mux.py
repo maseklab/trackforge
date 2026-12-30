@@ -68,6 +68,7 @@ class Item:
     flags: Flags = field(default_factory=Flags)
     path: str = None
     delay_ms: int = None
+    extra_ms: int = 0             # an audio track of the dub with a constant offset of its own: added to the delay of the job
 
 
 @dataclass
@@ -178,7 +179,7 @@ def _source_args(items, src, kind, sync):
     args = ["--audio-tracks" if kind == "audio" else "--subtitle-tracks", ",".join(str(i.track["mkv_id"]) for i in chosen)]
     for i in chosen:
         tid = i.track["mkv_id"]
-        args += i.flags.options(tid) + ([] if sync is None else ["--sync", f"{tid}:{sync}"])
+        args += i.flags.options(tid) + ([] if sync is None else ["--sync", f"{tid}:{sync + i.extra_ms if i.extra_ms else sync}"])
         args += ["--language", f"{tid}:{i.track['lang_raw']}"]
     return args
 
@@ -257,7 +258,7 @@ def _fill_gaps(ctx, job, stretched, tmp):
             continue
         src = i.path or (job.good if i.src == GOOD else job.dub)
         s = start_of(src, 0 if i.path else i.track["idx"])
-        move = 0 if i.src == GOOD and not i.path else job.delay_ms if i.delay_ms is None else int(i.delay_ms)
+        move = 0 if i.src == GOOD and not i.path else job.delay_ms + i.extra_ms if i.delay_ms is None else int(i.delay_ms)
         if s is None or not gap.needs(s, move):
             continue
         has = any(o is not i and o.kind == "audio" and o.track.get("lang_raw") == i.track.get("lang_raw")
@@ -306,15 +307,16 @@ def run(ctx, job):
     try:
         stretched = {}
         if job.stretch:
-            late = job.delay_ms > LIMIT_MS          # silence comes with the encoding that is done anyway
             todo = [(n, i) for n, i in enumerate(job.items) if i.src == DUB and i.kind == "audio" and not i.path]
             for k, (n, i) in enumerate(todo, 1):
                 ctx.check()
                 ctx.emit("mux.stretch", i=k, n=len(todo), idx=i.track["idx"], tempo=job.tempo)
                 path = os.path.join(tmp, f"dub_{k}.{STRETCH_CODEC}")
+                delay = job.delay_ms + i.extra_ms
+                late = delay > LIMIT_MS             # silence comes with the encoding that is done anyway
                 timeline_audio(ctx, job.dub, i.track["idx"], path, STRETCH_CODEC, STRETCH_BITRATE,
-                               extra_filter=f"atempo={job.tempo:.6f}" + (f",adelay={job.delay_ms}:all=1" if late else ""))
-                stretched[n] = (path, 0 if late else job.delay_ms)
+                               extra_filter=f"atempo={job.tempo:.6f}" + (f",adelay={delay}:all=1" if late else ""))
+                stretched[n] = (path, 0 if late else delay)
                 ctx.progress(0.7 * k / len(todo))
         job, stretched, kept = _fill_gaps(ctx, job, stretched, tmp)
         ctx.emit("mux.merge", out=job.out)

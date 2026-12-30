@@ -27,6 +27,7 @@ re-encoded.
 - **Automatic sync:** finds the delay by cross-correlating a shared audio track (or sound effects, or picture cuts).
 - **Different frame rates:** detects PAL speed-up (25 fps) against 23.976 / 24 fps and stretches the added audio.
 - **Checks its own result:** measures the finished sync across the whole movie and refuses results it cannot confirm.
+- **Repairs a dub that drifts or jumps:** an AC-3 or E-AC-3 track is put right without re-encoding, by whole frames in quiet places.
 - **Different cuts:** detects a jump in the delay (missing scene, different logo) instead of producing a wrong result.
 - **Track roles:** tells commentary and audio description tracks apart by comparing their sound with the main track,
   recognises forced and SDH subtitles and extracts forced captions from Blu-ray (PGS) and DVD subtitles without Java.

@@ -90,7 +90,7 @@ class CheckResult:
     """ok = points within the tolerance, measured = points that count (anchors: places with a clear match),
     total = places measured at all (anchors), reason = why the check failed (anchors: few_anchors, jump, inconsistent,
     drift, spread, offset), track = the checked track of the dub file (index), limits = the limits of the rule and
-    the measured drift."""
+    the measured drift. replaced = failed or unclear, but the track was verified another way (added.py)."""
     role: str
     rule: str
     passed: bool
@@ -104,6 +104,7 @@ class CheckResult:
     reason: str = None
     track: int = None
     limits: dict = field(default_factory=dict)
+    replaced: bool = False
 
     def to_dict(self):
         d = asdict(self)

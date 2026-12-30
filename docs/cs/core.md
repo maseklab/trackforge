@@ -19,7 +19,7 @@ python -m trackforge_core [volby] <příkaz> ...
   probe SOUBOR...                       stopy souborů tak, jak je čte desktopová aplikace
   roles CESTA... [--no-audio]           komentáře a zvukový popis mezi zvukovými stopami
   solve DOBRÝ DABING [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
-                [--add IDX...] [--keep-good IDX...] [--no-fps]
+                [--add IDX...] [--keep-good IDX...] [--no-fps] [--repair SLOŽKA]
                                         tempo a posun dabingu + ověření po celé délce filmu
   verify DOBRÝ DABING --tempo T --delay D [--mode classic|envelope] [--rule anchors|legacy]
                 [--add IDX...] [--keep-good IDX...]
@@ -40,6 +40,8 @@ solve / verify:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprob
                  --keep-good IDX...             stopy, které z DOBRÉHO zůstanou (stopa stejného jazyka se ověří
                                                 proti přidávané); výchozí všechny zvukové stopy DOBRÉHO
                  --no-fps                       nepoužít snímkování videí (solve)
+                 --repair SLOŽKA                přidávaná stopa AC-3 / E-AC-3, která plave nebo skáče, se bez převodu
+                                                opraví do této složky (solve)
 roles / dts:     --no-recursive                 jinak se ve složkách hledají .mkv i v podsložkách
 Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak sada nástrojů,
                                                 jinak PATH)
@@ -114,7 +116,7 @@ Model synchronizace je `t_dobrý = delay + t_dabing / tempo` (sekundy; kladný p
 | `status` | Význam |
 |---|---|
 | `verified` | ověření po celé délce filmu prošlo, stejně jako kontrola každé přidávané stopy |
-| `unverified` | ověření neprošlo: výsledek odmítnout, nebo nechat rozhodnout člověka; `message.reason` říká proč (viz níže, `added` = přidávaná stopa nesedí, neúspěšné kontroly v `message.checks`); `message.refined` = `true`, když je posun medián několika jednoznačných míst, která se shodují (lepší návrh než radar) |
+| `unverified` | ověření neprošlo: výsledek odmítnout, nebo nechat rozhodnout člověka; `message.reason` říká proč (viz níže, `added` = přidávaná stopa nesedí, `track`, `lang`, `verdict`, `where` a neúspěšné kontroly v `message.checks`); `message.refined` = `true`, když je posun medián několika jednoznačných míst, která se shodují (lepší návrh než radar) |
 | `optical_unverified` | optický režim (střihy v obraze), zvukem neověřeno |
 | `refused_cut` | skok v posunu (jiný sestřih); `message`: `offset_before`, `offset_after`, `around_pct` |
 | `refused_parts` | málo souhlasných měření; `message`: `valid`, `points` |
@@ -124,13 +126,28 @@ Dále `tempo`, `delay`, `drift`, `source` (`prescan` = standardní převod sním
 `verification`, `radar` (`all`, `valid`, `win_sec`, `points`, `kind`, `cut_suspect`), `durations`, `pair` (`good`,
 `bad`, `lang`, `lang_bad`), `rule`, `fps` (`good`, `bad` nebo `null`) a `added[]` (`idx`, `lang`, `same_lang_good`).
 
+`relation` říká, podle čeho jsou soubory srovnané: `sound` (zvuk) nebo `picture` (obraz, viz *Přidávaný dabing*). `added_tracks[]` je to,
+co se ví o každé přidávané stopě:
+
+| Pole | Význam |
+|---|---|
+| `track`, `lang`, `ok` | index ffprobe v souboru s dabingem, jazyk, zda se smí použít |
+| `verdict` | `fits` (sedí), `offset` (stálý posun), `drifts` (plave), `jumps` (skáče), `contradiction` (rozpor), `unmeasurable` (nejde změřit) |
+| `via` | `direct` = změřeno proti kvalitnímu filmu, `dub_file` = přes originál z jejího souboru |
+| `extra` | sekundy, které se u téhle stopy přičtou k `delay` |
+| `where` | proti čemu je vidět plavání nebo skok: `good` (kvalitní film), nebo `own` (originál z jejího souboru) |
+| `repaired`, `path`, `delay_ms` | opravená stopa a její posun ve filmu (místo `delay` a `extra`) |
+| `inserted`, `dropped`, `edits[]`, `share` | vložené tiché a vynechané rámce, místa (`t`, `frames`, `level` v dB), podíl míst do 40 ms po opravě |
+| `repair_error`, `repair_detail` | proč se neopravila: `format`, `tempo`, `few_places`, `hole`, `cut`, `too_many`, `read_error`, `frames`, `check`, `tool` |
+
 `verification` (`verify` ho vrací přímo): `passed` a `checks[]`:
 
 | Pole | Význam |
 |---|---|
-| `role` | `reference` = dvojice, na které se synchronizace měřila; `added` = přidávaná stopa proti referenční stopě kvalitního souboru; `dub_vs_dub` = proti stopě stejného jazyka, která z kvalitního souboru zůstane |
-| `rule` | `anchors`, `anchors_added` nebo `legacy` |
-| `passed`, `reason` | proč neprošlo: `few_anchors`, `jump`, `inconsistent`, `drift`, `spread`, `offset` (viz Měření) |
+| `role` | `reference` = dvojice, na které se synchronizace měřila; `added` = přidávaná stopa proti referenční stopě kvalitního souboru; `dub_vs_dub` = proti stopě stejného jazyka, která z kvalitního souboru zůstane; `added_vs_bad_ref` = proti originálu z jejího souboru; `picture` = obraz obou souborů |
+| `rule` | `anchors`, `anchors_added`, `anchors_own`, `picture` nebo `legacy` |
+| `passed`, `reason` | proč neprošlo: `few_anchors`, `jump`, `inconsistent`, `drift`, `spread`, `offset` (viz Měření); u obrazu `no_picture`, `few_places`, `picture_differs` |
+| `replaced` | `true` = neprošla nebo nic neřekla, ale stopa se ověřila jinak |
 | `ok`, `measured`, `total` | jednoznačná místa, která se shodují / jednoznačná místa / změřená místa (`legacy`: body v toleranci / změřené body) |
 | `median`, `tol` | medián odchylky od modelu u míst, která se shodují (s), tolerance kolem něj |
 | `jumps[]` | `pct`, `t`, `before`, `after`, `size` (s), `n_before`, `n_after`, `consistent` (obě části se uvnitř shodují) |
@@ -140,7 +157,8 @@ Dále `tempo`, `delay`, `drift`, `source` (`prescan` = standardní převod sním
 
 Události (`events[]`, pole `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
 `prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (u přidávaných stop
-s popiskem `added`), `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`,
+s popiskem `added`, `corrected` s přičteným posunem, `repaired`), `added.result`, `picture.start`, `repair.start`, `repair.read`,
+`repair.curve`, `repair.check`, `repair.result`, `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`,
 `tempo.same_fps`, `tempo.candidates`, `tempo.nonstandard`, `tempo.fallback_1to1`, `candidate`, `solve.chosen`.
 Desktopová aplikace z přesně těchto událostí skládá svůj log.
 
@@ -243,6 +261,7 @@ job = mux.Job(good="dobry.mkv", dub="dabing.mkv", out="film.mkv", video_ids=stop
               items=[mux.Item(mux.GOOD, "audio", stopy_dobry["audio"][0]),
                      mux.Item(mux.DUB, "audio", stopy_dabing["audio"][0], mux.Flags(default=False, name="Čeština")),
                      mux.Item(2, "subs", {"lang_raw": "cze"}, path="film.srt", delay_ms=0)])
+sol.apply(job.items)      # vlastní posuny a opravené stopy dabingu (od 0.35.0-dev.9; opravuje repair.repair_added)
 mux.run(ctx, job)
 fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film.mkv")   # t: z fallback.candidates
 ```
@@ -328,3 +347,25 @@ a na konci), stejná místa se změří ještě okny po 60 s a počítá se jedn
 neprojde žádný kandidát tempa, návrhem zůstane 1:1 – nikdy jiné tempo. Převod snímkování, který 0. fáze našla, ale
 nepotvrdila, zůstane návrhem, když ani radar nic neověří. Každá stopa přidávaná z dabingu se ověří, až projde
 referenční dvojice; když některá nesedí, výsledek je `unverified`.
+
+### Přidávaný dabing (od 0.35.0-dev.9)
+
+Přímé měření přidávané stopy proti kvalitnímu filmu rozhoduje vždy, když říká něco jednoznačného. Teprve potom přijdou na řadu
+další cesty:
+
+1. **Jiný mix originálu.** Když má kvalitní film jiný mix, nemá s ním přidávaný dabing skoro nic společného. Dabing se pak měří proti
+   referenční stopě svého souboru (pravidlo `anchors_own`: aspoň 6 jednoznačných míst ve všech třetinách filmu). O souborech už se
+   ví, že k sobě sedí, takže dabing → originál z jeho souboru → kvalitní film. Dabing, který už tam plave nebo skáče, neprojde.
+   Neprojde ani takový, u kterého se pár jednoznačných míst proti kvalitnímu filmu shodne na jiném posunu.
+2. **Stejný posun po celém filmu.** Když se jednoznačná místa ve všech třetinách filmu shodují, patří posun k této jedné stopě
+   (`extra`). Stopa se s ním změří znovu. Titulkům a ostatním stopám zůstane společný posun.
+3. **Rozhodčí je obraz.** Když se referenční stopy obou souborů neshodují, porovná se obraz na 8 místech po 6 s (když to nestačí, na
+   dalších 8): bez černých pruhů, náhledy 32×18 v šedi se srovnaným jasem a kontrastem. Aspoň 4 jednoznačná místa v obou půlkách
+   filmu se musí shodnout na snímek přesně. Obraz říká jen to, jak k sobě sedí soubory; dabing se vždy měří ještě zvukem
+   a přičte se mu i malý posun, který proti kvalitnímu filmu má (od 15 ms).
+
+**Oprava bez převodu.** Dabing, který plave nebo skáče, jde opravit, když je v AC-3 nebo E-AC-3 bez Atmosu a nemění se mu tempo. Obě stopy
+se jednou dekódují od začátku do konce a posun se změří v úsecích po 16 s každé 4 s. V tichých místech se pak vynechají celé rámce
+(32 ms), nebo se vloží tiché; skok se srovná tam, kde nastal. Všechny ostatní rámce zůstanou, jak byly. Hotová stopa se znovu
+změří po celém filmu: aspoň 90 % míst do 40 ms, jinak se nepoužije. Skok nad 1 s je jiný sestřih a neopravuje se; chybějící
+scény se nedoplňují.

@@ -111,7 +111,8 @@ def near(a, b, tol=0.012):
 
 def solution(tempo, delay, drift):
     return SimpleNamespace(radar={"all": [], "valid": [], "win_sec": 0}, source="radar", status="verified", message={},
-                           verification=SimpleNamespace(passed=True), tempo=tempo, delay=delay, drift=drift)
+                           verification=SimpleNamespace(passed=True), tempo=tempo, delay=delay, drift=drift, added=[],
+                           apply=lambda items: None, verified_by=lambda: "")
 
 
 class Sel(list):
