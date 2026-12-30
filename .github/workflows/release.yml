@@ -1,0 +1,57 @@
+name: Release
+
+# A tag v* made by scripts/release.py becomes a release on GitHub, with the section of CHANGELOG.md as its text.
+# The release appears only after the tests of the same commit passed on main; when they fail, there is no release.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release on GitHub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Version check
+        run: |
+          python3 scripts/bump_version.py --check
+          test "v$(cat VERSION)" = "$TAG" || { echo "::error::VERSION is $(cat VERSION), the tag is $TAG"; exit 1; }
+
+      - name: Text of the release
+        run: python3 scripts/release_notes.py "$TAG" > release_notes.md
+
+      - name: Wait for the tests of this commit on main
+        run: |
+          for i in $(seq 1 110); do
+            state=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow tests.yml --branch main --commit "$GITHUB_SHA" --limit 1 \
+                    --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"' || true)
+            case "$state" in
+              "completed success") echo "Tests passed."; exit 0 ;;
+              completed*) echo "::error::Tests on main ended with: $state - no release"; exit 1 ;;
+            esac
+            echo "waiting for the tests on main ($i/110): ${state:-not started}"
+            sleep 60
+          done
+          echo "::error::The tests on main did not end in time - no release"
+          exit 1
+
+      - name: Publish
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release_notes.md
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "TrackForge $TAG" --notes-file release_notes.md
+          fi

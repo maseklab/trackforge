@@ -6,7 +6,17 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/maseklab/trackforge/actions/workflows/tests.yml"><img src="https://github.com/maseklab/trackforge/actions/workflows/tests.yml/badge.svg?branch=main" alt="Testy"></a>
+  <a href="https://github.com/maseklab/trackforge/releases/latest"><img src="docs/badges/release.svg" alt="Poslední vydání"></a>
+  <a href="#instalace"><img src="docs/badges/platforms.svg" alt="Platformy: Windows, Linux"></a>
+  <a href="THIRD-PARTY-NOTICES.md"><img src="docs/badges/tools.svg" alt="Verze nástrojů"></a>
+  <a href="LICENSE"><img src="docs/badges/license.svg" alt="Licence MIT"></a>
+  <a href="https://ko-fi.com/maseklab"><img src="docs/badges/kofi-cs.svg" alt="Ko-fi"></a>
+</p>
+
+<p align="center">
   <a href="README.md">English</a> · <b>Česky</b> ·
+  <a href="#instalace">Instalace</a> ·
   <a href="docs/cs/tags.md">Tagy MKV</a> ·
   <a href="docs/cs/core.md">Jádro a příkazová řádka</a> ·
   <a href="CHANGELOG.md">Historie změn</a>
@@ -14,8 +24,8 @@
 
 ---
 
-> **Stav:** začátek vývoje (`0.35.0-dev`). Zatím nic není vydané. Funkční nástroj je dnes desktopová aplikace ve složce
-> [`legacy/`](legacy/), TrackForge z ní vzniká postupně.
+> **Stav:** program je desktopová aplikace pro Windows ([`legacy/`](legacy/)) a příkazová řádka. Okno je zatím **jen česky**,
+> příkazová řádka umí česky i anglicky. Dalším velkým krokem je webové rozhraní v obou jazycích.
 
 ## Co je TrackForge?
 
@@ -46,7 +56,26 @@ stopy. Obraz ani původní stopy se znovu nepřevádějí.
 ## Jak to vzniklo
 
 TrackForge vyrostl z *MKV Master Suite*, mého vlastního nástroje na přidávání českého dabingu k filmům. Jeho verze 35
-prošla revizí, opravami a přejmenováním; čísla verzí na ni navazují, takže první vydání TrackForge bude **0.35.0**.
+prošla revizí, opravami a přejmenováním; čísla verzí na ni navazují, takže první vydání TrackForge je **0.35.0**.
+
+## Instalace
+
+1. Nainstalujte **[Python](https://www.python.org/downloads/) 3.10 nebo novější** a v instalátoru zaškrtněte *Add python.exe to PATH*.
+2. Z [posledního vydání](https://github.com/maseklab/trackforge/releases/latest) stáhněte **Source code (zip)** a rozbalte ho.
+3. V rozbalené složce otevřete terminál (pravé tlačítko → *Otevřít v Terminálu*) a spusťte:
+
+   ```
+   python -m pip install -r requirements.txt
+   python legacy/TrackForge.py
+   ```
+
+4. Při prvním spuštění si aplikace stáhne své nástroje (FFmpeg a MKVToolNix, asi 50 MB). Pak v první záložce vyberte film
+   s kvalitním obrazem a film s dabingem.
+
+**Aktualizace:** nové vydání rozbalte do nové složky a zkopírujte do ní své nastavení `legacy/trackforge_config.json`.
+
+Na Linuxu nainstalujte i Tkinter (`sudo apt install python3-tk`); okno je dělané pro Windows, příkazová řádka funguje na obou
+stejně: `python -m trackforge_core --help`.
 
 ## Požadavky
 
@@ -61,8 +90,6 @@ FFmpeg a MKVToolNix nemusíte instalovat: desktopová aplikace si při prvním s
 (asi 50 MB, jednou pro každou sadu; Windows x64, Linux x64 a ARM64). Každá verze TrackForge používá jednu přesně danou
 sadu, takže výsledky jsou všude stejné. Stahování jde vypnout, sadu jde načíst ze souboru a místo ní jde použít i vlastní
 FFmpeg a MKVToolNix (záložka Cesty a Nastavení).
-
-Desktopová aplikace je dělaná pro Windows.
 
 ## Dokumentace
 

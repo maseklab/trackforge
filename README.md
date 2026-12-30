@@ -6,7 +6,17 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/maseklab/trackforge/actions/workflows/tests.yml"><img src="https://github.com/maseklab/trackforge/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://github.com/maseklab/trackforge/releases/latest"><img src="docs/badges/release.svg" alt="Latest release"></a>
+  <a href="#installation"><img src="docs/badges/platforms.svg" alt="Platforms: Windows, Linux"></a>
+  <a href="THIRD-PARTY-NOTICES.md"><img src="docs/badges/tools.svg" alt="Tool versions"></a>
+  <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT License"></a>
+  <a href="https://ko-fi.com/maseklab"><img src="docs/badges/kofi.svg" alt="Ko-fi"></a>
+</p>
+
+<p align="center">
   <b>English</b> · <a href="README.cs.md">Česky</a> ·
+  <a href="#installation">Installation</a> ·
   <a href="docs/tags.md">MKV tags</a> ·
   <a href="docs/core.md">Core &amp; command line</a> ·
   <a href="CHANGELOG.md">Changelog</a>
@@ -14,8 +24,8 @@
 
 ---
 
-> **Status:** early development (`0.35.0-dev`). Nothing is released yet. The working tool today is the desktop app in
-> [`legacy/`](legacy/); TrackForge is being built from it step by step.
+> **Status:** the program is a desktop app for Windows ([`legacy/`](legacy/)) and a command line. The window is in **Czech
+> only** for now; the command line speaks English and Czech. A web interface in both languages is the next big step.
 
 ## What is TrackForge?
 
@@ -47,7 +57,26 @@ re-encoded.
 ## How it started
 
 TrackForge grew out of *MKV Master Suite*, my own tool for adding Czech dubs to movies. Its version 35 was reviewed,
-fixed and renamed; the version numbers continue from it, so the first TrackForge release will be **0.35.0**.
+fixed and renamed; the version numbers continue from it, so the first TrackForge release is **0.35.0**.
+
+## Installation
+
+1. Install **[Python](https://www.python.org/downloads/) 3.10 or newer** and tick *Add python.exe to PATH* in the installer.
+2. Download **Source code (zip)** from the [latest release](https://github.com/maseklab/trackforge/releases/latest) and extract it.
+3. Open a terminal in the extracted folder (right click → *Open in Terminal*) and run:
+
+   ```
+   python -m pip install -r requirements.txt
+   python legacy/TrackForge.py
+   ```
+
+4. On the first start the app downloads its tools (FFmpeg and MKVToolNix, about 50 MB). Then pick the film with the good
+   picture and the one with the dub in the first tab.
+
+**Update:** extract the new release into a new folder and copy your settings, `legacy/trackforge_config.json`, into it.
+
+On Linux install Tkinter as well (`sudo apt install python3-tk`); the window is made for Windows, the command line works
+the same on both: `python -m trackforge_core --help`.
 
 ## Requirements
 
@@ -62,8 +91,6 @@ You do not have to install FFmpeg and MKVToolNix: the desktop app downloads its 
 50 MB, once for every set; Windows x64, Linux x64 and ARM64). Every version of TrackForge uses one exact set, so the
 results are the same everywhere. The download can be switched off, the set can be loaded from a file, and your own
 FFmpeg and MKVToolNix can be used instead (Settings tab).
-
-The desktop app is made for Windows.
 
 ## Documentation
 

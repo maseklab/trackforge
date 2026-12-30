@@ -17,7 +17,7 @@ Synchronizuje pouze místa, kde verze zůstat musí:
   - __version__ v trackforge_core/__init__.py (jádro má verzi v sobě – HB Cluster ho kopíruje bez souboru VERSION
     a podle ní pozná, kterou kopii má)
 Kontroluje navíc, že se do programu nevrátil pevný literál APP_VERSION = "…" a že CHANGELOG.md má sekci
-verze X.Y.Z, ke které vývoj směřuje. Zachovává konce řádků (CRLF / LF) i BOM.
+verze X.Y.Z, ke které vývoj směřuje, a odznaky v docs/badges (scripts/badges.py). Zachovává konce řádků (CRLF / LF) i BOM.
 Stejný postup jako scripts/bump_version.py v HB Clusteru.
 """
 import re
@@ -125,6 +125,10 @@ def main(argv: list) -> int:
             print("  [-] Beze změny (verze už je všude nastavená).")
     problems += check_no_literals()
     problems += check_changelog(ver)
+    if check_only:                      # při povýšení na vydání se odznak release mění až potom (scripts/release.py)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import badges
+        problems += badges.check(ver)
     if problems:
         print("[!] Nalezené problémy:")
         for p in problems:

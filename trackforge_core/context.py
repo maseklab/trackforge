@@ -91,6 +91,12 @@ def ok_codes_for(cmd):
     return (0, 1) if exe.startswith("mkv") else (0,)
 
 
+def writes_in_place(cmd):
+    """mkvpropedit rewrites the header inside of a finished film. Stopped in the middle it could leave the film damaged, so it
+    is never stopped: it takes a moment and a cancellation waits for it (HB-004)."""
+    return os.path.splitext(os.path.basename(str(cmd[0])))[0].lower() == "mkvpropedit"
+
+
 class Ctx:
     """What one run of the core gets from its caller.
 
@@ -198,7 +204,7 @@ class Ctx:
 
     # --- running tools ------------------------------------------------------------------------------
     def run(self, cmd, text=True, ok_codes=None, timeout=None, cwd=None, tick=None):
-        """Runs a tool like the desktop app's run_cancellable: cancel kills it, a bad return code raises ToolError.
+        """Runs a tool: cancel kills it (but see writes_in_place), a bad return code raises ToolError.
         Returns stdout (str when text=True, else bytes). tick: called about twice a second while the tool runs."""
         self.check()
         kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags, cwd=cwd,
@@ -206,12 +212,14 @@ class Ctx:
         if text:
             kw.update(text=True, encoding="utf-8", errors="ignore")
         proc = subprocess.Popen(cmd, **kw)
+        whole = writes_in_place(cmd)
         with self._lock:
-            self._procs.add(proc)
+            if not whole:
+                self._procs.add(proc)
         started = time.time()
         try:
             while True:
-                if self.cancelled():
+                if not whole and self.cancelled():
                     _stop(proc)
                     proc.communicate()
                     raise Cancelled()
@@ -267,12 +275,14 @@ class Ctx:
         self.check()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags,
                                 cwd=cwd, **_own_group())
+        whole = writes_in_place(cmd)
         with self._lock:
-            self._procs.add(proc)
+            if not whole:
+                self._procs.add(proc)
         started = time.time()
         try:
             while True:
-                if self.cancelled():
+                if not whole and self.cancelled():
                     _stop(proc)
                     proc.communicate()
                     raise Cancelled()

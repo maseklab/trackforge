@@ -65,7 +65,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.10"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.11"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -545,7 +545,6 @@ class TrackForgeApp:
         self.root.minsize(1050, 840)
 
         self.cancel_flag = False
-        self.current_proc = None
         self.last_radar_debug = None
 
         # --- Cesty k nástrojům, které se právě používají (sada TrackForge, nebo vlastní – viz tools_apply) ---
@@ -900,36 +899,11 @@ class TrackForgeApp:
         self.root.after(0, _append)
 
     def run_cancellable(self, cmd):
-        if self.cancel_flag:
-            raise CancelException()
-        self.current_proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding='utf-8', errors='ignore', creationflags=CREATE_NO_WINDOW
-        )
-        while True:
-            if self.cancel_flag:
-                self.current_proc.kill()
-                raise CancelException()
-            try:
-                out, err = self.current_proc.communicate(timeout=0.4)
-                break
-            except subprocess.TimeoutExpired:
-                pass
-        # MKVToolNix vrací 1 = varování (výsledek je v pořádku). FFmpeg a ostatní vrací 1 = CHYBA.
-        exe_name = os.path.basename(str(cmd[0])).lower()
-        ok_codes = (0, 1) if exe_name.startswith("mkv") else (0,)
-        if self.current_proc.returncode not in ok_codes and not self.cancel_flag:
-            error_msg = err.strip() if err.strip() else out.strip()
-            raise Exception(f"Proces selhal s kódem {self.current_proc.returncode}:\n{error_msg[-500:]}")
-        return out
+        """Spustí nástroj, Storno ho ukončí. mkvpropedit se vždy nechá dokončit (jádro, writes_in_place): zapisuje rovnou do filmu."""
+        return self.core_mux(lambda ctx: ctx.run(cmd))
 
     def cancel_sync(self):
         self.cancel_flag = True
-        if self.current_proc:
-            try:
-                self.current_proc.kill()
-            except Exception:
-                pass
         self.btn_global_cancel.config(state="disabled")
 
     # =========================================================================

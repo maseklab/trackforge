@@ -9,13 +9,14 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import t14_mux as t14
 from tfcheck import REPO, Checker, Var, args, ensure_clean_media, ref_mux_legacy
 
 from trackforge_core import clean, tags
-from trackforge_core.context import Cancelled, Ctx, Tools
+from trackforge_core.context import Cancelled, Ctx, ToolError, Tools
 
 LOG_SAME = [(re.compile(r"_SYNC_DATE=[^,\s]+"), "_SYNC_DATE=*"),
             # dev.5 wrote two lines about the cover picture, the new app one
@@ -191,6 +192,40 @@ def main():
     c.check("C3 nothing to remove = nothing is written", clean.drop_tracks(Ctx(), f) is None and state(f) == before)
     c.check("C4 a file that is not MKV: not readable, no exception", clean.clean(Ctx(), os.path.join(d, "ch.txt")).readable is False
             and clean.check(Ctx(), os.path.join(d, "ch.txt")).problem == "missing")
+    # HB-004: mkvpropedit writes inside of the film, so a cancellation waits until it ends
+    script = os.path.join(outd, "slow_header.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write("import os, subprocess, sys, time\nm = os.environ.get('TF_MARK') or sys.argv[1]\nopen(m + '.started', 'w').close()\ntime.sleep(2)\n"
+                 "code = subprocess.call([os.environ['TF_REAL']] + sys.argv[1:]) if os.environ.get('TF_REAL') else 0\n"
+                 "open(m + '.finished', 'w').close()\nsys.exit(code)\n")
+    for tool, whole in (("mkvpropedit", True), ("mkvmerge", False)):
+        exe = os.path.join(outd, "bin", tool + (".cmd" if os.name == "nt" else ""))
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        with open(exe, "w", encoding="utf-8") as fh:
+            fh.write(f'@"{sys.executable}" "{script}" %*\n' if os.name == "nt" else f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        os.chmod(exe, 0o755)
+        for how in ("run", "run_raw", "kill_all"):
+            mark = os.path.join(outd, f"{tool}_{how}")
+            ctx, err = Ctx(cancel=(lambda m=mark: os.path.exists(m + ".started")) if how != "kill_all" else None), None
+            if how == "kill_all":
+                threading.Timer(1.0, ctx.kill_all).start()
+            try:
+                getattr(ctx, how if how != "kill_all" else "run")([exe, mark])
+            except (Cancelled, ToolError) as e:
+                err = e
+            time.sleep(0.2)
+            done = os.path.exists(mark + ".finished")
+            if whole or os.name != "nt":                   # on Windows .cmd is a shell of its own, its child runs on
+                c.check(f"C8 stopped by {how}: {tool} " + ("ends its work first" if whole else "is stopped at once"),
+                        done == whole and (err is None) == whole, f"{done} {err!r}")
+    mark, exe = os.path.join(outd, "real"), os.path.join(outd, "bin", "mkvpropedit" + (".cmd" if os.name == "nt" else ""))
+    os.environ.update(TF_MARK=mark, TF_REAL=shutil.which("mkvpropedit"))
+    try:
+        r = clean.clean(Ctx(tools=Tools.find(mkvpropedit=exe), cancel=lambda: os.path.exists(mark + ".started")), f)
+    finally:
+        del os.environ["TF_MARK"], os.environ["TF_REAL"]
+    c.check("C9 cancelled while the header is written: the film is whole and clean", r.changed and not r.error and os.path.exists(mark + ".finished")
+            and len(state(f)) and not clean.clean(Ctx(), f).changed, str(r))
     if os.name == "posix":
         slow = os.path.join(outd, "mkvextract")
         with open(slow, "w", encoding="utf-8") as fh:
