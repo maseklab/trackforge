@@ -236,6 +236,31 @@ class Ctx:
             raise ToolError(proc.returncode, err, out)
         return out
 
+    def run_lines(self, cmd, on_line):
+        """Runs a tool and gives every line it writes (also those ended by a carriage return) to on_line at once – for tools that
+        report their progress that way. Cancellable; returns the return code and judges nothing."""
+        self.check()
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                creationflags=self.creationflags, **_own_group())
+        with self._lock:
+            self._procs.add(proc)
+        buf = b""
+        try:
+            for ch in iter(lambda: proc.stdout.read1(4096), b""):
+                parts = re.split(rb"[\r\n]", buf + ch)
+                buf = parts.pop()
+                for ln in parts:
+                    if ln:
+                        self._tick(lambda: on_line(ln.decode("utf-8", "ignore")))
+                if self.cancelled():
+                    _stop(proc)
+                    raise Cancelled()
+            return proc.wait()
+        finally:
+            proc.stdout.close()
+            with self._lock:
+                self._procs.discard(proc)
+
     def run_raw(self, cmd, timeout=None, cwd=None, tick=None):
         """Like subprocess.run(capture_output=True), but cancellable. Returns (returncode, stdout bytes, stderr bytes)
         and never raises ToolError – for callers that judge the result themselves (as the desktop app did)."""

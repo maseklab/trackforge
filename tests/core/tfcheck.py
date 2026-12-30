@@ -77,17 +77,27 @@ def ref_legacy(a):
     return out
 
 
+SUBS_REF_COMMIT = "bc8f507"  # 0.35.0-dev.8 – its code for subtitles is the same as in dev.9, the last app that had it
 MUX_REF_COMMIT = "986b222"   # 0.35.0-dev.5 – the last desktop app that put the film together itself
 
 
 def ref_mux_legacy(a):
     """Path of the desktop app 0.35.0-dev.5 (putting the film together; it uses the core of the tested tree)."""
-    given = os.environ.get("TF_REF_MUX")
+    return _old_app(a, "TF_REF_MUX", MUX_REF_COMMIT, "0.35.0-dev.5")
+
+
+def ref_subs_legacy(a):
+    """Path of the desktop app 0.35.0-dev.8 – the last one but one with its own code for subtitles."""
+    return _old_app(a, "TF_REF_SUBS", SUBS_REF_COMMIT, "0.35.0-dev.8")
+
+
+def _old_app(a, env, commit, version):
+    given = os.environ.get(env)
     if given and os.path.exists(given):
         return given
-    out = os.path.join(a.work, "TrackForge_0.35.0-dev.5.py")
+    out = os.path.join(a.work, f"TrackForge_{version}.py")
     if not os.path.exists(out):
-        r = subprocess.run(["git", "-C", REPO, "show", f"{MUX_REF_COMMIT}:legacy/TrackForge.py"], capture_output=True,
+        r = subprocess.run(["git", "-C", REPO, "show", f"{commit}:legacy/TrackForge.py"], capture_output=True,
                            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
         if r.returncode != 0 or not r.stdout:
             return None
@@ -219,6 +229,14 @@ def ensure_dub_media(work):
     d = os.path.join(work, "dub")
     if not os.path.exists(os.path.join(d, "d_wobble.mkv")) or _media_version(d) != "1":
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_dub_media.py"), d], check=True, env=media_env())
+    return d
+
+
+def ensure_subs_media(work):
+    """Small films of make_subs_media.py (subtitles of every kind)."""
+    d = os.path.join(work, "subs")
+    if not os.path.exists(os.path.join(d, "pgs_none.mkv")) or _media_version(d) != "1":
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_subs_media.py"), d], check=True, env=media_env())
     return d
 
 

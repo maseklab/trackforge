@@ -19,6 +19,7 @@ python -m trackforge_core [options] <command> ...
 
   probe FILE...                         tracks of files as the desktop app reads them
   roles PATH... [--no-audio]            commentary and audio description among the audio tracks
+  subs PATH...                          forced, SDH and commentary among the subtitles, forced captions inside PGS (reads whole files)
   solve GOOD BAD [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
                 [--add IDX...] [--keep-good IDX...] [--no-fps] [--repair DIR]
                                         tempo and delay of a dub + verification over the whole film
@@ -43,7 +44,7 @@ solve / verify:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe index)
                  --no-fps                       do not use the frame rates of the videos (solve)
                  --repair DIR                   an added AC-3 / E-AC-3 track that drifts or jumps is repaired without
                                                 a loss into this folder (solve)
-roles / dts:     --no-recursive                 folders are otherwise searched for .mkv recursively
+roles / subs / dts: --no-recursive                 folders are otherwise searched for .mkv recursively
 Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool paths (otherwise the tool set,
                                                 otherwise PATH)
                  --tools auto|set|path          which tools: the set when it is installed, only the set, never the set
@@ -107,6 +108,20 @@ or the variable `TRACKFORGE_TOOLS_DIR`. Without internet, copy the archive `tf-t
 | `audio_reason` | `main_of_language`, `audio_same`, `audio_ad`, `audio_commentary`, `audio_other`, `audio_failed` |
 | `metrics` | `match` (% of 100 ms frames that sound like the main track), `extra` (% with extra speech), `lag_ms`, `points` |
 | `text` | the same as one sentence in `--lang` |
+
+### `subs` (since 0.35.0-dev.10)
+
+`files[]`: `path` and `tracks[]` with `idx`, `mkv_id`, `lang`, `codec`, `title`, the labels `forced`, `sdh`, `comment` and:
+
+| Field | Values |
+|---|---|
+| `role` / `label` | `full`, `forced`, `sdh`, `commentary`, `unknown` / role by the label, or `null` |
+| `confidence` | `certain`, `high`, `medium`, `label` (only by the label), `none` |
+| `mismatch` | the label says something else, or a special track has no label |
+| `n`, `n_forced` | captions, captions with the forced flag (PGS, VobSub) |
+| `forced` | `none`, `some`, `all`, `unknown`, for text subtitles empty |
+| `extractable` | only some captions are forced: they can be taken out into a track of their own |
+| `why`, `note`, `text`, `forced_text` | the reason as a code with numbers, how the label fits, both as sentences in `--lang` |
 
 ### `solve` and `verify`
 
@@ -301,6 +316,24 @@ put in place.
 Since 0.35.0-dev.8 the film is read once for the check and for all `join` tracks, once by mkvmerge and the result once
 (`encode` and an added AC-3 read it again). While it is being written the result is called `_gap_tmp_….part`. Events: `gap.start`, `gap.read`, `gap.fill`,
 `gap.merge`, `gap.check`, `gap.done`; `gap.join_failed` and `gap.copy_failed` are warnings.
+
+### Subtitles (since 0.35.0-dev.10)
+
+`trackforge_core.subs` finds out what the subtitle tracks are and takes forced captions out of PGS and VobSub
+(`filter_forced`), without Java. `trackforge_core.subs_fix` changes a finished film; every function returns a `Result`
+(`status` `nothing`, `unchanged`, `changed` or `failed`, `reason`, `removed`, `added`) and is not in the command line:
+
+| Function | What |
+|---|---|
+| `ass_to_srt` | ASS / SSA → clean SRT in the same place of the film; an ASS whose SRT the film has already is only removed |
+| `dedup` | removes tracks of one language with the same words (text), or the same number and size of packets (pictures) |
+| `drop_empty` | removes tracks without words or packets |
+| `add_forced` | adds a forced track taken out of the Czech PGS, unless the film has one |
+
+The film is replaced only by a new file with exactly the tracks it should have (`check_streams`). A track that cannot be read stays.
+Events: `subs.duplicate`, `subs.unreadable`, `subs.empty`, `subs.full`, `subs.ass_found`, `subs.ass_failed`, `subs.ass_empty`,
+`subs.ass_known`, `subs.ass_converted`, `subs.forced_found`, `subs.forced_try`, `subs.forced_unread`, `subs.forced_reader`,
+`subs.forced_count`, `subs.forced_none`.
 
 ### Cleaning, conventions and tags (since 0.35.0-dev.6)
 

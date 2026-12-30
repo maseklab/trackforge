@@ -2,6 +2,7 @@
 
   python -m trackforge_core probe FILE...
   python -m trackforge_core roles PATH... [--no-audio] [--no-recursive]
+  python -m trackforge_core subs PATH... [--no-recursive]
   python -m trackforge_core solve GOOD BAD [--ref-good IDX --ref-bad IDX] [--points 10] [--mode classic|envelope|optical]
                                  [--rule anchors|legacy] [--add IDX ...] [--keep-good IDX ...] [--no-fps]
   python -m trackforge_core verify GOOD BAD --tempo T --delay D [--ref-good IDX --ref-bad IDX] [--mode classic|envelope]
@@ -155,6 +156,26 @@ def cmd_roles(args, ctx):
                       "note": None if len(tracks) >= 2 else "fewer_than_two_audio_tracks"})
     out = _base("roles")
     out["files"] = files
+    return out
+
+
+def cmd_subs(args, ctx):
+    from .dts import list_media
+    from .subs import scan_file
+    from .texts import subs_confidence_text, subs_forced_text, subs_reason_text, subs_role_text
+    out = _base("subs")
+    out["files"] = []
+    paths = list_media(args.paths, recursive=not args.no_recursive)
+    for n, f in enumerate(paths):
+        with ctx.span(n / len(paths), (n + 1) / len(paths)):
+            tracks, res = scan_file(ctx, f)
+        items = []
+        for t in tracks:
+            r = res[t["idx"]]
+            r.pop("file")                                  # it was in a temporary folder
+            text = f"{subs_role_text(r['role'], args.lang)} ({subs_confidence_text(r['confidence'], args.lang)}): {subs_reason_text(r, args.lang)}"
+            items.append(dict(t, **r, text=text, forced_text=subs_forced_text(r, args.lang)))
+        out["files"].append({"path": f, "tracks": items})
     return out
 
 
@@ -331,6 +352,10 @@ def build_parser():
     p.add_argument("--no-audio", action="store_true", help="by labels only, without listening (fast)")
     p.add_argument("--no-recursive", action="store_true")
 
+    p = sub.add_parser("subs", help="forced, SDH and commentary among subtitle tracks, forced captions inside PGS (reads whole files)")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--no-recursive", action="store_true")
+
     for name, hlp in (("solve", "tempo and delay of a dub + verification (writes nothing)"),
                       ("verify", "verification of a given tempo and delay over the whole film")):
         p = sub.add_parser(name, help=hlp)
@@ -413,7 +438,7 @@ def main(argv=None):
         res.update(ok=False, error={"code": "not_found", "message": "; ".join(missing)})
         _out(res, args)
         return 1
-    handlers = {"probe": cmd_probe, "roles": cmd_roles, "solve": cmd_solve, "verify": cmd_verify, "dts": cmd_dts,
+    handlers = {"probe": cmd_probe, "roles": cmd_roles, "subs": cmd_subs, "solve": cmd_solve, "verify": cmd_verify, "dts": cmd_dts,
                 "gap": cmd_gap}
     try:
         if args.cmd == "tools":

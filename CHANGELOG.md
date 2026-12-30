@@ -53,6 +53,7 @@ project uses Semantic Versioning.
 - Sync: a dub is verified also when the good film has another mix of the original – it is then checked against the original of its own file. When the sound of the two files does not agree at all, the picture is compared (also with different black bars or HDR against SDR). A dub that drifts or jumps never passes this way.
 - Sync: a dub with the same offset in the whole film gets this offset added and is measured again, instead of being refused.
 - Sync: an AC-3 or E-AC-3 dub that drifts or jumps is repaired without encoding: whole frames are left out or silent ones put in, in quiet places, and the finished track is measured again over the whole film. A jump over 1 s (another cut) is still refused.
+- Subtitles run in the shared core too: recognition of forced, SDH and commentary tracks, forced captions from PGS and DVD subtitles, ASS → SRT, removal of duplicate and empty tracks. The results are the same as before; new is the command `python -m trackforge_core subs` (reads only).
 - The log says plainly whether the dub drifts, jumps or only cannot be measured, and the tag `AUDIO_SYNC_METHOD` says how it was verified.
 
 ### Changed
@@ -69,6 +70,7 @@ project uses Semantic Versioning.
 - Batch: a dub file without an audio track in the wanted language is reported as an error instead of giving an output without the dub.
 
 ### Fixed (compared to MKV Master Suite v35)
+- Subtitles: an empty PGS or DVD track is found and removed (it never was), drawings in ASS are no longer left in the SRT as text like "m 0 0 l 100 0", and after a change of the subtitles the film is replaced only when the new file has all the tracks it should have.
 - PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
   reliably instead of by chance.
 - 25 → 24 and 25 → 23.976 are no longer confused; the closest conversions are checked by measurement.

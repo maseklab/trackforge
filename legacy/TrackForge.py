@@ -4,15 +4,12 @@ import re
 import json
 import uuid
 import shutil
-import hashlib
 import tempfile
 import threading
 import subprocess
 import unicodedata
 import atexit
 import time
-import bisect
-import struct
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
@@ -45,6 +42,8 @@ try:
     from trackforge_core import probe as tfc_probe
     from trackforge_core import repair as tfc_repair
     from trackforge_core import roles as tfc_roles
+    from trackforge_core import subs as tfc_subs
+    from trackforge_core import subs_fix as tfc_subs_fix
     from trackforge_core import sync as tfc_sync
     from trackforge_core import tags as tfc_tags
     from trackforge_core import texts as tfc_texts
@@ -52,7 +51,6 @@ try:
     from trackforge_core.context import Cancelled as CoreCancelled
     from trackforge_core.context import Ctx as CoreCtx
     from trackforge_core.context import Tools as CoreTools
-    from trackforge_core.context import part_path as core_part_path
 except ImportError as _core_err:
     _core_msg = ("Chybí společné jádro trackforge_core. Má ležet v kořeni repozitáře TrackForge vedle složky legacy "
                  f"(stáhněte celé repo).\n\n{_core_err}")
@@ -67,7 +65,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.9"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.10"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -135,508 +133,17 @@ def subs_track_label(t):
 
 
 # =========================================================================
-# ROZBOR TITULKŮ (forced / SDH / komentář) A VYTAŽENÍ FORCED Z PGS BEZ JAVY
-# Stejné jádro jako tools/sub_roles.py (při změně upravit obojí).
+# ROZBOR TITULKŮ (forced / SDH / komentář) A VYTAŽENÍ FORCED – výpočet je ve společném jádře (trackforge_core.subs),
+# tady jen české texty výsledků (stejné věty jako dřív).
 # =========================================================================
-SUBS_PGS_CODECS = ("hdmv_pgs_subtitle", "pgs", "s_hdmv/pgs")
-SUBS_VOBSUB_CODECS = ("dvd_subtitle", "vobsub", "s_vobsub")
-SUBS_TEXT_CODECS = ("subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "s_text/utf8", "s_text/ass", "s_text/ssa")
-SUBS_RE_COMMENT = re.compile(r"(?i)(commentary|koment[aá][rř])")
-SUBS_RE_SDH = re.compile(r"(?i)(\bsdh\b|\bcc\b|hearing|neslyš|\bhi\b)")
-SUBS_RE_FORCED = re.compile(r"(?i)(forced|vynucen)")
-SUBS_RE_SDH_CUE = re.compile(r"\[[^\]]{2,}\]|\([^)]{3,}\)|[♪♫]|^\s*-?\s*[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ][A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ0-9 .'\-]{1,25}:", re.M)
-SUBS_RE_TAGS = re.compile(r"\{[^}]*\}|<[^>]+>")
-SUBS_TEXT = {"forced": "forced", "sdh": "pro neslyšící (SDH)", "commentary": "komentář", "full": "plné titulky",
-            "unknown": "nelze určit"}
+SUBS_TEXT = tfc_texts.SUBS_ROLE["cs"]
+subs_group, subs_label_role, subs_filter_forced = tfc_subs.group, tfc_subs.label_role, tfc_subs.filter_forced
 
 
-def subs_group(codec):
-    c = (codec or "").lower()
-    if c in SUBS_PGS_CODECS:
-        return "pgs"
-    if c in SUBS_VOBSUB_CODECS:
-        return "vobsub"
-    if c in SUBS_TEXT_CODECS:
-        return "text"
-    return "other"
-
-
-# ---------------------------------------------------------------------------
-# PGS (Blu-ray obrázkové titulky)
-# ---------------------------------------------------------------------------
-def _subs_pcs_parse(p):
-    w, h, fr, num, state, pal_upd, pal_id, nobj = struct.unpack_from(">HHBHBBBB", p, 0)
-    objs, o = [], 11
-    for _ in range(nobj):
-        oid, win, flags, x, y = struct.unpack_from(">HBBHH", p, o)
-        o += 8
-        crop = bytes(p[o:o + 8]) if flags & 0x80 else b""
-        o += len(crop)
-        objs.append({"id": oid, "win": win, "flags": flags, "x": x, "y": y, "crop": crop})
-    return {"w": w, "h": h, "fr": fr, "num": num, "state": state, "pal_upd": pal_upd, "pal_id": pal_id, "objs": objs}
-
-
-def _subs_pcs_build(pcs, objs, state):
-    b = struct.pack(">HHBHBBBB", pcs["w"], pcs["h"], pcs["fr"], pcs["num"], state, 0, pcs["pal_id"], len(objs))
-    for ob in objs:
-        b += struct.pack(">HBBHH", ob["id"], ob["win"], ob["flags"], ob["x"], ob["y"]) + ob["crop"]
-    return b
-
-
-def _subs_seg(typ, pts, dts, payload):
-    return b"PG" + struct.pack(">IIBH", pts & 0xFFFFFFFF, dts & 0xFFFFFFFF, typ, len(payload)) + payload
-
-
-def subs_pgs_read(path):
-    """Display sety PGS souboru: [{pts, pcs, segs: [(typ, pts, dts, payload)]}]."""
-    with open(path, "rb") as f:
-        data = f.read()
-    pos, n, sets, cur = 0, len(data), [], None
-    while pos + 13 <= n:
-        if data[pos:pos + 2] != b"PG":
-            raise ValueError(f"poškozený PGS (pozice {pos})")
-        pts, dts, typ, size = struct.unpack_from(">IIBH", data, pos + 2)
-        payload = data[pos + 13:pos + 13 + size]
-        pos += 13 + size
-        if typ == 0x16:
-            cur = {"pts": pts, "pcs": _subs_pcs_parse(payload), "segs": []}
-            sets.append(cur)
-        if cur is None:
-            continue
-        cur["segs"].append((typ, pts, dts, payload))
-        if typ == 0x80:
-            cur = None
-    return sets
-
-
-def subs_pgs_events(sets):
-    """Zobrazené titulky: [(začátek s, konec s, forced, None)]. Plynulé navázání stejných objektů (obnova, prolínání) = jeden titulek."""
-    ev = []
-    real = [s for s in sets if not s["pcs"]["pal_upd"]]
-    for i, s in enumerate(real):
-        objs = s["pcs"]["objs"]
-        if not objs:
-            continue
-        start = s["pts"] / 90000.0
-        end = real[i + 1]["pts"] / 90000.0 if i + 1 < len(real) else start + 4.0
-        forced = any(o["flags"] & 0x40 for o in objs)
-        key = tuple(sorted(o["id"] for o in objs))
-        if ev and abs(ev[-1][1] - start) < 0.001 and ev[-1][3] == key and ev[-1][2] == forced:
-            ev[-1] = (ev[-1][0], end, forced, key)
-        else:
-            ev.append((start, end, forced, key))
-    return [(a, b, f, None) for a, b, f, _ in ev]
-
-
-def subs_pgs_filter_forced(src, dst):
-    """Do dst zapíše jen titulky se značkou forced. Každý ponechaný display set je soběstačný (začátek epochy
-    s oknem, paletou a obrázkem), po něm následuje zhasnutí. Vrací počet forced titulků (0 = soubor se nezapsal)."""
-    sets = subs_pgs_read(src)
-    wds, pds, ods = None, {}, {}
-    out = bytearray()
-    showing, shown_key, count = False, None, 0
-    for s in sets:
-        pcs = s["pcs"]
-        if pcs["state"] & 0x80:  # začátek epochy: dřívější definice neplatí
-            pds, ods = {}, {}
-        frag = {}
-        for typ, _pts, _dts, p in s["segs"]:
-            if typ == 0x17:
-                wds = bytes(p)
-            elif typ == 0x14 and p:
-                pds[p[0]] = bytes(p)
-            elif typ == 0x15 and len(p) >= 4:
-                oid, seq = struct.unpack_from(">H", p, 0)[0], p[3]
-                if seq & 0x80 or oid not in frag:
-                    frag[oid] = [bytes(p)]
-                else:
-                    frag[oid].append(bytes(p))
-        ods.update(frag)
-        pts = s["pts"]
-        forced_objs = [o for o in pcs["objs"] if o["flags"] & 0x40]
-        if forced_objs and wds and all(o["id"] in ods for o in forced_objs):
-            out += _subs_seg(0x16, pts, 0, _subs_pcs_build(pcs, forced_objs, 0x80))
-            out += _subs_seg(0x17, pts, 0, wds)
-            pal = pds.get(pcs["pal_id"])
-            if pal:
-                out += _subs_seg(0x14, pts, 0, pal)
-            for oid in dict.fromkeys(o["id"] for o in forced_objs):
-                for p in ods[oid]:
-                    out += _subs_seg(0x15, pts, 0, p)
-            out += _subs_seg(0x80, pts, 0, b"")
-            key = tuple(sorted(o["id"] for o in forced_objs))
-            if not showing or (key != shown_key and not pcs["pal_upd"]):
-                count += 1
-            showing, shown_key = True, key
-        elif showing and not (pcs["pal_upd"] and not pcs["objs"]):
-            out += _subs_seg(0x16, pts, 0, _subs_pcs_build(pcs, [], 0x00))
-            out += _subs_seg(0x17, pts, 0, wds)
-            out += _subs_seg(0x80, pts, 0, b"")
-            showing, shown_key = False, None
-    if count:
-        with open(dst, "wb") as f:
-            f.write(out)
-    return count
-
-
-# ---------------------------------------------------------------------------
-# VobSub (DVD obrázkové titulky, .idx + .sub z mkvextract)
-# ---------------------------------------------------------------------------
-def _subs_vobsub_index(idx_path):
-    """(řádky hlavičky .idx, [(čas s, pozice v .sub, původní řádek)])."""
-    head, ents = [], []
-    with open(idx_path, encoding="latin-1") as f:
-        for line in f:
-            m = re.match(r"\s*timestamp:\s*(-?)(\d+):(\d+):(\d+):(\d+),\s*filepos:\s*([0-9a-fA-F]+)", line)
-            if m:
-                t = int(m.group(2)) * 3600 + int(m.group(3)) * 60 + int(m.group(4)) + int(m.group(5)) / 1000
-                ents.append(((-t if m.group(1) else t), int(m.group(6), 16), line))
-            else:
-                head.append(line)
-    return head, ents
-
-
-def _subs_vobsub_spu(chunk):
-    """Z bloku MPEG-PS (pack + PES private stream 1) složí jeden titulek SPU."""
-    spu, pos, n = bytearray(), 0, len(chunk)
-    while pos + 4 <= n:
-        if chunk[pos:pos + 3] != b"\x00\x00\x01":
-            pos += 1
-            continue
-        sid = chunk[pos + 3]
-        if sid == 0xBA:  # pack header (MPEG-2)
-            if pos + 14 > n:
-                break
-            pos += 14 + (chunk[pos + 13] & 0x07)
-        elif sid == 0xBD and pos + 9 <= n:  # private stream 1 = titulky
-            ln = struct.unpack_from(">H", chunk, pos + 4)[0]
-            hdr = chunk[pos + 8]
-            data = chunk[pos + 9 + hdr:pos + 6 + ln]
-            spu += data[1:]  # první bajt = číslo titulkového proudu
-            pos += 6 + ln
-        elif pos + 6 <= n:
-            pos += 6 + struct.unpack_from(">H", chunk, pos + 4)[0]
-        else:
-            break
-    if len(spu) >= 4:
-        size = struct.unpack_from(">H", spu, 0)[0]
-        return bytes(spu[:size]) if size else bytes(spu)
-    return b""
-
-
-def _subs_spu_info(spu):
-    """(forced, trvání s) z řídicích sekvencí SPU. Příkaz 0x00 = vynucené zobrazení (forced)."""
-    if len(spu) < 4:
-        return False, None
-    forced, dur = False, None
-    off = struct.unpack_from(">H", spu, 2)[0]
-    seen = set()
-    while off + 4 <= len(spu) and off not in seen:
-        seen.add(off)
-        delay = struct.unpack_from(">H", spu, off)[0] * 1024 / 90000.0
-        nxt = struct.unpack_from(">H", spu, off + 2)[0]
-        p = off + 4
-        while p < len(spu):
-            c = spu[p]
-            p += 1
-            if c == 0x00:
-                forced = True
-            elif c == 0x02:
-                dur = delay
-            elif c == 0x03 or c == 0x04:
-                p += 2
-            elif c == 0x05:
-                p += 6
-            elif c == 0x06:
-                p += 4
-            elif c == 0x07 and p + 2 <= len(spu):
-                p += struct.unpack_from(">H", spu, p)[0]
-            elif c == 0xFF:
-                break
-        if nxt == off:
-            break
-        off = nxt
-    return forced, dur
-
-
-def subs_vobsub_events(idx_path):
-    """[(začátek, konec, forced, None)] z dvojice .idx/.sub."""
-    head, ents = _subs_vobsub_index(idx_path)
-    sub_path = os.path.splitext(idx_path)[0] + ".sub"
-    with open(sub_path, "rb") as f:
-        data = f.read()
-    ev = []
-    for k, (t, pos, _l) in enumerate(ents):
-        end_pos = ents[k + 1][1] if k + 1 < len(ents) else len(data)
-        forced, dur = _subs_spu_info(_subs_vobsub_spu(data[pos:end_pos]))
-        nxt = ents[k + 1][0] if k + 1 < len(ents) else t + 4.0
-        ev.append((t, t + dur if dur else min(nxt, t + 4.0), forced, None))
-    return ev
-
-
-def subs_vobsub_filter_forced(idx_path, out_idx):
-    """Zapíše .idx/.sub jen s titulky, které mají příkaz forced. Každý titulek VobSub je soběstačný
-    (vlastní obrázek i čas zhasnutí), stačí tedy zkopírovat jeho data. Vrací počet (0 = nic se nezapsalo)."""
-    head, ents = _subs_vobsub_index(idx_path)
-    with open(os.path.splitext(idx_path)[0] + ".sub", "rb") as f:
-        data = f.read()
-    out, lines = bytearray(), []
-    for k, (t, pos, line) in enumerate(ents):
-        end_pos = ents[k + 1][1] if k + 1 < len(ents) else len(data)
-        chunk = data[pos:end_pos]
-        forced, _d = _subs_spu_info(_subs_vobsub_spu(chunk))
-        if forced:
-            lines.append(re.sub(r"filepos:\s*[0-9a-fA-F]+", f"filepos: {len(out):09x}", line))
-            out += chunk
-    if not lines:
-        return 0
-    with open(os.path.splitext(out_idx)[0] + ".sub", "wb") as f:
-        f.write(out)
-    with open(out_idx, "w", encoding="latin-1", newline="") as f:
-        f.write("".join(head).rstrip("\r\n") + "\n" + "".join(lines))
-    return len(lines)
-
-
-def subs_filter_forced(src, dst):
-    """Vytažení forced titulků z PGS (.sup) nebo VobSub (.idx) – podle přípony zdroje."""
-    if src.lower().endswith(".idx"):
-        return subs_vobsub_filter_forced(src, dst)
-    return subs_pgs_filter_forced(src, dst)
-
-
-# ---------------------------------------------------------------------------
-# Textové titulky
-# ---------------------------------------------------------------------------
-def _subs_ts(h, m, s, frac):
-    return int(h) * 3600 + int(m) * 60 + int(s) + int(frac) / (10 ** len(frac))
-
-
-def subs_text_events(path):
-    """[(začátek, konec, False, text)] z .srt / .ass / .ssa."""
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
-        txt = f.read()
-    ev = []
-    if os.path.splitext(path)[1].lower() in (".ass", ".ssa"):
-        fmt, in_ev = None, False
-        for line in txt.splitlines():
-            ls = line.strip()
-            if ls.startswith("["):
-                in_ev = ls.lower() == "[events]"
-                continue
-            if in_ev and ls.lower().startswith("format:"):
-                fmt = [x.strip().lower() for x in ls[7:].split(",")]
-            elif in_ev and fmt and ls.lower().startswith("dialogue:"):
-                parts = ls[9:].split(",", len(fmt) - 1)
-                if len(parts) < len(fmt):
-                    continue
-                d = dict(zip(fmt, parts))
-                try:
-                    st = _subs_ts(*re.match(r"(\d+):(\d+):(\d+)[.:](\d+)", d["start"].strip()).groups())
-                    en = _subs_ts(*re.match(r"(\d+):(\d+):(\d+)[.:](\d+)", d["end"].strip()).groups())
-                except (AttributeError, KeyError):
-                    continue
-                t = SUBS_RE_TAGS.sub("", d.get("text", "")).replace("\\N", "\n").replace("\\n", "\n").strip()
-                if t:
-                    ev.append((st, en, False, t))
-    else:
-        for m in re.finditer(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)[^\n]*\n(.*?)(?:\n\s*\n|\Z)", txt, re.S):
-            g = m.groups()
-            t = SUBS_RE_TAGS.sub("", g[8]).strip()
-            if t:
-                ev.append((_subs_ts(*g[0:4]), _subs_ts(*g[4:8]), False, t))
-    ev.sort(key=lambda e: e[0])
-    return ev
-
-
-# ---------------------------------------------------------------------------
-# Rozbor
-# ---------------------------------------------------------------------------
-def subs_overlap(a, b, tol=0.5):
-    """Podíl titulků z a, jejichž střed padne do některého titulku z b (± tol s)."""
-    if not a or not b:
-        return 0.0
-    starts = [e[0] for e in b]
-    hit = 0
-    for e in a:
-        mid = (e[0] + e[1]) / 2
-        i = bisect.bisect_right(starts, mid + tol) - 1
-        for j in range(i, max(-1, i - 6), -1):
-            if b[j][1] >= mid - tol:
-                hit += 1
-                break
-    return hit / len(a)
-
-
-def _subs_run_progress(cmd, parse, progress=None, cancel=None, creationflags=0):
-    """Spustí nástroj a průběžně hlásí postup: parse(řádek) -> podíl 0..1 nebo None."""
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         creationflags=creationflags)
-    buf = b""
-    while True:
-        ch = p.stdout.read(1)
-        if not ch:
-            break
-        if ch in (b"\r", b"\n"):
-            frac = parse(buf.decode("utf-8", "ignore")) if buf else None
-            if frac is not None and progress:
-                progress(min(1.0, max(0.0, frac)))
-            buf = b""
-            if cancel and cancel():
-                p.kill()
-                break
-        else:
-            buf += ch
-    p.wait()
-    return p.returncode
-
-
-def subs_extract(path, tracks, tmp, ffmpeg="ffmpeg", mkvextract=None, creationflags=0, progress=None, cancel=None, duration=None):
-    """Jedním čtením souboru vytáhne všechny zadané titulkové stopy. Vrací {idx: soubor}.
-    S mkvextract (Windows aplikace) podle mkv_id, jinak FFmpegem podle idx. progress(podíl) hlásí postup čtení."""
-    outs = {}
-    if mkvextract:
-        args = []
-        for t in tracks:
-            g = subs_group(t["codec"])
-            ext = ".sup" if g == "pgs" else ".idx" if g == "vobsub" else (".ass" if "ass" in t["codec"].lower() or "ssa" in t["codec"].lower() else ".srt")
-            o = os.path.join(tmp, f"s{t['idx']}{ext}")
-            args.append(f"{t['mkv_id']}:{o}")
-            outs[t["idx"]] = o
-
-        def _p(line):
-            m = re.search(r"(\d+)\s*%", line)
-            return int(m.group(1)) / 100 if m else None
-        _subs_run_progress([mkvextract, "--gui-mode", path, "tracks"] + args, _p, progress, cancel, creationflags)
-    else:
-        cmd = [ffmpeg, "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", path]
-        for t in tracks:
-            if subs_group(t["codec"]) == "vobsub":
-                continue  # DVD titulky umí vytáhnout jen mkvextract (aplikace ho má vždy)
-            if subs_group(t["codec"]) == "pgs":
-                o = os.path.join(tmp, f"s{t['idx']}.sup")
-                cmd += ["-map", f"0:{t['idx']}", "-c", "copy", "-f", "sup", o]
-            else:
-                o = os.path.join(tmp, f"s{t['idx']}.srt")
-                cmd += ["-map", f"0:{t['idx']}", "-c:s", "srt", "-f", "srt", o]
-            outs[t["idx"]] = o
-
-        def _p(line):
-            m = re.match(r"out_time_(?:ms|us)=(\d+)", line)
-            return int(m.group(1)) / 1e6 / duration if m and duration else None
-        _subs_run_progress(cmd, _p, progress, cancel, creationflags)
-    return {i: o for i, o in outs.items() if os.path.exists(o) and os.path.getsize(o) > 0}
-
-
-def subs_label_role(t):
-    title = t.get("title") or ""
-    if t.get("comment") or SUBS_RE_COMMENT.search(title):
-        return "commentary"
-    if t.get("forced") or SUBS_RE_FORCED.search(title):
-        return "forced"
-    if t.get("sdh") or SUBS_RE_SDH.search(title):
-        return "sdh"
-    return None
-
-
-def subs_analyze(path, tracks, duration, ffmpeg="ffmpeg", mkvextract=None, keep_dir=None, creationflags=0, workers=None,
-                 progress=None, cancel=None, pre_files=None):
-    """tracks: dicty idx, mkv_id, lang, codec, title, forced, sdh, comment.
-    pre_files: {idx: soubor} pro stopy, které už jsou venku (externí titulky) – ty se z MKV nevytahují.
-    Vrací {idx: výsledek} (role, label, confidence, reason, mismatch, n, n_forced, extractable, sup)."""
-    pre_files = dict(pre_files or {})
-    usable = [t for t in tracks if subs_group(t["codec"]) in ("pgs", "vobsub", "text") and t["idx"] not in pre_files]
-    if not mkvextract:
-        usable = [t for t in usable if subs_group(t["codec"]) != "vobsub"]
-    tmp = keep_dir or tempfile.mkdtemp(prefix="tf_subs_")
-    files = subs_extract(path, usable, tmp, ffmpeg, mkvextract, creationflags, progress, cancel, duration) if usable else {}
-    files.update(pre_files)
-    if cancel and cancel():
-        raise KeyboardInterrupt
-
-    def _parse(item):
-        idx, f = item
-        try:
-            fl = f.lower()
-            return idx, (subs_pgs_events(subs_pgs_read(f)) if fl.endswith(".sup") else subs_vobsub_events(f) if fl.endswith(".idx") else subs_text_events(f))
-        except Exception:
-            return idx, None
-
-    with ThreadPoolExecutor(max_workers=workers or os.cpu_count() or 2) as ex:
-        events = dict(ex.map(_parse, files.items()))
-    minutes = max(1.0, (duration or 0) / 60.0)
-    out = {}
-    by_lang = {}
-    for t in tracks:
-        by_lang.setdefault(t.get("lang") or "und", []).append(t)
-    for lang, ts in by_lang.items():
-        meas = {t["idx"]: events[t["idx"]] for t in ts if events.get(t["idx"])}
-        n_max = max((len(v) for v in meas.values()), default=0)
-        full = [t for t in ts if t["idx"] in meas and len(meas[t["idx"]]) >= 0.5 * n_max and len(meas[t["idx"]]) / minutes >= 2.0]
-        # Referenční (dialogová) stopa: neoznačená plná, jinak SDH; komentář nikdy, pokud je z čeho vybírat
-        plain = [t for t in full if subs_label_role(t) not in ("commentary", "sdh")] or \
-            [t for t in full if subs_label_role(t) == "sdh"] or full
-        ref = min(plain, key=lambda t: (subs_group(t["codec"]) != "text", len(meas[t["idx"]]))) if plain else None
-        for t in ts:
-            i = t["idx"]
-            lr = subs_label_role(t)
-            ev = meas.get(i)
-            graphic = subs_group(t["codec"]) in ("pgs", "vobsub")
-            r = {"label": lr, "n": len(ev) if ev else 0, "n_forced": 0, "extractable": False, "sup": None, "mismatch": False,
-                 "forced_info": "forced: neověřeno" if graphic else ""}
-            if not ev:
-                if subs_group(t["codec"]) == "vobsub" and not mkvextract:
-                    why = "DVD titulky jdou rozebrat jen s mkvextract"
-                elif subs_group(t["codec"]) != "other":
-                    why = "titulky se nepodařilo přečíst"
-                else:
-                    why = "tento formát titulků se nerozebírá"
-                r.update(role=lr or "unknown", confidence="podle názvu" if lr else "-", reason=why)
-                out[i] = r
-                continue
-            n = len(ev)
-            nf = sum(1 for e in ev if e[2])
-            r["n_forced"] = nf
-            rate = n / minutes
-            grp = subs_group(t["codec"])
-            if graphic:
-                r["sup"] = files.get(i)
-                r["forced_info"] = ("forced: žádné" if nf == 0 else f"celá forced ({nf})" if nf >= 0.8 * n
-                                    else f"forced: {nf} z {n} → lze vytáhnout")
-            # obsah
-            if graphic and nf >= 0.8 * n:
-                cr, cc, cw = "forced", "jistá", f"všech {n} titulků má značku forced"
-            elif rate < 1.0 and (n_max == n or n < 0.3 * n_max):
-                cr, cc, cw = "forced", ("vysoká" if rate < 0.6 else "střední"), f"jen {n} titulků ({rate:.1f} za minutu)"
-            else:
-                ov = subs_overlap(ev, meas[ref["idx"]]) if ref and ref["idx"] != i else 1.0
-                sdh = sum(1 for e in ev if e[3] and SUBS_RE_SDH_CUE.search(e[3])) / n if grp == "text" else None
-                nr = len(meas[ref["idx"]]) if ref else n
-                if ref and ref["idx"] != i and ov < 0.35:
-                    cr, cc, cw = "commentary", "střední", f"jen {ov * 100:.0f} % titulků časově sedí na dialogy plné stopy"
-                elif sdh is not None and sdh >= 0.08:
-                    cr, cc, cw = "sdh", ("vysoká" if sdh >= 0.15 else "střední"), f"{sdh * 100:.0f} % titulků obsahuje popisy zvuků / jména mluvčích"
-                elif graphic and ref and ref["idx"] != i and n >= 1.12 * nr and ov >= 0.75:
-                    cr, cc, cw = "sdh", "střední", f"stejné časy jako plná stopa a o {(n / nr - 1) * 100:.0f} % titulků víc"
-                else:
-                    cr, cc, cw = "full", "vysoká" if sdh is not None else "střední", f"{n} titulků ({rate:.1f} za minutu)"
-            if graphic and 0 < nf < 0.8 * n:
-                r["extractable"] = True
-                cw += f"; obsahuje {nf} titulků se značkou forced → lze vytáhnout"
-            # označení × obsah
-            if lr is None or lr == cr:
-                r.update(role=cr, confidence=("jistá" if lr else cc), reason=cw)
-                r["mismatch"] = lr is None and cr in ("forced", "sdh", "commentary")
-            elif lr == "sdh" and cr == "full":
-                r.update(role="sdh", confidence="podle názvu", reason=f"označeno jako SDH, obsahem nepotvrzeno; {cw}")
-            elif lr == "commentary" and cr in ("full", "sdh"):
-                # Titulky komentáře mají podobnou hustotu i časy jako dialogy, obsahem se spolehlivě ověřit nedají
-                r.update(role="commentary", confidence="podle názvu", reason=f"označeno jako komentář (obsahem titulků to ověřit nejde); {cw}")
-            else:
-                r.update(role=cr, confidence=cc, mismatch=True, reason=f"označeno jako {SUBS_TEXT[lr]}, obsahem spíš {SUBS_TEXT[cr]}; {cw}")
-            out[i] = r
-    if not keep_dir:
-        shutil.rmtree(tmp, ignore_errors=True)
-    return out
+def subs_result_cs(r):
+    """Výsledek jádra → slovník aplikace: jistota, důvod a forced česky, vytažený soubor pod klíčem sup."""
+    return dict(r, confidence=tfc_texts.subs_confidence_text(r["confidence"], "cs"), reason=tfc_texts.subs_reason_text(r, "cs"),
+                forced_info=tfc_texts.subs_forced_text(r, "cs"), sup=r["file"])
 
 
 # =========================================================================
@@ -876,14 +383,6 @@ def safe_float(val, default=0.0):
         return float(str(val).replace('N/A', str(default)).strip().replace(',', '.'))
     except (ValueError, TypeError):
         return default
-
-def safe_replace_file(src, dst):
-    """
-    Bezpečně nahradí cílový soubor zdrojovým i mezi různými disky (zabraňuje WinError 17) – ve společném jádře.
-    """
-    if not os.path.exists(src):
-        raise FileNotFoundError(f"Dočasný výstupní soubor nebyl nalezen: {src}")
-    tfc_mux.replace_file(src, dst)
 
 def parse_timecode_to_sec(tc_str):
     s = str(tc_str).strip().replace(',', '.')
@@ -1599,26 +1098,6 @@ class TrackForgeApp:
     # =========================================================================
     # BLESKOVÝ ČISTIČ BORDELU (METADATA, TAGY, PŘÍLOHY, DEFAULT) + INTEGRITA
     # =========================================================================
-    def remux_without_tracks(self, mkv_file, drop_video_ids=None, drop_sub_ids=None, tag="remux"):
-        """Bezztrátově odstraní vybrané stopy přes mkvmerge (zachová přílohy, kapitoly, příznaky).
-        Nahrazuje dřívější remux přes FFmpeg, který z obrázkových příloh dělal video stopy V_MJPEG."""
-        return bool(self.core_mux(lambda ctx: tfc_clean.drop_tracks(ctx, mkv_file, video=drop_video_ids or (),
-                                                                    subs=drop_sub_ids or (), tag=tag)))
-
-    def ffprobe_sub_index_to_mkv_id(self, mkv_file):
-        """Převod indexu titulkové stopy z ffprobe na ID stopy v mkvmerge (podle pořadí v rámci titulků)."""
-        res = subprocess.run([self.ffprobe_var.get(), '-v', 'quiet', '-print_format', 'json', '-show_streams', mkv_file],
-                             capture_output=True, text=True, encoding='utf-8', errors='ignore', creationflags=CREATE_NO_WINDOW)
-        try:
-            streams = json.loads(res.stdout).get('streams', [])
-        except Exception:
-            streams = []
-        ff_subs = [s['index'] for s in streams if s.get('codec_type') == 'subtitle']
-        mkv_subs = [t['id'] for t in self.get_mkvmerge_info(mkv_file).get('tracks', []) if t.get('type') == 'subtitles']
-        if len(ff_subs) != len(mkv_subs):
-            return None
-        return dict(zip(ff_subs, mkv_subs))
-
     def house_style_sort(self, tracks):
         """Seřadí zvukové stopy podle zvyklostí: originál → jazyky z nastavení → ostatní; uvnitř jazyka
         komentáře a AD na konec, jinak bezztrátové a pak podle datového toku. Při shodě rozhoduje pořadí v seznamu."""
@@ -2214,9 +1693,10 @@ class TrackForgeApp:
             def _p(x, f=f):
                 state[f]["subs"] = x * 0.95
             try:
-                res = subs_analyze(f, conv, self.get_duration(f), self.ffmpeg_var.get(), mkvextract, keep_dir=d,
-                                   creationflags=CREATE_NO_WINDOW, progress=_p, cancel=lambda: self.cancel_flag, pre_files=pre)
-            except KeyboardInterrupt:
+                ctx = self.core_ctx(progress=_p)
+                ctx.tools.mkvextract = mkvextract or ""
+                res = {i: subs_result_cs(r) for i, r in tfc_subs.analyze(ctx, f, conv, self.get_duration(f), keep_dir=d, pre_files=pre).items()}
+            except CoreCancelled:
                 raise CancelException()
             state[f]["subs"], state[f]["phase"] = 1.0, ""
             found, virt = {}, {}
@@ -4716,284 +4196,37 @@ class TrackForgeApp:
     # =========================================================================
     # OBSAHOVÁ DEDUPLIKACE TITULKŮ & PŘEVOD ASS/SSA NA SRT
     # =========================================================================
-    def compute_subtitle_fingerprint(self, file_path, stream_idx, codec_name, lang_raw, forced_flag):
-        c = codec_name.lower()
-        if any(x in c for x in ['srt', 'subrip', 'ass', 'ssa', 'text', 'utf8']):
-            cmd = [self.ffmpeg_var.get(), '-v', 'quiet', '-i', file_path, '-map', f'0:{stream_idx}', '-f', 'srt', '-']
-            res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='ignore', creationflags=CREATE_NO_WINDOW)
-            norm_lines = []
-            for line in res.stdout.splitlines():
-                line = line.strip()
-                if not line or re.match(r'^\d+$', line) or re.match(r'^\d{2}:\d{2}:\d{2}[,\.]\d{3}\s*-->', line):
-                    continue
-                if re.search(r'\{\\p[1-9]\d*\}', line):
-                    continue
-                line = re.sub(r'<[^>]+>', '', line)
-                line = re.sub(r'\{[^}]*\}', '', line)
-                line = re.sub(r'^\s*m\s+-?\d+(\.\d+)?\s+-?\d+(\.\d+)?\s+[lbspc]\s+.*$', '', line)
-                line = re.sub(r'\s+', ' ', line).strip().lower()
-                if line:
-                    norm_lines.append(line)
-            joined = "\n".join(norm_lines)
-            if not joined:
-                return f"EMPTY_TEXT_{stream_idx}"
-            h = hashlib.md5(joined.encode('utf-8')).hexdigest()
-            return f"TEXT|{lang_raw}|F:{int(bool(forced_flag))}|{h}"
-        else:
-            cmd = [
-                self.ffprobe_var.get(), '-v', 'error', '-select_streams', f'{stream_idx}',
-                '-show_entries', 'packet=size', '-of', 'default=noprint_wrappers=1:nokey=1', file_path
-            ]
-            res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='ignore', creationflags=CREATE_NO_WINDOW)
-            sizes = [int(x.strip()) for x in res.stdout.splitlines() if x.strip().isdigit()]
-            if not sizes:
-                return f"EMPTY_BITMAP_{stream_idx}"
-            return f"BITMAP|{lang_raw}|F:{int(bool(forced_flag))}|CNT:{len(sizes)}|SUM:{sum(sizes)}"
+    def subs_job(self, fn, path, **kw):
+        """Úprava titulků v jádře (trackforge_core.subs_fix). Vrací Result, události jdou do logu."""
+        return self.core_mux(lambda ctx: fn(ctx, path, **kw))
 
-    def compute_srt_file_fingerprint(self, srt_path, lang_raw, forced_flag):
-        norm_lines = []
-        try:
-            with open(srt_path, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or re.match(r'^\d+$', line) or re.match(r'^\d{2}:\d{2}:\d{2}[,\.]\d{3}\s*-->', line):
-                        continue
-                    line = re.sub(r'<[^>]+>', '', line)
-                    line = re.sub(r'\{[^}]*\}', '', line)
-                    line = re.sub(r'\s+', ' ', line).strip().lower()
-                    if line:
-                        norm_lines.append(line)
-        except Exception:
-            pass
-        joined = "\n".join(norm_lines)
-        h = hashlib.md5(joined.encode('utf-8')).hexdigest() if joined else "EMPTY"
-        return f"TEXT|{lang_raw}|F:{int(bool(forced_flag))}|{h}"
+    def subs_failed(self, r, what):
+        """Hlášení o neúspěchu; film zůstal beze změny."""
+        self.log(f"   ⚠️ {what}: {tfc_texts.subs_fix_text(r.reason, r.detail, 'cs')}. Soubor zůstal beze změny.")
 
     def deduplicate_subtitles_in_mkv(self, file_path):
         self.log(f"\n🛡️ Kontrola duplicity titulků: {os.path.basename(file_path)}")
-        cmd = [self.ffprobe_var.get(), '-v', 'quiet', '-print_format', 'json', '-show_streams', file_path]
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='ignore', creationflags=CREATE_NO_WINDOW)
-        if res.returncode != 0:
-            return
-        streams = json.loads(res.stdout).get('streams', [])
-        sub_streams = [s for s in streams if s.get('codec_type') == 'subtitle']
-        if len(sub_streams) <= 1:
+        r = self.subs_job(tfc_subs_fix.dedup, file_path)
+        if r.status == "nothing":
             self.log("   ╰─ Soubor obsahuje nejvýše 1 titulkovou stopu (žádné duplikáty).")
-            return
-
-        seen_fingerprints = {}
-        to_remove = []
-
-        sorted_subs = sorted(sub_streams, key=lambda s: (1 if s.get('codec_name', '').lower() in ['ass', 'ssa'] else 0, s['index']))
-
-        for s in sorted_subs:
-            if self.cancel_flag:
-                raise CancelException()
-            idx = s['index']
-            codec = s.get('codec_name', '')
-            tags = {k.lower(): v for k, v in s.get('tags', {}).items()}
-            lang = normalize_lang(tags.get('language', 'und'))
-            title = tags.get('title', '')
-            forced = s.get('disposition', {}).get('forced', 0) or (1 if 'forced' in title.lower() else 0)
-
-            fp = self.compute_subtitle_fingerprint(file_path, idx, codec, lang, forced)
-            if fp.startswith("EMPTY_"):
-                continue
-
-            if fp in seen_fingerprints:
-                kept_idx = seen_fingerprints[fp]
-                self.log(f"   ❌ [DUPLIKÁT] Stopa {idx} ({lang.upper()} {codec}) má identický obsah jako stopa {kept_idx} -> Bude odstraněna.")
-                to_remove.append(idx)
-            else:
-                seen_fingerprints[fp] = idx
-
-        if to_remove:
-            # Remux přes mkvmerge (dříve FFmpeg, který z obrázkových příloh vyráběl video stopy V_MJPEG)
-            id_map = self.ffprobe_sub_index_to_mkv_id(file_path)
-            if id_map is None or any(i not in id_map for i in to_remove):
-                self.log("   ⚠️ Nelze spárovat titulkové stopy ffprobe a mkvmerge, deduplikaci přeskakuji (soubor beze změny).")
-                return
-            try:
-                ok = self.remux_without_tracks(file_path, drop_sub_ids=[id_map[i] for i in to_remove], tag="dedup")
-            except CancelException:
-                raise
-            except Exception as e:
-                ok = False
-                self.log(f"   ⚠️ Chyba mkvmerge: {e}")
-            if ok:
-                self.log(f"   ✨ Deduplikace dokončena: Odstraněno {len(to_remove)} duplicitních titulkových stop.")
-            else:
-                self.log("   ⚠️ Chyba při ukládání deduplikovaného MKV.")
-        else:
+        elif r.status == "unchanged":
             self.log("   ✅ Všechny titulkové stopy jsou unikátní.")
-
-    def run_tool(self, cmd):
-        """Nástroj se Stornem, který sám nerozhoduje o chybě: vrací (návratový kód, výstup, chybový výstup)."""
-        try:
-            rc, out, err = self.core_ctx().run_raw(cmd)
-        except CoreCancelled:
-            raise CancelException()
-        return rc, out.decode("utf-8", "ignore"), err.decode("utf-8", "ignore")
-
-    def convert_ass_file_to_clean_srt(self, file_path, stream_idx, out_srt_path):
-        raw_srt = out_srt_path + ".raw.srt"
-        # Chyba FFmpeg není „prázdná stopa“: dřív se kvůli ní titulky z filmu smazaly
-        rc, err = self.run_tool([self.ffmpeg_var.get(), '-y', '-v', 'error', '-i', file_path, '-map', f'0:{stream_idx}', '-c:s', 'srt', raw_srt])[::2]
-        if rc != 0 or not os.path.exists(raw_srt):
-            raise RuntimeError(f"FFmpeg stopu nepřevedl (kód {rc}): {err.strip()[-200:]}")
-
-        with open(raw_srt, "r", encoding="utf-8", errors="ignore") as f:
-            content = f.read()
-        try:
-            os.remove(raw_srt)
-        except Exception:
-            pass
-
-        blocks = re.split(r'\n\s*\n', content.strip())
-        cleaned_blocks = []
-        new_idx = 1
-
-        for block in blocks:
-            lines = [l.strip() for l in block.splitlines() if l.strip()]
-            if len(lines) < 2:
-                continue
-            tc_line = None
-            text_lines = []
-            for l in lines:
-                if re.match(r'^\d{2}:\d{2}:\d{2}[,\.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,\.]\d{3}', l):
-                    tc_line = l
-                elif tc_line is not None:
-                    if re.search(r'\{\\p[1-9]\d*\}', l):
-                        continue
-                    l_clean = re.sub(r'\{[^}]*\}', '', l)
-                    l_clean = re.sub(r'^\s*m\s+-?\d+(\.\d+)?\s+-?\d+(\.\d+)?\s+[lbspc]\s+.*$', '', l_clean)
-                    l_clean = l_clean.replace('\u200B', '').replace('\uFEFF', '').strip()
-                    if l_clean:
-                        text_lines.append(l_clean)
-            if tc_line and text_lines:
-                cleaned_blocks.append(f"{new_idx}\n{tc_line}\n" + "\n".join(text_lines))
-                new_idx += 1
-
-        if not cleaned_blocks:
-            return False
-
-        with open(out_srt_path, "w", encoding="utf-8") as f:
-            f.write("\n\n".join(cleaned_blocks) + "\n")
-        return True
+        elif r.status == "changed":
+            self.log(f"   ✨ Deduplikace dokončena: Odstraněno {len(r.removed)} duplicitních titulkových stop.")
+        else:
+            self.subs_failed(r, "Deduplikace se nepovedla")
 
     def convert_ass_to_srt_in_mkv(self, mkv_file, remove_fonts=True):
         self.log(f"\n📝 Kontrola a převod ASS/SSA -> SRT: {os.path.basename(mkv_file)}")
-        mkv_info = self.get_mkvmerge_info(mkv_file)
-        if not mkv_info:
-            self.log("   ❌ Nelze načíst informace z MKV (mkvmerge -J).")
-            return
-
-        tracks_info = self.get_tracks(mkv_file)
-        sub_tracks_ff = tracks_info.get('subs', [])
-
-        ass_tracks = []
-        existing_srt_fingerprints = set()
-
-        for s in sub_tracks_ff:
-            c = s.get('codec', '').lower()
-            if c in ['ass', 'ssa']:
-                ass_tracks.append(s)
-            elif c in ['subrip', 'srt', 'text']:
-                fp = self.compute_subtitle_fingerprint(mkv_file, s['idx'], c, s['lang_raw'], s.get('forced', 0))
-                existing_srt_fingerprints.add(fp)
-
-        if not ass_tracks:
+        r = self.subs_job(tfc_subs_fix.ass_to_srt, mkv_file, remove_fonts=remove_fonts)
+        if r.status == "nothing":
             self.log("   -> Soubor neobsahuje žádné ASS/SSA titulky. Přeskakuji.")
-            return
-
-        self.log(f"   -> Nalezeno {len(ass_tracks)} ASS/SSA titulkových stop. Převádím na čisté SRT...")
-        temp_dir = tempfile.mkdtemp(dir=self.temp_dir_var.get() if os.path.exists(self.temp_dir_var.get()) else None)
-        target_dir = os.path.dirname(os.path.abspath(mkv_file))
-        local_temp_mkv = core_part_path(target_dir, "ass2srt")
-
-        try:
-            converted_srt_map = {}
-            ass_mkv_ids_to_drop = set()
-
-            for s in ass_tracks:
-                if self.cancel_flag:
-                    raise CancelException()
-                mkv_id = s['mkv_id']
-                out_srt = os.path.join(temp_dir, f"conv_{mkv_id}.srt")
-                try:
-                    ok = self.convert_ass_file_to_clean_srt(mkv_file, s['idx'], out_srt)
-                except (RuntimeError, OSError) as e:
-                    self.log(f"   ❌ Stopu ID {mkv_id} ({s['lang_raw'].upper()}) se nepodařilo převést, zůstává jako ASS: {e}")
-                    continue
-                ass_mkv_ids_to_drop.add(mkv_id)
-                if not ok:
-                    self.log(f"   ⚠️ Stopa ID {mkv_id} ({s['lang_raw'].upper()}) je po vyčištění ASS značek prázdná -> Bude odstraněna.")
-                    continue
-
-                fp_new = self.compute_srt_file_fingerprint(out_srt, s['lang_raw'], s.get('forced', 0))
-                if fp_new in existing_srt_fingerprints:
-                    self.log(f"   🛡️ Stopa ID {mkv_id} ({s['lang_raw'].upper()}) už má v souboru identický SRT ekvivalent -> ASS stopa bude odstraněna bez vzniku duplikátu.")
-                    continue
-
-                existing_srt_fingerprints.add(fp_new)
-                converted_srt_map[mkv_id] = (out_srt, s)
-                self.log(f"   ✅ Stopa ID {mkv_id} ({s['lang_raw'].upper()}) úspěšně převedena na čisté SRT.")
-
-            if not ass_mkv_ids_to_drop:
-                self.log("   ⚠️ Nic se nepřevedlo, soubor zůstává beze změny.")
-                return
-            cmd = [self.mkvmerge_var.get(), "-o", local_temp_mkv]
-            if remove_fonts and len(ass_mkv_ids_to_drop) == len(ass_tracks):  # stopa, která zůstala jako ASS, písma potřebuje
-                cmd.append("--no-attachments")
-
-            kept_sub_mkv_ids = [str(s['mkv_id']) for s in sub_tracks_ff if s['mkv_id'] not in ass_mkv_ids_to_drop]
-            if kept_sub_mkv_ids:
-                cmd.extend(["--subtitle-tracks", ",".join(kept_sub_mkv_ids)])
-            else:
-                cmd.append("--no-subtitles")
-
-            cmd.append(mkv_file)
-
-            input_idx_map = {}
-            curr_inp = 1
-            for mkv_id, (srt_path, s_info) in converted_srt_map.items():
-                forced_flag = "yes" if s_info.get('forced', 0) else "no"
-                cmd.extend([
-                    "--language", f"0:{s_info['lang_raw']}",
-                    "--forced-track", f"0:{forced_flag}",
-                    "--default-track", "0:no"
-                ])
-                if s_info.get('is_sdh'):
-                    cmd.extend(["--hearing-impaired-flag", "0:yes"])
-                if s_info.get('is_comm'):
-                    cmd.extend(["--commentary-flag", "0:yes"])
-                if s_info.get('title_raw'):
-                    cmd.extend(["--track-name", f"0:{s_info['title_raw']}"])
-                cmd.append(srt_path)
-                input_idx_map[mkv_id] = curr_inp
-                curr_inp += 1
-
-            track_order = []
-            for t in mkv_info.get("tracks", []):
-                tid = t["id"]
-                if tid in ass_mkv_ids_to_drop:
-                    if tid in input_idx_map:
-                        track_order.append(f"{input_idx_map[tid]}:0")
-                else:
-                    track_order.append(f"0:{tid}")
-
-            if track_order:
-                cmd.extend(["--track-order", ",".join(track_order)])
-
-            self.run_cancellable(cmd)
-            if os.path.exists(local_temp_mkv):
-                safe_replace_file(local_temp_mkv, mkv_file)
-                self.log("   🎉 HOTOVO: ASS/SSA titulky nahrazeny čistými SRT stopami!")
-        finally:
-            if os.path.exists(local_temp_mkv):
-                try: os.remove(local_temp_mkv)
-                except Exception: pass
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        elif r.status == "unchanged":
+            self.log("   ⚠️ Nic se nepřevedlo, soubor zůstává beze změny.")
+        elif r.status == "changed":
+            self.log("   🎉 HOTOVO: ASS/SSA titulky nahrazeny čistými SRT stopami!")
+        else:
+            self.subs_failed(r, "Převod se nepovedl")
 
     def start_ass_or_dedup_pipeline(self, do_ass=True, do_dedup=True):
         target = self.ass_target_var.get().strip()
@@ -5137,6 +4370,36 @@ class TrackForgeApp:
                 self.log(f"   -> ✅ Stopa [{ev['track']}] {ev['lang'].upper()} {tfc_texts.added_text(ev, 'cs')}.")
             else:
                 self.log(f"   -> ⚠️ Stopu [{ev['track']}] {ev['lang'].upper()} opravit nejde: {tfc_texts.repair_error_text(ev, 'cs')}.")
+        elif c == "subs.duplicate":
+            self.log(f"   ❌ [DUPLIKÁT] Stopa {ev['idx']} ({ev['lang'].upper()} {ev['codec']}) má identický obsah jako stopa {ev['same_as']} -> Bude odstraněna.")
+        elif c == "subs.unreadable":
+            self.log(f"   ⚠️ [Ponechat] Stopu {ev['idx']} ({ev['codec']}) nejde přečíst: {ev['detail']}")
+        elif c == "subs.empty":
+            self.log(f"   ❌ [SMAZAT] Stopa {ev['idx']} ({ev['codec']}) je prázdná.")
+        elif c == "subs.full":
+            self.log(f"   ✅ [Ponechat] Stopa {ev['idx']} ({ev['codec']}) obsahuje data.")
+        elif c == "subs.ass_found":
+            self.log(f"   -> Nalezeno {ev['count']} ASS/SSA titulkových stop. Převádím na čisté SRT...")
+        elif c == "subs.ass_failed":
+            self.log(f"   ❌ Stopu ID {ev['mkv_id']} ({ev['lang'].upper()}) se nepodařilo převést, zůstává jako ASS: {ev['detail']}")
+        elif c == "subs.ass_empty":
+            self.log(f"   ⚠️ Stopa ID {ev['mkv_id']} ({ev['lang'].upper()}) je po vyčištění ASS značek prázdná -> Bude odstraněna.")
+        elif c == "subs.ass_known":
+            self.log(f"   🛡️ Stopa ID {ev['mkv_id']} ({ev['lang'].upper()}) už má v souboru identický SRT ekvivalent -> ASS stopa bude odstraněna bez vzniku duplikátu.")
+        elif c == "subs.ass_converted":
+            self.log(f"   ✅ Stopa ID {ev['mkv_id']} ({ev['lang'].upper()}) úspěšně převedena na čisté SRT.")
+        elif c == "subs.forced_found":
+            self.log(f"  -> Nalezeno {len(ev['tracks'])} CZ PGS stop {ev['tracks']}. Zahajuji analýzu...")
+        elif c == "subs.forced_try":
+            self.log(f"  -> Zkouším extrahovat a filtrovat stopu ID {ev['mkv_id']}...")
+        elif c == "subs.forced_unread":
+            self.log(f"  ❌ Extrakce stopy {ev['mkv_id']} selhala.")
+        elif c == "subs.forced_reader":
+            self.log(f"  ⚠️ Stopu {ev['mkv_id']} nejde přečíst ({ev['detail']}).")
+        elif c == "subs.forced_count":
+            self.log(f"  -> ✨ ÚSPĚCH: Nalezeno {ev['count']} forced titulků ve stopě {ev['mkv_id']}! Muxuji nový MKV...")
+        elif c == "subs.forced_none":
+            self.log(f"  -> Stopa ID {ev['mkv_id']} neobsahuje forced záznamy. Zkouším další...")
         elif c == "added.result":
             self.log(f"   -> {'✅' if ev['ok'] else '❌'} Přidávaná stopa [{ev['track']}] {ev['lang'].upper()}: {tfc_texts.added_text(ev, 'cs')}.")
         elif c == "prescan.same_fps":
@@ -5756,172 +5019,29 @@ class TrackForgeApp:
             threading.Thread(target=self.run_forced_pipeline, args=(files,), daemon=True).start()
 
     def process_forced_pgs_on_single_file(self, mkv_file):
-        temp_dir = self.temp_dir_var.get()
-        os.makedirs(temp_dir, exist_ok=True)
-        mkvmerge = self.mkvmerge_var.get()
-        mkvextract = self.mkvextract_var.get()
-        if not mkvextract or not os.path.exists(mkvextract):
-            cand = os.path.join(os.path.dirname(mkvmerge), "mkvextract.exe")
-            if os.path.exists(cand):
-                mkvextract = cand
-                self.mkvextract_var.set(cand)
-
-        bdsup2sub = self.bdsup2sub_var.get()
-
-        if not os.path.exists(mkvmerge) or not os.path.exists(mkvextract):
-            self.log(f"  ❌ CHYBA Forced PGS: MKVMerge nebo MKVExtract nenalezen ({mkvextract})!")
+        self.log(f"\n🔎 Auto Forced PGS kontrola: {Path(mkv_file).stem}")
+        if not self.find_mkvextract():
+            self.log("  ❌ CHYBA Forced PGS: MKVExtract nenalezen!")
             return
-
-        movie_name = Path(mkv_file).stem
-        self.log(f"\n🔎 Auto Forced PGS kontrola: {movie_name}")
-
-        mkv_info = self.get_mkvmerge_info(mkv_file)
-        if not mkv_info:
-            self.log("  ❌ Nelze načíst info z MKV přes mkvmerge -J.")
-            return
-
-        already_processed = False
-        cz_pgs_track_ids = []
-
-        for track in mkv_info.get("tracks", []):
-            if track.get("type") == "subtitles":
-                props = track.get("properties", {})
-                lang_raw = props.get("language", "") or props.get("language_ietf", "")
-                lang = normalize_lang(lang_raw)
-                codec = (props.get("codec_id", "") + " " + track.get("codec", "")).upper()
-                name = props.get("track_name", "")
-                is_forced = props.get("forced_track", False) or bool(re.search(r"(?i)forced", name))
-
-                if "PGS" in codec and lang == "cze":
-                    if is_forced:
-                        already_processed = True
-                        break
-                    else:
-                        cz_pgs_track_ids.append(track["id"])
-
-        if already_processed:
-            self.log("  -> 🛡️ Film už obsahuje CZ PGS Forced stopu (kontrola duplicity). Přeskakuji.")
-            return
-
-        if not cz_pgs_track_ids:
-            self.log("  -> Film neobsahuje žádnou vhodnou CZ PGS stopu k extrakci. Přeskakuji.")
-            return
-
-        temp_sup = os.path.join(temp_dir, "temp.sup")
-        temp_forced_sup = os.path.join(temp_dir, "temp_forced.sup")
-        forced_found = False
-        forced_count = 0
-
-        self.log(f"  -> Nalezeno {len(cz_pgs_track_ids)} CZ PGS stop {cz_pgs_track_ids}. Zahajuji analýzu...")
-
-        for track_id in cz_pgs_track_ids:
-            if self.cancel_flag:
-                raise CancelException()
-            self.log(f"  -> Zkouším extrahovat a filtrovat stopu ID {track_id}...")
-            if os.path.exists(temp_sup): os.remove(temp_sup)
-            if os.path.exists(temp_forced_sup): os.remove(temp_forced_sup)
-
-            subprocess.run([mkvextract, "tracks", mkv_file, f"{track_id}:{temp_sup}"], capture_output=True, creationflags=CREATE_NO_WINDOW)
-            if not os.path.exists(temp_sup):
-                self.log(f"  ❌ Extrakce stopy {track_id} selhala.")
-                continue
-
-            # Vlastní filtr PGS (bez Javy); BDSup2Sub jen jako záloha, kdyby soubor nešel přečíst
-            try:
-                count = subs_pgs_filter_forced(temp_sup, temp_forced_sup)
-                match = True
-            except Exception as ex_pgs:
-                self.log(f"  ⚠️ Vlastní čtení PGS selhalo ({ex_pgs}), zkouším BDSup2Sub…")
-                match, count = None, 0
-                if os.path.exists(bdsup2sub):
-                    cmd_bds = ["java", "-jar", bdsup2sub, temp_sup, "-o", temp_forced_sup, "--forced-only"]
-                    proc_bds = subprocess.run(cmd_bds, capture_output=True, text=True, errors="ignore", creationflags=CREATE_NO_WINDOW)
-                    combined_out = (proc_bds.stdout or "") + "\n" + (proc_bds.stderr or "")
-                    match = re.search(r"Detected (\d+) forced captions", combined_out)
-                    count = int(match.group(1)) if match else 0
-            if match:
-                if count > 0 and os.path.exists(temp_forced_sup):
-                    forced_count = count
-                    forced_found = True
-                    self.log(f"  -> ✨ ÚSPĚCH: Nalezeno {forced_count} forced titulků ve stopě {track_id}!")
-                    break
-
-            self.log(f"  -> Stopa ID {track_id} neobsahuje forced záznamy. Uklízím a zkouším další...")
-            if os.path.exists(temp_sup): os.remove(temp_sup)
-            if os.path.exists(temp_forced_sup): os.remove(temp_forced_sup)
-
-        if not forced_found:
-            self.log("  -> Žádná z dostupných CZ PGS stop neobsahuje forced titulky. Přeskakuji.")
-            return
-
-        self.log("  -> Připravuji MUX nové CZ Forced PGS stopy...")
-        target_dir = os.path.dirname(os.path.abspath(mkv_file))
-        local_temp_mkv = core_part_path(target_dir, "forced")
-        merge_args = [mkvmerge, "-o", local_temp_mkv]
-        pgs_cz_n, pgs_cz_f, pgs_en = [], [], []
-        srt_cz_n, srt_cz_f, srt_en = [], [], []
-        other_subs, videos, audios = [], [], []
-
-        for track in mkv_info.get("tracks", []):
-            t_id = track["id"]
-            t_type = track["type"]
-            props = track.get("properties", {})
-            codec = (props.get("codec_id", "") + " " + track.get("codec", "")).upper()
-            lang = normalize_lang(props.get("language", "") or props.get("language_ietf", ""))
-            name = props.get("track_name", "")
-
-            if t_type == "video": videos.append(f"0:{t_id}")
-            if t_type == "audio":
-                audios.append(f"0:{t_id}")
-                if "Vypnout" in self.default_flag_mode.get():
-                    merge_args.extend(["--default-track", f"{t_id}:no"])
-            if t_type == "subtitles":
-                is_forced = props.get("forced_track", False) or bool(re.search(r"(?i)forced", name))
-                is_sdh = props.get("flag_hearing_impaired", False) or props.get("hearing_impaired_track", False) or bool(re.search(r"(?i)sdh", name))
-                merge_args.extend(["--default-track", f"{t_id}:no"])
-                if is_forced: merge_args.extend(["--forced-track", f"{t_id}:yes"])
-                if is_sdh: merge_args.extend(["--hearing-impaired-flag", f"{t_id}:yes"])
-
-                if name:
-                    red_words = ["forced", "sdh", "czech", "cesky", "česky", "čeština", "cz", "english", "eng", "en"]
-                    new_name = name
-                    for word in red_words:
-                        new_name = re.sub(rf"(?i)\b{word}\b", "", new_name)
-                    new_name = re.sub(r"\(\s*\)|\[\s*\]", "", new_name).strip(" -_.,:;")
-                    new_name = re.sub(r"\s+", " ", new_name).strip()
-                    merge_args.extend(["--track-name", f"{t_id}:{new_name}"])
-
-                t_ref = f"0:{t_id}"
-                if "PGS" in codec:
-                    if lang == "cze":
-                        pgs_cz_f.append(t_ref) if is_forced else pgs_cz_n.append(t_ref)
-                    elif lang == "eng": pgs_en.append(t_ref)
-                    else: other_subs.append(t_ref)
-                elif any(c in codec for c in ["TEXT", "SRT", "UTF8", "ASCII", "SUBRIP"]):
-                    if lang == "cze":
-                        srt_cz_f.append(t_ref) if is_forced else srt_cz_n.append(t_ref)
-                    elif lang == "eng": srt_en.append(t_ref)
-                    else: other_subs.append(t_ref)
-                else:
-                    other_subs.append(t_ref)
-
-        merge_args.append(mkv_file)
-        merge_args.extend(["--language", "0:cze", "--default-track", "0:no", "--forced-track", "0:yes", "--track-name", "0:", temp_forced_sup])
-        track_order = videos + audios + pgs_cz_n + ["1:0"] + pgs_cz_f + pgs_en + srt_cz_n + srt_cz_f + srt_en + other_subs
-        merge_args.extend(["--track-order", ",".join(track_order)])
-
-        self.log("  -> Muxuji nový MKV...")
-        proc_mux = subprocess.run(merge_args, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
-        if proc_mux.returncode in (0, 1) and os.path.exists(local_temp_mkv):
-            safe_replace_file(local_temp_mkv, mkv_file)
+        r = self.subs_job(tfc_subs_fix.add_forced, mkv_file, clear_default="Vypnout" in self.default_flag_mode.get(), reader=self.forced_bdsup2sub)
+        if r.status == "changed":
             self.log("  ✅ HOTOVO: Forced PGS stopa úspěšně vložena a původní soubor aktualizován!")
+        elif r.status == "failed":
+            self.subs_failed(r, "Forced PGS se nepovedlo přidat")
         else:
-            self.log(f"  ❌ Chyba muxování MKVMerge: {(proc_mux.stderr or proc_mux.stdout)[-300:]}")
+            self.log({"has_forced": "  -> 🛡️ Film už obsahuje CZ PGS Forced stopu (kontrola duplicity). Přeskakuji.",
+                      "no_forced": "  -> Žádná z dostupných CZ PGS stop neobsahuje forced titulky. Přeskakuji."}.get(
+                          r.reason, "  -> Film neobsahuje žádnou vhodnou CZ PGS stopu k extrakci. Přeskakuji."))
 
-        for p_tmp in (temp_sup, temp_forced_sup, local_temp_mkv):
-            if os.path.exists(p_tmp):
-                try: os.remove(p_tmp)
-                except Exception: pass
+    def forced_bdsup2sub(self, sup, out):
+        """Záloha pro PGS, který vlastní čtení nezvládne: BDSup2Sub (Java), když je v Nastavení. Vrací počet titulků."""
+        jar = self.bdsup2sub_var.get()
+        if not jar or not os.path.exists(jar):
+            return 0
+        self.log("  ⚠️ Vlastní čtení PGS selhalo, zkouším BDSup2Sub…")
+        _rc, o, e = self.run_tool(["java", "-jar", jar, sup, "-o", out, "--forced-only"])
+        m = re.search(r"Detected (\d+) forced captions", o + "\n" + e)
+        return int(m.group(1)) if m else 0
 
     def run_forced_pipeline(self, files):
         self.save_config()
@@ -5946,83 +5066,15 @@ class TrackForgeApp:
     # =========================================================================
     # LOGIKA ZÁLOŽKY 9: ČISTIČ PRÁZDNÝCH TITULKŮ
     # =========================================================================
-    def is_text_sub_empty(self, file_path, stream_index):
-        cmd = [self.ffmpeg_var.get(), '-v', 'error', '-i', file_path, '-map', f'0:{stream_index}', '-f', 'srt', '-']
-        rc, out, err = self.run_tool(cmd)
-        if rc != 0:
-            raise RuntimeError(f"FFmpeg skončil s kódem {rc}: {err.strip()[-200:]}")
-        for line in out.splitlines():
-            line = line.strip()
-            if not line or re.match(r'^\d+$', line) or re.match(r'^\d{2}:\d{2}:\d{2},\d{3}.*-->', line):
-                continue
-            line = re.sub(r'<[^>]+>', '', line)
-            line = re.sub(r'{\\[^}]+}', '', line)
-            line = line.replace('\u200B', '').replace('\uFEFF', '').strip()
-            if line:
-                return False
-        return True
-
-    def is_bitmap_sub_empty(self, file_path, stream_index):
-        cmd = [self.ffmpeg_var.get(), '-v', 'warning', '-i', file_path, '-map', f'0:{stream_index}', '-c', 'copy', '-f', 'null', '-']
-        rc, _out, err = self.run_tool(cmd)
-        if rc != 0:
-            raise RuntimeError(f"FFmpeg skončil s kódem {rc}: {err.strip()[-200:]}")
-        match = re.search(r'frame=\s*(\d+)', err)
-        if match and int(match.group(1)) == 0:
-            return True
-        if "size=       0kB" in err or "size=       0KiB" in err:
-            return True
-        return False
-
     def clean_single_mkv_subtitles(self, file_path):
         self.log(f"\n🧹 Čistič titulků analyzuje: {os.path.basename(file_path)}")
-        cmd = [self.ffprobe_var.get(), '-v', 'quiet', '-print_format', 'json', '-show_streams', '-select_streams', 's', file_path]
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='ignore', creationflags=CREATE_NO_WINDOW)
-        streams = json.loads(res.stdout).get('streams', []) if res.returncode == 0 else []
-        if not streams:
+        r = self.subs_job(tfc_subs_fix.drop_empty, file_path)
+        if r.status == "nothing":
             self.log("   ╰─ Žádné titulkové stopy.")
-            return
-
-        to_remove = []
-        for s in streams:
-            if self.cancel_flag:
-                raise CancelException()
-            idx = s['index']
-            codec = s.get('codec_name', '')
-            try:
-                if codec in ['srt', 'ass', 'ssa', 'subrip', 'text']:
-                    is_empty = self.is_text_sub_empty(file_path, idx)
-                elif codec in ['hdmv_pgs_subtitle', 'dvd_subtitle']:
-                    is_empty = self.is_bitmap_sub_empty(file_path, idx)
-                else:
-                    is_empty = False
-            except RuntimeError as e:
-                self.log(f"   ⚠️ [Ponechat] Stopu {idx} ({codec}) nejde přečíst, není jisté, že je prázdná: {e}")
-                continue
-
-            if is_empty:
-                self.log(f"   ❌ [SMAZAT] Stopa {idx} ({codec}) je prázdná.")
-                to_remove.append(idx)
-            else:
-                self.log(f"   ✅ [Ponechat] Stopa {idx} ({codec}) obsahuje data.")
-
-        if to_remove:
-            # Remux přes mkvmerge (dříve FFmpeg, který z obrázkových příloh vyráběl video stopy V_MJPEG)
-            id_map = self.ffprobe_sub_index_to_mkv_id(file_path)
-            if id_map is None or any(i not in id_map for i in to_remove):
-                self.log("   ⚠️ Nelze spárovat titulkové stopy ffprobe a mkvmerge, čištění přeskakuji (soubor beze změny).")
-                return
-            try:
-                ok = self.remux_without_tracks(file_path, drop_sub_ids=[id_map[i] for i in to_remove], tag="clean")
-            except CancelException:
-                raise
-            except Exception as e:
-                ok = False
-                self.log(f"   ⚠️ Chyba mkvmerge: {e}")
-            if ok:
-                self.log(f"   ✨ Odstraněno {len(to_remove)} prázdných stop a uloženo.")
-            else:
-                self.log("   ⚠️ Chyba při remuxu čističe.")
+        elif r.status == "changed":
+            self.log(f"   ✨ Odstraněno {len(r.removed)} prázdných stop a uloženo.")
+        elif r.status == "failed":
+            self.subs_failed(r, "Čištění se nepovedlo")
 
     def start_cleaner_pipeline(self):
         target = self.cleaner_target_var.get().strip()

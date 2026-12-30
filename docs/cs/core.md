@@ -18,6 +18,7 @@ python -m trackforge_core [volby] <příkaz> ...
 
   probe SOUBOR...                       stopy souborů tak, jak je čte desktopová aplikace
   roles CESTA... [--no-audio]           komentáře a zvukový popis mezi zvukovými stopami
+  subs CESTA...                         forced, SDH a komentáře mezi titulky, forced titulky uvnitř PGS (čte celé soubory)
   solve DOBRÝ DABING [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
                 [--add IDX...] [--keep-good IDX...] [--no-fps] [--repair SLOŽKA]
                                         tempo a posun dabingu + ověření po celé délce filmu
@@ -42,7 +43,7 @@ solve / verify:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprob
                  --no-fps                       nepoužít snímkování videí (solve)
                  --repair SLOŽKA                přidávaná stopa AC-3 / E-AC-3, která plave nebo skáče, se bez převodu
                                                 opraví do této složky (solve)
-roles / dts:     --no-recursive                 jinak se ve složkách hledají .mkv i v podsložkách
+roles / subs / dts: --no-recursive                 jinak se ve složkách hledají .mkv i v podsložkách
 Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak sada nástrojů,
                                                 jinak PATH)
                  --tools auto|set|path          které nástroje: sada, když je stažená / jen sada / nikdy sada
@@ -106,6 +107,20 @@ proměnnou `TRACKFORGE_TOOLS_DIR`. Bez internetu stačí zkopírovat archiv `tf-
 | `audio_reason` | `main_of_language`, `audio_same`, `audio_ad`, `audio_commentary`, `audio_other`, `audio_failed` |
 | `metrics` | `match` (% úseků po 100 ms, které zní jako hlavní stopa), `extra` (% s řečí navíc), `lag_ms`, `points` |
 | `text` | totéž jednou větou v jazyce `--lang` |
+
+### `subs` (od 0.35.0-dev.10)
+
+`files[]`: `path` a `tracks[]` s `idx`, `mkv_id`, `lang`, `codec`, `title`, označením `forced`, `sdh`, `comment` a:
+
+| Pole | Hodnoty |
+|---|---|
+| `role` / `label` | `full` (plné), `forced`, `sdh`, `commentary`, `unknown` / role podle označení, nebo `null` |
+| `confidence` | `certain`, `high`, `medium`, `label` (jen podle označení), `none` |
+| `mismatch` | označení říká něco jiného, nebo zvláštní stopa označení nemá |
+| `n`, `n_forced` | počet titulků, z toho se značkou forced (PGS, VobSub) |
+| `forced` | `none`, `some`, `all`, `unknown`, u textových titulků prázdné |
+| `extractable` | forced je jen část titulků: dají se vytáhnout jako samostatná stopa |
+| `why`, `note`, `text`, `forced_text` | důvod jako kód s čísly, jak sedí označení, obojí jako věty podle `--lang` |
 
 ### `solve` a `verify`
 
@@ -297,6 +312,24 @@ hraje o `shift_ms` dřív (`source` = stopa, ze které vzniklo, `places` = shoda
 Od 0.35.0-dev.8 se film čte jednou pro kontrolu i všechny stopy `join`, jednou ho čte mkvmerge a jednou se čte výsledek
 (`encode` a přidané AC-3 ho čtou znovu). Rozepsaný výsledek se jmenuje `_gap_tmp_….part`. Události: `gap.start`, `gap.read`, `gap.fill`,
 `gap.merge`, `gap.check`, `gap.done`; `gap.join_failed` a `gap.copy_failed` jsou varování.
+
+### Titulky (od 0.35.0-dev.10)
+
+`trackforge_core.subs` pozná, co jsou titulkové stopy zač, a vytáhne forced titulky z PGS a VobSub (`filter_forced`), bez Javy.
+`trackforge_core.subs_fix` upravuje hotový film; každá funkce vrací `Result` (`status` `nothing`, `unchanged`, `changed` nebo
+`failed`, `reason`, `removed`, `added`) a v příkazové řádce není:
+
+| Funkce | Co dělá |
+|---|---|
+| `ass_to_srt` | ASS / SSA → čisté SRT na stejné místo ve filmu; ASS, jehož SRT už film má, se jen odebere |
+| `dedup` | odebere stopy jednoho jazyka se stejnými slovy (text), nebo se stejným počtem a velikostí paketů (obrázky) |
+| `drop_empty` | odebere stopy beze slov nebo bez paketů |
+| `add_forced` | přidá forced stopu vytaženou z českých PGS, když ji film nemá |
+
+Film se nahradí jen novým souborem, který má přesně ty stopy, co mít má (`check_streams`). Stopa, která nejde přečíst, zůstane.
+Události: `subs.duplicate`, `subs.unreadable`, `subs.empty`, `subs.full`, `subs.ass_found`, `subs.ass_failed`, `subs.ass_empty`,
+`subs.ass_known`, `subs.ass_converted`, `subs.forced_found`, `subs.forced_try`, `subs.forced_unread`, `subs.forced_reader`,
+`subs.forced_count`, `subs.forced_none`.
 
 ### Úklid, zvyklosti a tagy (od 0.35.0-dev.6)
 

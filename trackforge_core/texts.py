@@ -591,3 +591,89 @@ def gap_method_text(code, lang="cs"):
 
 def gap_reason_text(code, lang="cs"):
     return GAP_REASONS.get(code, {}).get(lang) or code
+
+
+# Subtitles (trackforge_core.subs): roles, how sure they are, the reasons and forced captions of picture tracks
+SUBS_ROLE = {
+    "cs": {"forced": "forced", "sdh": "pro neslyšící (SDH)", "commentary": "komentář", "full": "plné titulky", "unknown": "nelze určit"},
+    "en": {"forced": "forced", "sdh": "for the deaf (SDH)", "commentary": "commentary", "full": "full subtitles", "unknown": "cannot be told"},
+}
+SUBS_CONFIDENCE = {
+    "cs": {"certain": "jistá", "high": "vysoká", "medium": "střední", "label": "podle názvu", "none": "-"},
+    "en": {"certain": "certain", "high": "high", "medium": "medium", "label": "by the label", "none": "-"},
+}
+SUBS_WHY = {
+    "cs": {
+        "all_flagged": "všech {n} titulků má značku forced",
+        "few": "jen {n} titulků ({rate:.1f} za minutu)",
+        "other_times": "jen {overlap:.0f} % titulků časově sedí na dialogy plné stopy",
+        "sound_cues": "{share:.0f} % titulků obsahuje popisy zvuků / jména mluvčích",
+        "more_captions": "stejné časy jako plná stopa a o {more:.0f} % titulků víc",
+        "full": "{n} titulků ({rate:.1f} za minutu)",
+        "dvd_needs_mkvextract": "DVD titulky jdou rozebrat jen s mkvextract",
+        "unreadable": "titulky se nepodařilo přečíst",
+        "unknown_format": "tento formát titulků se nerozebírá",
+        "_extract": "; obsahuje {n_forced} titulků se značkou forced → lze vytáhnout",
+        "unconfirmed_sdh": "označeno jako SDH, obsahem nepotvrzeno; {why}",
+        "unconfirmed_commentary": "označeno jako komentář (obsahem titulků to ověřit nejde); {why}",
+        "differs": "označeno jako {label}, obsahem spíš {content}; {why}",
+    },
+    "en": {
+        "all_flagged": "all {n} captions have the forced flag",
+        "few": "only {n} captions ({rate:.1f} per minute)",
+        "other_times": "only {overlap:.0f} % of the captions fit the dialogue of the full track",
+        "sound_cues": "{share:.0f} % of the captions describe sounds or name the speaker",
+        "more_captions": "the times of the full track and {more:.0f} % more captions",
+        "full": "{n} captions ({rate:.1f} per minute)",
+        "dvd_needs_mkvextract": "DVD subtitles can be analysed only with mkvextract",
+        "unreadable": "the subtitles could not be read",
+        "unknown_format": "this format of subtitles is not analysed",
+        "_extract": "; {n_forced} captions have the forced flag → they can be taken out",
+        "unconfirmed_sdh": "labelled as SDH, the content does not confirm it; {why}",
+        "unconfirmed_commentary": "labelled as commentary (the content of subtitles cannot confirm it); {why}",
+        "differs": "labelled as {label}, the content is rather {content}; {why}",
+    },
+}
+SUBS_FORCED = {
+    "cs": {"unknown": "forced: neověřeno", "none": "forced: žádné", "all": "celá forced ({n_forced})", "some": "forced: {n_forced} z {n} → lze vytáhnout"},
+    "en": {"unknown": "forced: not checked", "none": "forced: none", "all": "all forced ({n_forced})", "some": "forced: {n_forced} of {n} → can be taken out"},
+}
+
+
+def subs_role_text(role, lang="cs"):
+    return SUBS_ROLE[_lang(lang)].get(role, role)
+
+
+def subs_confidence_text(code, lang="cs"):
+    return SUBS_CONFIDENCE[_lang(lang)].get(code, code)
+
+
+def subs_forced_text(result, lang="cs"):
+    """Does a picture track have forced captions? Empty for text subtitles."""
+    return SUBS_FORCED[_lang(lang)].get(result.get("forced") or "", "").format(n=result["n"], n_forced=result["n_forced"])
+
+
+def subs_reason_text(result, lang="cs"):
+    """Why a subtitle track has its role (result of trackforge_core.subs.analyze)."""
+    lg = _lang(lang)
+    w, t = result["why"], SUBS_WHY[lg]
+    out = t.get(w["code"], w["code"]).format(n=result["n"], rate=w.get("rate", 0.0), overlap=w.get("overlap", 0.0) * 100,
+                                             share=w.get("share", 0.0) * 100, more=w.get("more", 0.0) * 100)
+    if result.get("extractable"):
+        out += t["_extract"].format(n_forced=result["n_forced"])
+    if result.get("note"):
+        out = t[result["note"]].format(why=out, label=subs_role_text(result["label"], lg), content=subs_role_text(result.get("content"), lg))
+    return out
+
+
+# Changes of the subtitles (trackforge_core.subs_fix): why the film stayed as it was
+SUBS_FIX = {
+    "cs": {"probe_failed": "soubor nejde přečíst", "track_map_failed": "seznam titulků z ffprobe a mkvmerge nesouhlasí",
+           "mux_failed": "chyba mkvmerge ({detail})", "check_streams": "nový soubor má jiné stopy, než má mít ({detail})"},
+    "en": {"probe_failed": "the file cannot be read", "track_map_failed": "the subtitles listed by ffprobe and mkvmerge do not agree",
+           "mux_failed": "mkvmerge error ({detail})", "check_streams": "the new file has other tracks than it should have ({detail})"},
+}
+
+
+def subs_fix_text(reason, detail="", lang="cs"):
+    return SUBS_FIX[_lang(lang)].get(reason, reason or "").format(detail=detail)
