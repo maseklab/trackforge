@@ -125,13 +125,15 @@ def main():
             u = (t.get("unsure") or [{}])[0]
             c.check(f"B{n} {b}: nothing but speech, the stretch {u.get('from')}–{u.get('to')} s is reported and the result is not verified", rc == 0
                     and r["status"] == "unverified" and not r["verification"]["passed"] and t["repaired"] and not t["ok"] and len(t["unsure"]) == 1
-                    and 145 <= u["from"] <= 160 <= u["to"] <= 190 and abs(u["jump"] + 0.4) < 0.02 and os.path.isfile(t["path"]), f"{err[-300:]} {str(t)[:400]}")
+                    and 138 <= u["from"] <= 156 and 164 <= u["to"] <= 198 and abs(u["jump"] + 0.4) < 0.02 and os.path.isfile(t["path"]), f"{err[-300:]} {str(t)[:400]}")
     from trackforge_core import repair
     from trackforge_core.repair import RepairError, jump_between
-    pts = [(float(x), 0, 2.0) for x in range(20)] + [(float(x), 1, 2.0) for x in range(50, 70)]
+    pts = [(x / 2, 0, 2.0) for x in range(40)] + [(x / 2, 1, 2.0) for x in range(100, 140)]
     more = sorted(pts + [(30.0 + x, 0, 8.0) for x in range(6)] + [(33.0, 0, 2.0), (34.5, 0, 2.0), (40.0, 0, 2.0), (41.0, 1, 2.0)])
-    c.check("A7 chance matches here and there do not move the borders", jump_between(pts, 10.0, 60.0) == (19.0, 50.0)
-            and jump_between(more, 10.0, 60.0) == (19.0, 50.0) and jump_between([(5.0, 0, 2.0)], 1.0, 9.0) == (1.0, 9.0), str(jump_between(more, 10.0, 60.0)))
+    thin = sorted(pts + [(20.5, 0, 2.0), (22.0, 0, 2.0), (23.5, 0, 2.0)])
+    c.check("A7 the thin end of a row does not count (chance matches just after a jump)", jump_between(thin, 10.0, 60.0)[0] <= 20.5, str(jump_between(thin, 10.0, 60.0)))
+    c.check("A7 chance matches here and there do not move the borders", jump_between(pts, 10.0, 60.0) == (19.5, 50.0)
+            and jump_between(more, 10.0, 60.0) == (19.5, 50.0) and jump_between([(5.0, 0, 2.0)], 1.0, 9.0) == (1.0, 9.0), str(jump_between(more, 10.0, 60.0)))
     real, detail = repair.plan, ""
     repair.plan = lambda times, level, shift: (0.0, np.arange(len(times)) + 8)        # a wrong plan: 256 ms late everywhere
     try:

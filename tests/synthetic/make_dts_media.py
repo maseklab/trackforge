@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 
-MEDIA_VERSION = "3"    # 3 = shifted cores with a control track (0.35.0-dev.4)
+MEDIA_VERSION = "4"    # 4 = cores that differ only at the end (0.35.0-dev.14)
 
 
 def run(cmd):
@@ -64,7 +64,8 @@ def main(sample, out_dir):
     ff("-i", p("hd.dts"), "-c", "copy", "-bsf:a", "dca_core", "-f", "dts", p("core.dts"))
     n = count_packets(p("hd.dts"))
     ff("-i", p("hd.dts"), "-c", "copy", "-frames:a", str(n - 1), "-f", "dts", p("hd_short1.dts"))
-    ff("-i", p("hd.dts"), "-c", "copy", "-frames:a", str(n - 3), "-f", "dts", p("hd_short3.dts"))
+    for k in (6, 7):
+        ff("-i", p("hd.dts"), "-c", "copy", "-frames:a", str(n - k), "-f", "dts", p(f"hd_short{k}.dts"))
     ff("-i", p("core.dts"), "-c", "copy", "-frames:a", str(n - 200), "-f", "dts", p("core_short.dts"))
     with open(p("core.dts"), "rb") as fh:
         core = bytearray(fh.read())
@@ -73,6 +74,10 @@ def main(sample, out_dir):
         raise SystemExit(f"core: {len(frames)} frames, DTS-HD {n}")
     with open(p("core_gap.dts"), "wb") as fh:         # one frame missing in the middle
         fh.write(b"".join(frames[:n // 2] + frames[n // 2 + 1:]))
+    last = bytearray(core)
+    last[-300] ^= 0x5A                            # other bits only in the very last frame
+    with open(p("core_last.dts"), "wb") as fh:
+        fh.write(last)
     frame = len(core) // n
     pos = (n // 2) * frame + frame // 2           # one byte in the middle of the audio data of one frame
     core[pos] ^= 0x5A
@@ -122,7 +127,9 @@ def main(sample, out_dir):
     mkv("two_langs.mkv", "v_h264.mkv", [HD, CORE, ("hd.dts", "cze", False, "CZ"), ("core.dts", "cze", False, "CZ")])
     mkv("core_differs.mkv", "v_h264.mkv", [HD, ("core_bad.dts", "eng", False, "")])
     mkv("core_extra1.mkv", "v_h264.mkv", [("hd_short1.dts", "eng", True, ""), CORE])
-    mkv("core_extra3.mkv", "v_h264.mkv", [("hd_short3.dts", "eng", True, ""), CORE])
+    mkv("core_extra6.mkv", "v_h264.mkv", [("hd_short6.dts", "eng", True, ""), CORE])
+    mkv("core_extra7.mkv", "v_h264.mkv", [("hd_short7.dts", "eng", True, ""), CORE])
+    mkv("core_last.mkv", "v_h264.mkv", [HD, ("core_last.dts", "eng", False, "")])
     mkv("core_short.mkv", "v_h264.mkv", [HD, ("core_short.dts", "eng", False, "")])
     mkv("stereo_dts.mkv", "v_h264.mkv", [HD, ("dts20.dts", "eng", False, "Commentary")], extras=False)
     mkv("hd_only.mkv", "v_h264.mkv", [HD], extras=False)
@@ -145,7 +152,9 @@ def main(sample, out_dir):
         "two_langs.mkv": (2, "merged", None),
         "core_differs.mkv": (1, "refused", "core_differs"),
         "core_extra1.mkv": (1, "merged", None),
-        "core_extra3.mkv": (1, "refused", "core_differs"),
+        "core_extra6.mkv": (1, "merged", None),
+        "core_extra7.mkv": (1, "refused", "core_differs"),
+        "core_last.mkv": (1, "merged", None),
         "core_short.mkv": (1, "merged", None),
         "stereo_dts.mkv": (0, "nothing", "no_pairs"),
         "hd_only.mkv": (0, "nothing", "no_pairs"),

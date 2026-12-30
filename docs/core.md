@@ -190,8 +190,9 @@ inside it.
    and the same number of frames decide.
 2. **Proof** (one full read): every frame of the separate core must be bit for bit the same as the core inside DTS-HD
    (FFmpeg bitstream filter `dca_core`), in the same order and at the same time (±3 ms: MKV keeps whole milliseconds
-   and rounds every track on its own; a DTS frame lasts 10.67 ms). The core may be shorter; at most 2 extra frames are
-   allowed, only at the very start or end. A core with the same sound at a constant other time is reported with its
+   and rounds every track on its own; a DTS frame lasts 10.67 ms). The core may be shorter. Only its edges may
+   differ: at most 2 more frames at the very start, 6 at the very end (64 ms), and other bits in the very last frame (`last_differs`;
+   since 0.35.0-dev.14) – the end of a track is often cut or padded by the program that wrote it. A core with the same sound at a constant other time is reported with its
    shift (`core_shifted`), with a shift that changes along the film by parts – e.g. a frame missing in one of the
    tracks – with the parts and their shifts (`core_segments`). Anything else, or a read error, refuses the core.
 2b. **Shifted core** (`core_shifted`, `core_segments`): the only proposal is to **remove the separate core**. DTS-HD is
@@ -316,7 +317,8 @@ put in place.
 
 From Python without numpy (since 0.35.0-dev.12): `gap.starts(ctx, path)` and `gap.fix_file(ctx, path, in_place=True, check_lost=False)`.
 `check_lost=False` leaves out the search for AC-3 tracks that lost their delay, the only part that needs numpy; with the default
-`True` and no numpy the file stays as it is (`status` `error`, `reason` `needs_numpy`). FFmpeg, FFprobe and mkvmerge are enough.
+`True` and no numpy the file stays as it is (`status` `error`, `reason` `needs_numpy`). `extra_name="…"` (since 0.35.0-dev.14) names an added
+AC-3 track; otherwise it is `Compatibility DD` with its real bit rate (640 kb/s, stereo and mono 256). FFmpeg, FFprobe and mkvmerge are enough.
 
 Since 0.35.0-dev.8 the film is read once for the check and for all `join` tracks, once by mkvmerge and the result once
 (`encode` and an added AC-3 read it again). While it is being written the result is called `_gap_tmp_….part`. Events: `gap.start`, `gap.read`, `gap.fill`,

@@ -6,8 +6,8 @@ also write the core as a track of its own, so the core is in the file twice. Mer
                   otherwise estimated from the core bit rate), agreement of frame counts;
   2. proof      – one full read: every frame of the separate core must be bit-identical to the core inside DTS-HD
                   (FFmpeg bitstream filter dca_core), in the same order and time (±3 ms – MKV keeps whole ms and
-                  rounds every track on its own); the separate core may be shorter; at most `edge_max` extra frames
-                  only at the very start or end are tolerated. A core with the same content at a constant other time
+                  rounds every track on its own); the separate core may be shorter; only the edges may differ:
+                  at most `edge_max` more frames at the very start, 6 at the very end, other bits in the very last one. A core with the same content at a constant other time
                   is reported with its shift (core_shifted), with a shift that changes along the film by parts
                   (core_segments – e.g. a missing frame), a different track as core_differs;
   2b. confirm   – core_shifted / core_segments: the separate core is removed only after a confirmation; DTS-HD is never
@@ -23,7 +23,7 @@ DTS-HD, a stereo DTS (commentary) never to 5.1 / 7.1, every DTS-HD at most one c
 Modules: model (data, limits), scan (analysis), proof, control (control track, confirmation), merge (merge + check),
 report.
 """
-from .model import (BENIGN_STDERR, CHECK_TOL_OTHER, CHECK_TOL_VIDEO, CORE_PROFILES, EDGE_MAX, IGNORED_FORMAT_TAGS, MEDIA_EXT,
+from .model import (BENIGN_STDERR, CHECK_TOL_OTHER, CHECK_TOL_VIDEO, CORE_PROFILES, EDGE_MAX, END_MAX, IGNORED_FORMAT_TAGS, MEDIA_EXT,
                     PTS_TOL, SHIFT_MIN_SHARE, VIDEO_NORMALIZE, DtsError, DtsPair, DtsTrack, FileScan, MergeResult)
 from .scan import channels_compatible, dts_kind, find_pairs, list_media, scan, scan_file, summarize
 from .proof import compare_core, ffmpeg_has_bsf, find_shift, hash_streams, prove, shift_segments, verdict
@@ -31,7 +31,7 @@ from .control import SHIFTED, accepted, assess, choose_control, expected_at, fin
 from .merge import _same_packets, merge, merge_file, output_path
 from .report import fmt_bytes, write_report
 
-__all__ = ["BENIGN_STDERR", "CHECK_TOL_OTHER", "CHECK_TOL_VIDEO", "CORE_PROFILES", "EDGE_MAX", "IGNORED_FORMAT_TAGS",
+__all__ = ["BENIGN_STDERR", "CHECK_TOL_OTHER", "CHECK_TOL_VIDEO", "CORE_PROFILES", "EDGE_MAX", "END_MAX", "IGNORED_FORMAT_TAGS",
            "MEDIA_EXT", "PTS_TOL", "SHIFT_MIN_SHARE", "VIDEO_NORMALIZE", "DtsError", "DtsPair", "DtsTrack",
            "FileScan", "MergeResult", "channels_compatible", "dts_kind", "find_pairs", "list_media", "scan",
            "scan_file", "summarize", "compare_core", "ffmpeg_has_bsf", "find_shift", "hash_streams", "prove",

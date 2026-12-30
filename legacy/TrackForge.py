@@ -65,7 +65,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.13"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.14"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -3743,7 +3743,7 @@ class TrackForgeApp:
         for pr in r.proof:
             edge = (f", navíc na kraji {pr['lead_extra'] + pr['trail_extra']}" if pr["lead_extra"] + pr["trail_extra"] else "")
             line = (f"   🔎 Jádro [{pr['core']}]: {pr['matched']} z {pr['core_frames']} rámců bit po bitu stejných jako v DTS-HD [{pr['hd']}]"
-                    f"{edge}{', jiných ' + str(pr['mismatched']) if pr['mismatched'] else ''}")
+                    f"{edge}{', jiný jen poslední rámec' if pr.get('last_differs') and pr['ok'] else ', jiných ' + str(pr['mismatched']) if pr['mismatched'] else ''}")
             if not pr["ok"]:
                 if pr.get("verdict") == "core_shifted" and pr.get("shift_ms") is not None:
                     line += f" – stejný zvuk, ale {tfc_texts.dts_shift_text(pr['shift_ms'], 'cs')} než v DTS-HD"

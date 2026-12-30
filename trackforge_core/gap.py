@@ -31,7 +31,7 @@ LAYOUT = {1: "mono", 2: "stereo", 3: "2.1", 4: "quad(side)", 5: "5.0(side)", 6: 
 # layouts the encoders of FFmpeg can write; another one than the film has would change the format in the middle of the track
 LAYOUTS = ("mono", "stereo", "2.1", "3.0", "3.0(back)", "3.1", "4.0", "quad", "quad(side)", "4.1", "5.0", "5.0(side)", "5.1", "5.1(side)")
 JOIN, ENCODE, KEEP = "join", "encode", "keep"
-EXTRA_NAME = "Compatibility DD 640kbps"
+EXTRA_NAME = "Compatibility DD {rate}kbps"            # of the added AC-3; rate = its real bit rate
 PCM_KEEP = ("pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le")
 LOST_WINDOW, LOST_PLACES = 30.0, (0.3, 0.5, 0.7)
 
@@ -88,6 +88,7 @@ class Fill:
     sync_ms: int = 0
     frames: int = 0               # silent frames in front (JOIN)
     extra: str = None
+    extra_name: str = ""
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -217,6 +218,11 @@ def _pcm_md5(ctx, path, idx, chain):
     return out.strip()
 
 
+def ac3_rate(channels):
+    """Bit rate (kb/s) of an AC-3 track made here."""
+    return 640 if channels > 2 else 256
+
+
 def _encode(ctx, s, total, tmp, codec=None, bitrate=None, channels=None):
     """The track encoded with silence in front. FLAC and PCM are compared sample by sample."""
     move = total - s.first_ms
@@ -233,7 +239,7 @@ def _encode(ctx, s, total, tmp, codec=None, bitrate=None, channels=None):
         else:
             codec = "ac3"
     if codec == "ac3" and bitrate is None:
-        bitrate = "640k" if (channels or s.channels) > 2 else "256k"
+        bitrate = f"{ac3_rate(channels or s.channels)}k"
     out = os.path.join(tmp, f"enc_{uuid.uuid4().hex[:6]}." + ("ac3" if codec == "ac3" else "eac3" if codec == "eac3" else "mka"))
     cmd = [ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-y", *TIMELINE_INPUT, "-i", s.path, "-map", f"0:{s.idx}", "-map_metadata", "-1",
            "-map_chapters", "-1", "-af", chain,
@@ -328,6 +334,7 @@ def fill(ctx, wanted, tmp, also=None):
             f = Fill(s, total, KEEP)
             if extra:
                 f.extra = _encode(ctx, s, total, tmp, codec="ac3").path
+                f.extra_name = EXTRA_NAME.format(rate=ac3_rate(s.channels))
             out[key] = f
         ctx.progress(lo + (1 - lo) * n / len(todo))
     return out
@@ -487,11 +494,11 @@ def output_path(path, suffix=".bez_mezery"):
     return stem + suffix + (ext or ".mkv")
 
 
-def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True):
+def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, extra_name=None):
     """Repairs one finished file: fills the gaps and moves the fallback tracks that lost theirs. The result is a new file, or
     replaces the original after every packet of the rest was compared. check_lost=False: does not look for tracks that lost their
-    gap; then numpy is not needed (with True and no numpy the file is left alone, reason needs_numpy). Returns FixResult (raises
-    only Cancelled)."""
+    gap; then numpy is not needed (with True and no numpy the file is left alone, reason needs_numpy). extra_name: the name of an
+    added AC-3 track (None = Compatibility DD and its bit rate). Returns FixResult (raises only Cancelled)."""
     from .dts.merge import _same_packets
     from .dts.model import CHECK_TOL_OTHER, CHECK_TOL_VIDEO, VIDEO_NORMALIZE
     from .dts.proof import hash_streams
@@ -562,7 +569,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True):
                     cmd += (["--sync", f"0:{f.sync_ms}"] if f.sync_ms else []) + opts + [f.path]
                     new_of[len(order)] = ("filled", t["id"])
                 elif f.extra:
-                    opts[opts.index("--track-name") + 1] = f"0:{EXTRA_NAME}"
+                    opts[opts.index("--track-name") + 1] = f"0:{f.extra_name if extra_name is None else extra_name}"
                     opts[opts.index("--default-track-flag") + 1] = "0:0"
                     cmd += opts + [f.extra]
                     new_of[len(order)] = ("extra", t["id"])

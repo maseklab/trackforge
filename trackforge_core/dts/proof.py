@@ -6,7 +6,7 @@ import tempfile
 
 from ..context import Cancelled, ToolError
 from ..probe import get_duration
-from .model import (BENIGN_STDERR, EDGE_MAX, PTS_TOL, SEG_MIN_COVER, SEG_MIN_FRAMES, SEG_TOL, SHIFT_MAX_LOST,
+from .model import (BENIGN_STDERR, EDGE_MAX, END_MAX, PTS_TOL, SEG_MIN_COVER, SEG_MIN_FRAMES, SEG_TOL, SHIFT_MAX_LOST,
                     SHIFT_MIN_SHARE, VIDEO_NORMALIZE, DtsError)
 from .scan import scan_file
 
@@ -68,12 +68,15 @@ def hash_streams(ctx, path, specs, tmpdir, duration=0.0, timeline=False, more=()
     return {k: _parse_framemd5(fn) for k, fn in files.items()}, "\n".join(serious)
 
 
-def compare_core(hd_core, core, edge_max=EDGE_MAX, tol=PTS_TOL):
-    """Is every frame of the separate core inside the core of DTS-HD (same bits, same time)?
-    Returns dict: ok, matched, mismatched, core_frames, hd_frames, lead_extra, trail_extra, interior_missing, hd_extra."""
+def compare_core(hd_core, core, edge_max=EDGE_MAX, tol=PTS_TOL, end_max=END_MAX):
+    """Is every frame of the separate core inside the core of DTS-HD (same bits, same time)? Tolerated: edge_max frames more
+    at the very start, end_max at the very end, and other bits in the very last frame of the core (last_differs) – the last
+    packet of a track is often cut or padded by the program that wrote it; DTS-HD has its own sound at that time.
+    Returns dict: ok, matched, mismatched, core_frames, hd_frames, lead_extra, trail_extra, interior_missing, hd_extra, last_differs."""
     i = 0
     matched = mismatched = 0
     missing = []
+    last_differs = False
     for j, (cp, csz, ch) in enumerate(core):
         while i < len(hd_core) and hd_core[i][0] < cp - tol:
             i += 1
@@ -82,6 +85,7 @@ def compare_core(hd_core, core, edge_max=EDGE_MAX, tol=PTS_TOL):
                 matched += 1
             else:
                 mismatched += 1
+                last_differs = j == len(core) - 1
             i += 1
         else:
             missing.append(j)
@@ -92,9 +96,10 @@ def compare_core(hd_core, core, edge_max=EDGE_MAX, tol=PTS_TOL):
     while trail < len(missing) - lead and missing[len(missing) - 1 - trail] == len(core) - 1 - trail:
         trail += 1
     interior = len(missing) - lead - trail
-    ok = matched > 0 and mismatched == 0 and interior == 0 and (lead + trail) <= edge_max
+    ok = matched > 0 and mismatched == int(last_differs) and interior == 0 and lead <= edge_max and trail <= end_max
     return {"ok": ok, "matched": matched, "mismatched": mismatched, "core_frames": len(core), "hd_frames": len(hd_core),
-            "lead_extra": lead, "trail_extra": trail, "interior_missing": interior, "hd_extra": len(hd_core) - matched}
+            "lead_extra": lead, "trail_extra": trail, "interior_missing": interior, "hd_extra": len(hd_core) - matched,
+            "last_differs": last_differs}
 
 
 def _unique_deltas(hd_core, core):

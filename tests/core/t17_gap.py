@@ -255,6 +255,15 @@ def main():
     au = probe_tracks(Ctx(), p("library_dts.mkv"))["audio"]
     c.check("C3 DTS in place: the original track stays, AC-3 from zero added", r.status == "fixed" and r.added == 1 and [q["codec"] for q in au]
             == ["dts", "ac3"] and first(p("library_dts.mkv"), 2) == 0 and near(t14.onset(p("library_dts.mkv"), 2), t14.onset(m("library_dts.mkv"), 1)), f"{r} {au}")
+    named = []
+    for n, kw in (("library_dts", {}), ("library_dts20", {}), ("library_dts20", {"extra_name": "Compatibility Track"})):
+        q = gap.fix_file(Ctx(), m(n + ".mkv"), suffix=".name", check_lost=False, **kw)
+        x = probe_tracks(Ctx(), q.out_path)["audio"][-1]
+        named.append((x["codec"], x["title_raw"], round(sum(z[1] for z in gap._packets(Ctx(), q.out_path, [x["idx"]], outd)[x["idx"]]) * 8 / 44000)))
+        shutil.move(q.out_path, os.path.join(outd, f"named_{len(named)}.mkv"))
+    c.check(f"C3 0.35.0-dev.14: the added track is named by its real bit rate, or by the caller: {[z[1:] for z in named]}", [z[:2] for z in named]
+            == [("ac3", "Compatibility DD 640kbps"), ("ac3", "Compatibility DD 256kbps"), ("ac3", "Compatibility Track")]
+            and all(abs(z[2] - k) <= k * 0.05 for z, k in zip(named, (640, 256, 256))), str(named))
     c.check("C3 once more: nothing to do, the DTS is reported as kept", (lambda q: q.status == "nothing" and len(q.kept) == 1)(gap.fix_file(Ctx(), p("library_dts.mkv"))))
     r = gap.fix_file(Ctx(), p("library_lost.mkv"), in_place=True)
     c.check("C4 fallback that lost its delay: moved back by 8 s and filled, bit by bit the same", r.status == "fixed" and r.added == 0

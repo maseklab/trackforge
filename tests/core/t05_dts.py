@@ -23,7 +23,9 @@ EXPECTED = {
     "two_langs.mkv": (2, "merged", None),
     "core_differs.mkv": (1, "refused", "core_differs"),
     "core_extra1.mkv": (1, "merged", None),
-    "core_extra3.mkv": (1, "refused", "core_differs"),
+    "core_extra6.mkv": (1, "merged", None),
+    "core_extra7.mkv": (1, "refused", "core_differs"),
+    "core_last.mkv": (1, "merged", None),
     "core_short.mkv": (1, "merged", None),
     "stereo_dts.mkv": (0, "nothing", "no_pairs"),
     "hd_only.mkv": (0, "nothing", "no_pairs"),
@@ -66,12 +68,12 @@ def main():
     rep = dts.scan(ctx, [work])
     tot = rep["totals"]
     by = {os.path.basename(f.path): f for f in rep["files"]}
-    c.check("A1 analysis: 19 files, 16 with a pair, 18 pairs, no read error",
-            (tot["files"], tot["files_with_pairs"], tot["pairs"], tot["errors"]) == (19, 16, 18, 0), json.dumps(tot)[:300])
+    c.check("A1 analysis: 21 files, 18 with a pair, 20 pairs, no read error",
+            (tot["files"], tot["files_with_pairs"], tot["pairs"], tot["errors"]) == (21, 18, 20, 0), json.dumps(tot)[:300])
     c.check("A2 pairs per file as expected", all(len(by[f].pairs) == v[0] for f, v in EXPECTED.items()))
     c.check("A3 savings exactly from mkvmerge statistics (no estimate)", tot["saving_estimated_files"] == 0 and tot["saving"] > 0)
-    c.check("A4 frame counts: 4 pairs disagree (+1, +3, −1, −200)",
-            sorted(p.frames_diff for f in rep["files"] for p in f.pairs if p.frames_equal is False) == [-200, -1, 1, 3])
+    c.check("A4 frame counts: 5 pairs disagree (+1, +6, +7, −1, −200)",
+            sorted(p.frames_diff for f in rep["files"] for p in f.pairs if p.frames_equal is False) == [-200, -1, 1, 6, 7])
     paths = dts.write_report(rep, os.path.join(a.work, "t05_report"), roots=[work])
     c.check("A5 protocol md / csv / json", all(os.path.exists(p) for p in paths.values())
             and "Uvolní se" in open(paths["md"], encoding="utf-8").read())
@@ -105,6 +107,9 @@ def main():
             and results["default_core.mkv"].default_moved == [1])
     pr = results["core_extra1.mkv"].proof[0]
     c.check("C8 one extra core frame at the end tolerated and reported", pr["trail_extra"] == 1 and pr["ok"])
+    p6, pl = results["core_extra6.mkv"].proof[0], results["core_last.mkv"].proof[0]
+    c.check("C8 0.35.0-dev.14: 6 extra frames at the end and other bits in the very last one are tolerated and said", p6["trail_extra"] == 6 and pl["last_differs"]
+            and (pl["mismatched"], pl["matched"]) == (1, pl["core_frames"] - 1) and not p6["last_differs"], f"{p6} {pl}")
     r2 = dts.merge_file(ctx, os.path.join(work, "pair_h264.mkv"))
     c.check("C9 existing result is not overwritten", (r2.status, r2.reason) == ("refused", "output_exists"))
 

@@ -42,7 +42,11 @@ READ_RATE = 8000
 WAVE, WAVE_HOP, WAVE_PSR = 2.0, 0.5, 6.5     # s, s; noise gives 4–5
 SHORT, SHORT_HOP = 8.0, 1.0                  # s; envelopes in a shorter piece than for the curve
 AROUND = 12.0                                # s looked at before and after the stretch where the jump has to be
-RUN = {WAVE: (4.0, 1.5), SHORT: (8.0, 2.0)}  # places count only in a row: (it is at least this long, holes at most this long), s
+RUN = {WAVE: (4.0, 1.5, WAVE_HOP), SHORT: (12.0, 2.0, SHORT_HOP)}     # places count only in a row: (it is at least this long,
+#                                              holes at most this long, step), s; one event is seen by all pieces around it, so
+#                                              a row has to be longer than a piece
+DENSE = 0.75                                 # share of the pieces that agree at both ends of a row
+MARGIN = SHORT                               # s added to both sides of a reported stretch: a whole piece may be mistaken
 UNSURE, UNSURE_JUMP = 4.0, 0.080             # s of sound that may be on the wrong side; smaller jumps are not worth a warning
 QUIET = -50.0                                # dB
 
@@ -246,6 +250,16 @@ def jump_hits(ref, dub, delay, a, b, lo, hi, same_lang):
     return sorted(hits)
 
 
+def _dense(row, long, step):
+    """The row without its thin ends: a chance match just after a jump must not make the row before the jump longer."""
+    need = DENSE * (long / step + 1)
+    while row and sum(row[-1] - long - 1e-6 <= x for x in row) < need:
+        row = row[:-1]
+    while row and sum(x <= row[0] + long + 1e-6 for x in row) < need:
+        row = row[1:]
+    return row if row and row[-1] - row[0] >= long else []
+
+
 def jump_between(hits, lo, hi):
     """(from, to): the jump is somewhere between these times – after the last place that says the offset before it and before the
     first one that says the offset after it. Only places in a row count: where the film says something, nearly every piece
@@ -253,11 +267,11 @@ def jump_between(hits, lo, hi):
     piece that overlaps it sees the same."""
     solid = []
     for k in (0, 1):
-        for n, (long, hole) in RUN.items():
+        for n, (long, hole, step) in RUN.items():
             row = []
             for t in [t for t, j, m in hits if (j, m) == (k, n)] + [None]:
                 if row and (t is None or t - row[-1] > hole):
-                    solid += [(x, k) for x in row] if row[-1] - row[0] >= long else []
+                    solid += [(x, k) for x in _dense(row, long, step)]
                     row = []
                 row.append(t)
     solid.sort()
@@ -337,7 +351,7 @@ def unsure_places(dub, delay, jumps):
         a, b = (max(0, int((x - shift) / FRAME_S)) for x in (since, until))
         loud = float(np.count_nonzero(dub.level[a:b] > QUIET)) * FRAME_S
         if abs(after - before) >= UNSURE_JUMP and loud > UNSURE:
-            out.append({"from": round(since, 1), "to": round(until, 1), "jump": round(after - before, 3)})
+            out.append({"from": round(max(0.0, since - MARGIN), 1), "to": round(until + MARGIN, 1), "jump": round(after - before, 3)})
     return out
 
 

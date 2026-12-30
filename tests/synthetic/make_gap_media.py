@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-MEDIA_VERSION = "4"
+MEDIA_VERSION = "5"
 CODECS = {"ac3": ("ac3", ["-c:a", "ac3", "-b:a", "448k"], 6), "eac3": ("eac3", ["-c:a", "eac3", "-b:a", "640k"], 6),
           "eac3_st": ("eac3", ["-c:a", "eac3", "-b:a", "192k"], 2), "aac": ("mka", ["-c:a", "aac", "-b:a", "192k"], 2),
           "mp3": ("mp3", ["-c:a", "libmp3lame", "-b:a", "192k"], 2), "flac": ("flac", ["-c:a", "flac"], 6),
@@ -56,6 +56,8 @@ def main(out_dir):
        "--sync", "0:9001", "--language", "0:slo", "--commentary-flag", "0:yes", "--default-track", "0:no", p("cz_ac3.ac3"),
        "--sync", "0:6000", "--language", "0:ger", p("cz_flac.flac"), "--language", "0:cze", p("cz.srt"))
     mk("library_dts.mkv", p("v.mkv"), "--sync", "0:8000", "--language", "0:cze", "--track-name", "0:Kino", p("cz_dts.dts"))
+    ff("-i", p("cz_dts.dts"), "-ac", "2", "-c:a", "dca", "-strict", "-2", "-b:a", "768k", p("cz_dts20.dts"))
+    mk("library_dts20.mkv", p("v.mkv"), "--sync", "0:8000", "--language", "0:cze", p("cz_dts20.dts"))
     # what TrackForge up to 0.35.0-dev.5 made: the fallback of a track with a gap begins at zero
     ff("-i", p("cz_dts.dts"), "-c:a", "ac3", "-b:a", "448k", p("fb.ac3"))
     mk("library_lost.mkv", p("v.mkv"), "--sync", "0:8000", "--language", "0:cze", p("cz_dts.dts"),

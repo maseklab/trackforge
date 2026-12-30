@@ -215,10 +215,15 @@ def main():
     cmp_ = dts.compare_core
     c.check("E9 proof: identical core", cmp_(hd, fr(100))["ok"])
     c.check("E10 proof: shorter core is fine", cmp_(hd, fr(90))["ok"] and cmp_(hd, fr(90))["hd_extra"] == 10)
-    c.check("E11 proof: 2 extra core frames at the end tolerated, 3 refused",
-            cmp_(fr(98), fr(100))["ok"] and not cmp_(fr(97), fr(100))["ok"])
+    c.check("E11 proof: 6 extra core frames at the end tolerated, 7 refused",
+            cmp_(fr(94), fr(100))["ok"] and not cmp_(fr(93), fr(100))["ok"])
+    one = cmp_(hd, fr(100, bad=(99,)))
+    c.check("E11 proof: other bits in the very last frame tolerated and said, in the last but one or in both not", one["ok"] and one["last_differs"]
+            and one["mismatched"] == 1 and not cmp_(hd, fr(100, bad=(98,)))["ok"] and not cmp_(hd, fr(100, bad=(98, 99)))["ok"]
+            and not cmp_(fr(98), fr(100, bad=(97,)))["ok"], str(one))
     lead = [(round(-0.0107 * 2, 3), 2012, "a"), (round(-0.0107, 3), 2012, "b")] + fr(100)
-    c.check("E12 proof: extra frames at the start tolerated", cmp_(hd, lead)["ok"] and cmp_(hd, lead)["lead_extra"] == 2)
+    c.check("E12 proof: extra frames at the start tolerated", cmp_(hd, lead)["ok"] and cmp_(hd, lead)["lead_extra"] == 2
+            and not cmp_(hd, [(-0.032, 2012, "c")] + lead)["ok"])
     holes = [x for i, x in enumerate(hd) if i != 50]
     c.check("E13 proof: a frame missing in DTS-HD inside the film = refused", not cmp_(holes, fr(100))["ok"])
     c.check("E14 proof: one different frame = refused", not cmp_(hd, fr(100, bad=(40,)))["ok"])

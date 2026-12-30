@@ -2,7 +2,8 @@
 from dataclasses import asdict, dataclass, field
 
 CORE_PROFILES = ("DTS", "DTS-ES", "DTS 96/24")
-EDGE_MAX = 2                 # extra core frames tolerated at the very start / end (2 × 10.7 ms)
+EDGE_MAX = 2                 # extra core frames tolerated at the very start (2 × 10.7 ms)
+END_MAX = 6                  # … and at the very end (64 ms): the program that wrote the file ended the two tracks each on its own
 PTS_TOL = 0.0035             # proof inside one file, 3 ms: MKV keeps whole ms and rounds every track on its own (seen up
                              # to 2 ms with FFmpeg 6.1, 3 ms with 9.1); a DTS frame lasts 10.67 ms, so 3 ms never reaches
                              # the neighbour frame. The half ms is for floats: 5.003 − 5.000 is more than 0.003

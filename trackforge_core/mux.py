@@ -284,7 +284,7 @@ def _fill_gaps(ctx, job, stretched, tmp):
         if f is not None:
             kept += 1
             if f.extra:
-                fl = replace(i.flags, default=False, name=gap.EXTRA_NAME, comment=i.flags.comment or bool(i.track.get("is_comm")) or None,
+                fl = replace(i.flags, default=False, name=f.extra_name, comment=i.flags.comment or bool(i.track.get("is_comm")) or None,
                              vi=i.flags.vi or bool(i.track.get("is_ad")) or None)
                 items.append(Item(i.src, "audio", dict(i.track, codec="ac3"), fl, f.extra, 0))
     return replace(job, items=items, track_order=True), moved, kept

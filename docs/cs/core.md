@@ -189,8 +189,9 @@ najdou jádro uvnitř DTS-HD.
    a stejný počet rámců.
 2. **Důkaz** (jedno úplné čtení): každý rámec samostatného jádra musí být bit po bitu stejný jako jádro uvnitř DTS-HD
    (bitstream filtr FFmpeg `dca_core`), ve stejném pořadí a ve stejném čase (±3 ms: MKV ukládá celé milisekundy a každou
-   stopu zaokrouhluje zvlášť; rámec DTS trvá 10,67 ms). Jádro smí být kratší; navíc smí mít nejvýš 2 rámce a jen na
-   samém začátku nebo konci. Jádro se stejným zvukem v jiném, stále stejně posunutém čase se ohlásí i s posunem
+   stopu zaokrouhluje zvlášť; rámec DTS trvá 10,67 ms). Jádro smí být kratší. Lišit se smí
+   jen na krajích: nejvýš 2 rámce navíc na samém začátku, 6 na samém konci (64 ms) a jiný obsah úplně posledního rámce (`last_differs`;
+   od 0.35.0-dev.14) – konec stopy program, který soubor vytvořil, často ořízne nebo doplní. Jádro se stejným zvukem v jiném, stále stejně posunutém čase se ohlásí i s posunem
    (`core_shifted`), s posunem, který se po filmu mění po částech – třeba když v jedné ze stop chybí rámec –, i s částmi
    a jejich posuny (`core_segments`). Cokoli jiného nebo chyba čtení jádro odmítne.
 2b. **Posunuté jádro** (`core_shifted`, `core_segments`): jediný návrh je **odebrat samostatné jádro**. DTS-HD se nikdy
@@ -312,7 +313,8 @@ hraje o `shift_ms` dřív (`source` = stopa, ze které vzniklo, `places` = shoda
 
 Z Pythonu bez numpy (od 0.35.0-dev.12): `gap.starts(ctx, cesta)` a `gap.fix_file(ctx, cesta, in_place=True, check_lost=False)`.
 `check_lost=False` vynechá hledání stop AC-3, které ztratily posun – jen to numpy potřebuje. S výchozím `True` bez numpy zůstane
-soubor beze změny (`status` `error`, `reason` `needs_numpy`). Stačí FFmpeg, FFprobe a mkvmerge.
+soubor beze změny (`status` `error`, `reason` `needs_numpy`). `extra_name="…"` (od 0.35.0-dev.14) určí název přidané stopy AC-3; jinak se jmenuje
+`Compatibility DD` se skutečným datovým tokem (640 kb/s, stereo a mono 256). Stačí FFmpeg, FFprobe a mkvmerge.
 
 Od 0.35.0-dev.8 se film čte jednou pro kontrolu i všechny stopy `join`, jednou ho čte mkvmerge a jednou se čte výsledek
 (`encode` a přidané AC-3 ho čtou znovu). Rozepsaný výsledek se jmenuje `_gap_tmp_….part`. Události: `gap.start`, `gap.read`, `gap.fill`,
