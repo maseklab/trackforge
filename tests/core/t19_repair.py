@@ -112,8 +112,26 @@ def main():
         t = (r.get("added_tracks") or [{}])[0] if r else {}
         c.check(f"B{n} {b}: not repaired ({code}), stays unverified, no file", rc == 0 and r["status"] == "unverified" and t.get("repair_error") == code
                 and not t["repaired"] and os.listdir(out) == [], f"{err[-300:]} {str(t)[:300]} {os.listdir(out)}")
+    # 0.35.0-dev.13: the place of a jump where the film has only speech
+    for n, (g, b, found) in enumerate((("g_faint", "d_faint", True), ("g_talk", "d_talk", False)), 8):
+        out = os.path.join(outd, b)
+        rc, r, err = cli("solve", m(g), m(b), "--add", "2", "--repair", out)
+        t = (r.get("added_tracks") or [{}])[0] if r else {}
+        at = [e["t"] for e in t.get("edits") or []]
+        if found:
+            c.check(f"B{n} {b}: quiet music under the speech, the jump at 160 s is found ({at})", rc == 0 and r["status"] == "verified" and t["ok"]
+                    and not t["unsure"] and len(at) == 1 and abs(at[0] - 160) <= 2.0, f"{err[-300:]} {str(t)[:400]}")
+        else:
+            u = (t.get("unsure") or [{}])[0]
+            c.check(f"B{n} {b}: nothing but speech, the stretch {u.get('from')}–{u.get('to')} s is reported and the result is not verified", rc == 0
+                    and r["status"] == "unverified" and not r["verification"]["passed"] and t["repaired"] and not t["ok"] and len(t["unsure"]) == 1
+                    and 145 <= u["from"] <= 160 <= u["to"] <= 190 and abs(u["jump"] + 0.4) < 0.02 and os.path.isfile(t["path"]), f"{err[-300:]} {str(t)[:400]}")
     from trackforge_core import repair
-    from trackforge_core.repair import RepairError
+    from trackforge_core.repair import RepairError, jump_between
+    pts = [(float(x), 0, 2.0) for x in range(20)] + [(float(x), 1, 2.0) for x in range(50, 70)]
+    more = sorted(pts + [(30.0 + x, 0, 8.0) for x in range(6)] + [(33.0, 0, 2.0), (34.5, 0, 2.0), (40.0, 0, 2.0), (41.0, 1, 2.0)])
+    c.check("A7 chance matches here and there do not move the borders", jump_between(pts, 10.0, 60.0) == (19.0, 50.0)
+            and jump_between(more, 10.0, 60.0) == (19.0, 50.0) and jump_between([(5.0, 0, 2.0)], 1.0, 9.0) == (1.0, 9.0), str(jump_between(more, 10.0, 60.0)))
     real, detail = repair.plan, ""
     repair.plan = lambda times, level, shift: (0.0, np.arange(len(times)) + 8)        # a wrong plan: 256 ms late everywhere
     try:
@@ -140,6 +158,15 @@ def main():
         tags = ctx.run([ctx.tools.ffprobe, "-v", "error", "-show_entries", "format_tags:stream_tags=language", "-of", "default=nw=1", out]) if ok is True else ""
         c.check(f"C {name}: the log and the tag say it was repaired, the language is kept", "opravena bez převodu" in log and "repaired" in tags
                 and "AUDIO_SYNC_CHECK=verified" in tags and "language=cze" in tags, tags)
+    app = make_app(suite)
+    app.save_config = lambda *x: None
+    tg, tb = app.get_tracks(m("g_talk")), app.get_tracks(m("d_talk"))
+    out = os.path.join(outd, "talk.mkv")
+    ok = app.analyze_and_mux_pair(m("g_talk"), m("d_talk"), out, 1, 1, 10, "Klasický", list(tg["audio"]), True, [t for t in tb["audio"] if t["idx"] == 2], False,
+                                  [], tg["mkv_v"], interactive=False)
+    log = "\n".join(app._lines)
+    c.check("C talk: the batch makes no film of a guess, the log says what to listen to", ok is False and not os.path.exists(out)
+            and "poslechněte si: 0:02:" in log and "není ověřená celá" in log, log[-1500:])
     return c.done()
 
 

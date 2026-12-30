@@ -153,6 +153,7 @@ co se ví o každé přidávané stopě:
 | `where` | proti čemu je vidět plavání nebo skok: `good` (kvalitní film), nebo `own` (originál z jejího souboru) |
 | `repaired`, `path`, `delay_ms` | opravená stopa a její posun ve filmu (místo `delay` a `extra`) |
 | `inserted`, `dropped`, `edits[]`, `share` | vložené tiché a vynechané rámce, místa (`t`, `frames`, `level` v dB), podíl míst do 40 ms po opravě |
+| `unsure[]` | úseky (`from`, `to` v sekundách kvalitního filmu, `jump` v s), kde je místo skoku jen odhad a je potřeba je poslechnout; `ok` je pak `false`, stopa je `repaired` a `status` zůstane `unverified` |
 | `repair_error`, `repair_detail` | proč se neopravila: `format`, `tempo`, `few_places`, `hole`, `cut`, `too_many`, `read_error`, `frames`, `check`, `tool` |
 
 `verification` (`verify` ho vrací přímo): `passed` a `checks[]`:
@@ -403,6 +404,8 @@ další cesty:
 
 **Oprava bez převodu.** Dabing, který plave nebo skáče, jde opravit, když je v AC-3 nebo E-AC-3 bez Atmosu a nemění se mu tempo. Obě stopy
 se jednou dekódují od začátku do konce a posun se změří v úsecích po 16 s každé 4 s. V tichých místech se pak vynechají celé rámce
-(32 ms), nebo se vloží tiché; skok se srovná tam, kde nastal. Všechny ostatní rámce zůstanou, jak byly. Hotová stopa se znovu
+(32 ms), nebo se vloží tiché; skok se srovná tam, kde nastal – místo se hledá
+podle zvukových vln bez středového kanálu. Kde je slyšet jen řeč a na špatné straně by mohly být víc než 4 s, je úsek v `unsure`
+a výsledek není ověřený. Všechny ostatní rámce zůstanou, jak byly. Hotová stopa se znovu
 změří po celém filmu: aspoň 90 % míst do 40 ms, jinak se nepoužije. Skok nad 1 s je jiný sestřih a neopravuje se; chybějící
 scény se nedoplňují.

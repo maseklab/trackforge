@@ -254,14 +254,26 @@ def repair_error_text(result, lang="cs"):
     return REPAIR_ERROR[_lang(lang)].get(code, code).format(detail=result.get("repair_detail") or "") if code else ""
 
 
+def unsure_text(result, lang="cs"):
+    """Stretches of a repaired track that have to be heard, because the place of a jump is a guess there (dict of AddedTrack)."""
+    def at(t):
+        return f"{int(t) // 3600}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
+    places = ", ".join(f"{at(x['from'])}–{at(x['to'])} ({x['jump'] * 1000:+.0f} ms)" for x in result.get("unsure") or [])
+    if not places:
+        return ""
+    return (f"přesné místo skoku tu nejde určit, poslechněte si: {places}" if _lang(lang) == "cs" else
+            f"the exact place of a jump cannot be found here, listen to: {places}")
+
+
 def added_text(result, lang="cs"):
     """One sentence about an added track (dict of AddedTrack): how it was verified, or what is wrong with it."""
     lg = _lang(lang)
     if result.get("repaired"):
         what = (result.get("inserted") or 0, result.get("dropped") or 0, len(result.get("edits") or []), (result.get("share") or 0) * 100)
+        more = unsure_text(result, lg)
         return (("opravena bez převodu: {2} zásahů ({0} tichých rámců vloženo, {1} vynecháno), při kontrole sedí na {3:.0f} % míst" if lg == "cs" else
                  "repaired without encoding: {2} changes ({0} silent frames in, {1} frames out), it fits at {3:.0f} % of the places")
-                .format(*what))
+                .format(*what)) + (f"; {more}" if more else "")
     if not result.get("ok"):
         return ADDED_VERDICT[lg].get(result.get("verdict"), "?").format(where=ADDED_WHERE[lg].get(result.get("where"), ""))
     out = ("sedí, ověřeno " if lg == "cs" else "fits, verified ") + ADDED_VIA[lg].get(result.get("via"), "")

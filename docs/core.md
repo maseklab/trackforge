@@ -154,6 +154,7 @@ about every added track:
 | `where` | against what a drift or a jump was seen: `good` or `own` (the original of its own file) |
 | `repaired`, `path`, `delay_ms` | the repaired track and its delay in the film (instead of `delay` and `extra`) |
 | `inserted`, `dropped`, `edits[]`, `share` | silent frames put in, frames left out, the places (`t`, `frames`, `level` in dB), share of the places within 40 ms afterwards |
+| `unsure[]` | stretches (`from`, `to` in s of the good film, `jump` in s) where the place of a jump is only a guess and has to be heard; then `ok` is `false`, the track is `repaired` and `status` stays `unverified` |
 | `repair_error`, `repair_detail` | why it was not repaired: `format`, `tempo`, `few_places`, `hole`, `cut`, `too_many`, `read_error`, `frames`, `check`, `tool` |
 
 `verification` (`verify` returns it at the top level): `passed` and `checks[]`:
@@ -409,5 +410,6 @@ other ways:
 **Repair without encoding.** A dub that drifts or jumps can be repaired when it is AC-3 or E-AC-3 without Atmos and its tempo does not
 change. Both tracks are decoded once from the beginning to the end and the offset is measured in pieces of 16 s every 4 s. Whole frames
 (32 ms) are then left out, or silent ones put in, in quiet places; a jump is changed where it happens. All other frames stay as
-they were. The finished track is measured over the whole film again: at least 90 % of the places within 40 ms, otherwise it is
+they were. The place of a jump is looked for by the sound waves without the centre channel. Where nothing but speech is heard and
+more than 4 s of it may be on the wrong side, the stretch is in `unsure` and the result is not verified. The finished track is measured over the whole film again: at least 90 % of the places within 40 ms, otherwise it is
 not used. A jump over 1 s is another cut and is not repaired; missing scenes are not filled.

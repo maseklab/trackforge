@@ -46,6 +46,7 @@ class AddedTrack:
     dropped: int = 0
     edits: list = field(default_factory=list)
     share: float = None
+    unsure: list = field(default_factory=list)    # stretches [{"from", "to", "jump"}] to be heard: a jump is somewhere there (then ok = False)
     repair_error: str = None
     repair_detail: str = ""
     base: Check = field(default=None, repr=False, compare=False)       # the check that saw the drift or the jumps

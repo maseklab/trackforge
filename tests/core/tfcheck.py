@@ -227,7 +227,7 @@ def ensure_gap_media(work):
 def ensure_dub_media(work):
     """Pairs of make_dub_media.py (another mix, an offset, a drift and jumps of the added dub, the picture)."""
     d = os.path.join(work, "dub")
-    if not os.path.exists(os.path.join(d, "d_wobble.mkv")) or _media_version(d) != "1":
+    if not os.path.exists(os.path.join(d, "d_wobble.mkv")) or _media_version(d) != "2":
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_dub_media.py"), d], check=True, env=media_env())
     return d
 

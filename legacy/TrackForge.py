@@ -65,7 +65,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.35.0-dev.12"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.35.0-dev.13"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -4338,10 +4338,10 @@ class TrackForgeApp:
         elif c == "repair.check":
             self.log(f"      Nová stopa: {ev['edits']} zásahů, {ev['inserted']} tichých rámců vloženo, {ev['dropped']} vynecháno. Měřím ji znovu po celé délce…")
         elif c == "repair.result":
-            if ev["ok"]:
+            if ev["repaired"]:
                 for x in ev["edits"]:
                     self.log(f"      {int(x['t']) // 3600}:{int(x['t']) // 60 % 60:02d}:{int(x['t']) % 60:02d}  {x['frames'] * 32:+d} ms (hlasitost {x['level']:.0f} dB)")
-                self.log(f"   -> ✅ Stopa [{ev['track']}] {ev['lang'].upper()} {tfc_texts.added_text(ev, 'cs')}.")
+                self.log(f"   -> {'✅' if ev['ok'] else '⚠️'} Stopa [{ev['track']}] {ev['lang'].upper()} {tfc_texts.added_text(ev, 'cs')}.")
             else:
                 self.log(f"   -> ⚠️ Stopu [{ev['track']}] {ev['lang'].upper()} opravit nejde: {tfc_texts.repair_error_text(ev, 'cs')}.")
         elif c == "subs.duplicate":
@@ -4533,10 +4533,13 @@ class TrackForgeApp:
                     parts = [f"stopa [{a.track}] {a.lang.upper()} {tfc_texts.added_text(a.to_dict(), 'cs')}" +
                              (f" (opravit nejde: {tfc_texts.repair_error_text(a.to_dict(), 'cs')})" if a.repair_error else "") for a in bad_ones]
                     unknown = all(a.verdict == "unmeasurable" for a in bad_ones)
-                    msg = (("Obraz obou souborů sedí" if sol.relation == "picture" else "Společná stopa sedí") +
+                    guess = all(a.repaired for a in bad_ones)
+                    msg = (("Přidávaná stopa z dabingu je opravená, ale není ověřená celá – " + "; ".join(parts) +
+                            ". Zbytek filmu při kontrole sedí.") if guess else
+                           (("Obraz obou souborů sedí" if sol.relation == "picture" else "Společná stopa sedí") +
                            (", ale přidávanou stopu z dabingu se nepodařilo ověřit – " if unknown else ", ale přidávaná stopa z dabingu NESEDÍ – ") +
                            "; ".join(parts) + (". Výsledek před použitím zkontrolujte poslechem." if unknown else
-                                               ". Výsledek by pravděpodobně nebyl synchronní."))
+                                               ". Výsledek by pravděpodobně nebyl synchronní.")))
                 elif str(ref.rule).startswith("anchors"):
                     msg = (f"Kontrolní měření NEPOTVRDILO synchronizaci: {tfc_texts.verify_reason_text(ref.to_dict(), 'cs')}. "
                            f"Výsledek by pravděpodobně nebyl synchronní.")

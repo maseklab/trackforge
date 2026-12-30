@@ -5,6 +5,10 @@ whole frames of AC-3 / E-AC-3 (32 ms) are left out or silent ones are put in, in
 than about a frame from where it belongs. Every other frame stays bit by bit as it was. The finished track is measured
 again over the whole film, and a track that does not fit is not used.
 
+Where the offset jumps, the change belongs to the very place of the jump. It is looked for by the sound waves (without the
+centre channel) and by short envelopes. When the film says nothing there for a while (only speech, which every language has its
+own), the place is a guess: the stretch is reported (Repair.unsure) and the track is not taken for verified.
+
 Missing scenes are not filled: a jump over MAX_JUMP is another cut of the film, not a badly timed dub.
 """
 import os
@@ -34,6 +38,13 @@ MIN_CLEAR = 12                               # clear places needed
 FIT, FIT_SHARE = 0.040, 0.90                 # the finished track: this share of the places within 40 ms
 MAX_EDITS = 80
 READ_RATE = 8000
+# the place of a jump
+WAVE, WAVE_HOP, WAVE_PSR = 2.0, 0.5, 6.5     # s, s; noise gives 4–5
+SHORT, SHORT_HOP = 8.0, 1.0                  # s; envelopes in a shorter piece than for the curve
+AROUND = 12.0                                # s looked at before and after the stretch where the jump has to be
+RUN = {WAVE: (4.0, 1.5), SHORT: (8.0, 2.0)}  # places count only in a row: (it is at least this long, holes at most this long), s
+UNSURE, UNSURE_JUMP = 4.0, 0.080             # s of sound that may be on the wrong side; smaller jumps are not worth a warning
+QUIET = -50.0                                # dB
 
 
 class RepairError(Exception):
@@ -49,6 +60,20 @@ class Sound:
     """Envelopes of a whole track on the timeline of the container, and how loud every 32 ms are (dB)."""
     env: dict
     level: np.ndarray
+    pcm: str = None                          # the decoded track (READ_RATE, int16), kept only when it is asked for
+    channels: int = 0
+
+    def piece(self, t, size):
+        """size seconds from the time t, zeros outside of the track."""
+        a, n = int(round(t * READ_RATE)), int(round(size * READ_RATE))
+        out = np.zeros((n, self.channels))
+        width = 2 * self.channels
+        lo, hi = max(0, a), min(os.path.getsize(self.pcm) // width, a + n)
+        if hi > lo:
+            with open(self.pcm, "rb") as fh:
+                fh.seek(lo * width)
+                out[lo - a:hi - a] = np.frombuffer(fh.read((hi - lo) * width), dtype=np.int16).reshape(-1, self.channels)
+        return out
 
 
 @dataclass
@@ -61,13 +86,15 @@ class Repair:
     curve: list = field(default_factory=list)      # [(s in the good film, offset in s)]
     share: float = 0.0                             # of the places of the finished track within 40 ms
     checked: int = 0
+    unsure: list = field(default_factory=list)     # [{"from", "to": s in the good film, "jump": s}]: the place of a jump is a guess there
 
 
 # ---------------------------------------------------------------------------------------------------
 # Measuring
 # ---------------------------------------------------------------------------------------------------
-def read_sounds(ctx, tracks, tmp):
-    """Whole tracks [(Track, extra FFmpeg output or None)] decoded once: a file with two of them is read once. Returns [Sound]."""
+def read_sounds(ctx, tracks, tmp, keep=False):
+    """Whole tracks [(Track, extra FFmpeg output or None)] decoded once: a file with two of them is read once. Returns [Sound];
+    keep: the decoded tracks stay in tmp (Sound.pcm)."""
     files, by_path = [], {}
     for n, (t, more) in enumerate(tracks):
         files.append(os.path.join(tmp, f"pcm_{uuid.uuid4().hex[:6]}.raw"))
@@ -83,8 +110,13 @@ def read_sounds(ctx, tracks, tmp):
             ctx.run(cmd, tick=ctx.watch_ffmpeg(seen, get_duration(ctx, path)))
     out = []
     for (t, _more), f in zip(tracks, files):
-        out.append(_sound(ctx, f, stream_info(ctx, t)[0]))
-        os.remove(f)
+        channels = stream_info(ctx, t)[0]
+        s = _sound(ctx, f, channels)
+        if keep:
+            s.pcm, s.channels = f, channels
+        else:
+            os.remove(f)
+        out.append(s)
     return out
 
 
@@ -173,6 +205,70 @@ def parts_of(points):
     return out
 
 
+def jump_hits(ref, dub, delay, a, b, lo, hi, same_lang):
+    """Places between lo and hi (time of the reference) where the sound clearly says that the offset is a or b:
+    [(time, 0 = a / 1 = b, s of sound it was measured on)]. Clearly = the best match of all within a second is at that offset."""
+    near = min(0.045, abs(a - b) / 2.5)
+    mid, reach = (a + b) / 2, 1.0 + abs(a - b) / 2
+    hits = []
+
+    def note(t, offset, quality, need, size):
+        if offset is not None and quality >= need:
+            for k, o in enumerate((a, b)):
+                if abs(offset - o) <= near:
+                    hits.append((t, k, size))
+    if ref.pcm and dub.pcm:
+        t, n = lo, int(WAVE * READ_RATE)
+        while t + WAVE <= hi:
+            x, y = channel_mixes(ref.piece(t, WAVE)), channel_mixes(dub.piece(t - delay - mid - reach, WAVE + 2 * reach))
+            best = (0.0, None)
+            for k in pair_signals(x, y, same_lang):
+                if k not in x or k not in y:
+                    continue                                          # (noise is an envelope, not a wave)
+                size = 1 << int(np.ceil(np.log2(len(y[k]) + n)))
+                u, v = np.fft.rfft(x[k], size), np.fft.rfft(y[k], size)
+                # every frequency weighs the same: speech is a few strong tones, which match each other at many offsets
+                r = np.abs(np.fft.irfft(v * np.conj(u) / (np.abs(u) * np.abs(v) + 1e-6), size)[:len(y[k]) - n + 1])
+                i = int(np.argmax(r))
+                q = float(r[i] / (np.sqrt(np.mean(r * r)) + 1e-12))
+                if q > best[0]:
+                    best = (q, mid + reach - i / READ_RATE)
+            note(t + WAVE / 2, best[1], best[0], WAVE_PSR, WAVE)
+            t += WAVE_HOP
+    t, n = lo, int(SHORT * RATE)
+    base = int(round((delay + mid) * RATE))
+    while t + SHORT <= hi:
+        i = int(round(t * RATE))
+        best = max((xcorr_peak(_piece(ref.env[k], i, n), _piece(dub.env[k], i - base, n), RATE, max_lag=reach)
+                    for k in pair_signals(ref.env, dub.env, same_lang) if k in ref.env and k in dub.env), key=lambda v: v[1], default=(None, 0.0, 0.0))
+        note(t + SHORT / 2, None if best[0] is None else best[0] + base / RATE - delay, best[1], ANCHOR_MIN_PSR, SHORT)
+        t += SHORT_HOP
+    return sorted(hits)
+
+
+def jump_between(hits, lo, hi):
+    """(from, to): the jump is somewhere between these times – after the last place that says the offset before it and before the
+    first one that says the offset after it. Only places in a row count: where the film says something, nearly every piece
+    does. Here and there a piece of speech matches by chance (all languages have their pauses at the same time), and every
+    piece that overlaps it sees the same."""
+    solid = []
+    for k in (0, 1):
+        for n, (long, hole) in RUN.items():
+            row = []
+            for t in [t for t, j, m in hits if (j, m) == (k, n)] + [None]:
+                if row and (t is None or t - row[-1] > hole):
+                    solid += [(x, k) for x in row] if row[-1] - row[0] >= long else []
+                    row = []
+                row.append(t)
+    solid.sort()
+    if not solid:
+        return lo, hi
+    before = np.concatenate([[0], np.cumsum([k == 0 for _t, k in solid])])
+    after = np.concatenate([np.cumsum([k == 1 for _t, k in solid][::-1])[::-1], [0]])
+    n = int(np.argmax(before + after))
+    return (solid[n - 1][0] if n else lo), (solid[n][0] if n < len(solid) else hi)
+
+
 def jump_place(ref, dub, delay, a, b, lo, hi, same_lang):
     """Where between lo and hi (time of the reference) the offset changes from a to b: the split where the sound before it fits
     with a and the sound after it with b best."""
@@ -193,7 +289,8 @@ def jump_place(ref, dub, delay, a, b, lo, hi, same_lang):
 # Plan
 # ---------------------------------------------------------------------------------------------------
 def wanted(ref, dub, delay, points, same_lang):
-    """The whole shift (delay + offset) for any time of the dub: function, plus the jumps [(time in the dub, before, after)]."""
+    """The whole shift (delay + offset) for any time of the dub: function, plus the jumps [(time in the dub, before, after, from,
+    to)]: the jump is somewhere from–to (time of the reference)."""
     if len(points) < MIN_CLEAR:
         raise RepairError("few_places", str(len(points)))
     parts = parts_of(points)
@@ -215,8 +312,12 @@ def wanted(ref, dub, delay, points, same_lang):
             before, after = float(np.median([p[1] for p in parts[k - 1][-5:]])), float(np.median([p[1] for p in part[:5]]))
             if abs(after - before) > MAX_JUMP:
                 raise RepairError("cut", f"{after - before:+.2f}")
-            at = jump_place(ref, dub, delay, before, after, max(0.0, parts[k - 1][-1][0] - WINDOW / 2), part[0][0] + WINDOW / 2, same_lang)
-            jumps.append((at - delay - before, before, after))
+            lo, hi = max(0.0, parts[k - 1][-1][0] - WINDOW / 2), min(end, part[0][0] + WINDOW / 2)
+            a = max(lo - AROUND, parts[k - 1][0][0] - WINDOW / 2, 0.0)
+            b = min(hi + AROUND, part[-1][0] + WINDOW / 2, end)
+            since, until = jump_between(jump_hits(ref, dub, delay, before, after, a, b, same_lang), lo, hi)
+            at = jump_place(ref, dub, delay, before, after, since, until, same_lang) if until - since > 2 / RATE else (since + until) / 2
+            jumps.append((at - delay - before, before, after, since, until))
 
     def shift(u):
         u = np.asarray(u, dtype=float)
@@ -226,6 +327,18 @@ def wanted(ref, dub, delay, points, same_lang):
             out[k == n] = np.interp(u[k == n], x, y)
         return out
     return shift, jumps
+
+
+def unsure_places(dub, delay, jumps):
+    """Jumps whose place is a guess: more than UNSURE seconds of the dub that are not quiet may be on the wrong side of it."""
+    out = []
+    for _u, before, after, since, until in jumps:
+        shift = delay + (before + after) / 2
+        a, b = (max(0, int((x - shift) / FRAME_S)) for x in (since, until))
+        loud = float(np.count_nonzero(dub.level[a:b] > QUIET)) * FRAME_S
+        if abs(after - before) >= UNSURE_JUMP and loud > UNSURE:
+            out.append({"from": round(since, 1), "to": round(until, 1), "jump": round(after - before, 3)})
+    return out
 
 
 def plan(times, level, shift):
@@ -321,7 +434,7 @@ def repair_track(ctx, ref, dub, delay, tmp, same_lang=False, name="dub"):
     ctx.emit("repair.read", idx=dub.idx, lang=dub.lang)
     try:
         with ctx.span(0.0, 0.8):
-            a, b = read_sounds(ctx, [(ref, None), (dub, more)], tmp)
+            a, b = read_sounds(ctx, [(ref, None), (dub, more)], tmp, keep=True)
     except ToolError as e:
         raise RepairError("read_error", str(e)[-300:]) from e
     from .dts.proof import _parse_framemd5
@@ -331,7 +444,11 @@ def repair_track(ctx, ref, dub, delay, tmp, same_lang=False, name="dub"):
     points, tried = curve(ctx, a, b, delay, same_lang)
     ctx.emit("repair.curve", idx=dub.idx, clear=len(points), tried=tried, lo=min((p[1] for p in points), default=0.0),
              hi=max((p[1] for p in points), default=0.0))
-    shift, _jumps = wanted(a, b, delay, points, same_lang)
+    shift, jumps = wanted(a, b, delay, points, same_lang)
+    unsure = unsure_places(b, delay, jumps)
+    for x in (a, b):
+        os.remove(x.pcm)
+        x.pcm = None
     times = np.array([p[0] for p in packets], dtype=float)
     at = np.clip(np.round(times / FRAME_S).astype(int), 0, len(b.level) - 1)
     level = b.level[at]
@@ -360,7 +477,7 @@ def repair_track(ctx, ref, dub, delay, tmp, same_lang=False, name="dub"):
         raise RepairError("too_many", str(len(edits)))
     out = _write(ctx, s, raw, packets, keep, tmp, name)
     res = Repair(out, int(round(sync_s * 1000)), sum(e["frames"] for e in edits if e["frames"] > 0), -sum(e["frames"] for e in edits if e["frames"] < 0),
-                 edits, [(round(t, 1), round(o, 4)) for t, o in points])
+                 edits, [(round(t, 1), round(o, 4)) for t, o in points], unsure=unsure)
     # the finished track, measured over the whole film again
     ctx.emit("repair.check", idx=dub.idx, inserted=res.inserted, dropped=res.dropped, edits=len(edits))
     done = read_sounds(ctx, [(Track(out, 0, dub.channels, dub.lang), None)], tmp)[0]
@@ -408,7 +525,8 @@ def wanted_tracks(sol):
 
 def repair_added(ctx, sol, good, bad, added, dur_g, dur_b, folder):
     """Repairs the added tracks of a solution that drift or jump. The new tracks are written into folder; sol gets their paths
-    and delays, and becomes verified when nothing else is wrong. Returns True when something was repaired."""
+    and delays, and becomes verified when nothing else is wrong. A repaired track with a jump whose place is only a guess has
+    unsure stretches, is not ok and the solution stays unverified. Returns True when something was repaired."""
     todo, changed = wanted_tracks(sol), False
     for n, t in enumerate(todo):
         track, same_good = next(a for a in added if a[0].idx == t.track)
@@ -426,6 +544,8 @@ def repair_added(ctx, sol, good, bad, added, dur_g, dur_b, folder):
             delay = int(round(r.delay_ms + move * 1000))
             for x in r.edits:
                 x["t"] = round(x["t"] + move, 2)                      # in the time of the good film
+            for x in r.unsure:
+                x["from"], x["to"] = round(x["from"] + move, 1), round(x["to"] + move, 1)
             fixed = Track(path, 0, track.channels, track.lang)
             checks = [run_check(ctx, Model(1.0, r.delay_ms / 1000), replace(t.base, bad=fixed), dur_b if own else dur_g, get_duration(ctx, path))]
             for c in added_checks(good, fixed, same_good):
@@ -442,7 +562,8 @@ def repair_added(ctx, sol, good, bad, added, dur_g, dur_b, folder):
             for c in checks[1:]:
                 c.replaced = not c.passed
             sol.verification.checks += checks
-            t.ok, t.repaired, t.path, t.delay_ms, t.inserted, t.dropped, t.edits, t.share = True, True, path, delay, r.inserted, r.dropped, r.edits, r.share
+            t.ok, t.repaired, t.path, t.delay_ms, t.inserted, t.dropped, t.edits, t.share = not r.unsure, True, path, delay, r.inserted, r.dropped, r.edits, r.share
+            t.unsure = r.unsure
             t.via = "dub_file" if own else "direct"
             changed = True
         except (RepairError, gap.GapError) as e:

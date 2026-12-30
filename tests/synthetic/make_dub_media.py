@@ -9,6 +9,8 @@ later by 1.256 s (delay −1.256 s) and has English (0:1) and Czech (0:2, E-AC-3
   d_drift    Czech drifts from +265 to +150 ms   d_jumps    Czech −120 / −290 / +230 ms in three parts
   d_cut      Czech jumps by 1.3 s in the middle  d_aac      d_drift in a format that cannot be repaired
   d_wobble   English of the dub file wanders by 40–140 ms, Czech in sync with the picture
+  g_talk + d_talk    nothing but speech from 150 to 185 s, Czech jumps by +0.4 s at 160 s: the place cannot be known
+  g_faint + d_faint  the same with quiet music under the speech there: the place can be found by the sound waves
   p_good     the picture of g_same with black bars and darker (as HDR read as SDR); p_cut: 0.5 s of the picture missing
 
 Requires: ffmpeg, mkvmerge, numpy, scipy.   Usage:  python make_dub_media.py <output_folder>
@@ -24,7 +26,8 @@ from make_measure_media import SR, bed, effects, ff, n_of, run, shift, speech, w
 DUR = 360.0
 FPS = 24000 / 1001
 LATER = 1.256
-MEDIA_VERSION = "1"
+MEDIA_VERSION = "2"
+TALK, TALK_JUMP, FAINT = (150.0, 185.0), 160.0, 0.25        # s, s, how loud the music is under the speech in g_faint
 
 
 def curve(x, points):
@@ -98,6 +101,12 @@ def main(out):
              "cz_jumps": shift(curve(own_cz, [(0, -0.12), (110, -0.12), (110, -0.29), (235, -0.29), (235, 0.23), (DUR, 0.23)]), LATER),
              "cz_cut": shift(curve(own_cz, [(0, -0.1), (180, -0.1), (180, 1.2), (DUR, 1.2)]), LATER)}
     sound["cz_aac"] = sound["cz_drift"]
+    for name, rest in (("talk", 0.0), ("faint", FAINT)):
+        less = me.copy()
+        less[n_of(TALK[0]):n_of(TALK[1])] *= rest
+        sound[f"g_{name}"] = less + 1.2 * en
+        sound[f"en_{name}"] = shift(sound[f"g_{name}"], LATER)
+        sound[f"cz_{name}"] = shift(curve(0.9 * less + 1.2 * cz, [(0, -0.1), (TALK_JUMP, -0.1), (TALK_JUMP, 0.3), (DUR, 0.3)]), LATER)
     for name, x in sound.items():
         write_wav(p(name + ".wav"), x)
         codec = {"cz_jumps": "eac3", "cz_aac": "aac"}.get(name, "ac3")
@@ -108,10 +117,12 @@ def main(out):
     film(p("v_cut.mkv"), 0.0, n - 12, skip=(n // 2, 12))
     film(p("v_dub.mkv"), LATER, n)
     lead = round((int(round(LATER * FPS)) / FPS - LATER) * 1000)      # whole frames: the picture is moved to the exact offset
-    for name, v, a in (("g_same", "v_good", "g_same"), ("g_mix", "v_good", "g_mix"), ("p_good", "v_bars", "g_same"), ("p_cut", "v_cut", "g_same")):
+    for name, v, a in (("g_same", "v_good", "g_same"), ("g_mix", "v_good", "g_mix"), ("p_good", "v_bars", "g_same"), ("p_cut", "v_cut", "g_same"),
+                       ("g_talk", "v_good", "g_talk"), ("g_faint", "v_good", "g_faint")):
         run(["mkvmerge", "-q", "-o", p(name + ".mkv"), p(v + ".mkv"), "--language", "0:eng", p(a + ".ac3")])
     for name, e, c in (("d_ok", "en", "cz_ok.ac3"), ("d_offset", "en", "cz_offset.ac3"), ("d_drift", "en", "cz_drift.ac3"),
-                       ("d_jumps", "en", "cz_jumps.eac3"), ("d_cut", "en", "cz_cut.ac3"), ("d_aac", "en", "cz_aac.aac"), ("d_wobble", "en_wobble", "cz_ok.ac3")):
+                       ("d_jumps", "en", "cz_jumps.eac3"), ("d_cut", "en", "cz_cut.ac3"), ("d_aac", "en", "cz_aac.aac"), ("d_wobble", "en_wobble", "cz_ok.ac3"),
+                       ("d_talk", "en_talk", "cz_talk.ac3"), ("d_faint", "en_faint", "cz_faint.ac3")):
         run(["mkvmerge", "-q", "-o", p(name + ".mkv"), "--sync", f"0:{-lead}", p("v_dub.mkv"), "--language", "0:eng", p(e + ".ac3"),
              "--language", "0:cze", p(c)])
     for f in os.listdir(out):
