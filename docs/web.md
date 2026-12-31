@@ -1,16 +1,50 @@
 # Web application (Docker)
 
-**English** · [Česky](cs/web.md)
+**English** · [Česky](cs/web.md) · [the same for Windows](windows.md)
 
 > **Development version.** The image `:dev` changes often; `:latest` appears with the release 0.36.0.
 
-TrackForge as a container: it goes through the libraries you connect, shows what is wrong with finished films and repairs them.
-For now it looks for two things:
+TrackForge as a container. It does two things: it **adds a dub and subtitles from another copy of a film**, and it **puts the films you
+already have in order**.
 
-- **Late start of the audio** – a track that begins only some seconds after the picture. The sync is right, but Plex cannot
-  start transcoding such a film. The repair fills the start with silence.
-- **Spare DTS core** – the same DTS core stored twice, as a separate track and inside DTS-HD. The repair removes the copy after
-  a bit-exact proof and frees 0.5 to 4 GB per film. A core shifted in time waits for your decision.
+## Dubbing
+
+You choose a film with a good picture and a second file with the dub; for a series two folders (the episodes are paired by their names).
+TrackForge reads both files and measures by itself how they fit.
+
+- **Tracks** – what the result takes from both files, in which order, with which names and flags. Subtitles or audio from a separate file
+  can be added too.
+- **Sync** – the offset and the difference in speed (PAL) with a graph of all measured places. A dub that drifts or jumps during the film
+  is repaired without encoding when it is AC-3 or E-AC-3. What cannot be verified waits for you and is not made by itself.
+- **Listening** – a few seconds of the result anywhere in the film: the picture of the good film and the sound of both. Places worth
+  a check have a button of their own.
+- **By hand** – find the same moment in both films frame by frame; two moments far apart also give the speed.
+- **Result** – a new film (default), or the original replaced. The picture and the tracks of the good film are never encoded.
+
+Languages, order and names of tracks, the AC-3 fallback, the clean-up and the folder for finished films are in *Settings → Dubbing*.
+
+## Library
+
+The check goes through the connected libraries and shows what was found in which film. Everything can be repaired at once, or only a part
+of it; all repairs of a film are one job.
+
+| Finding | What the repair does |
+|---|---|
+| **Start of the audio** | puts silence in front of a track that begins late – otherwise Plex does not start transcoding such a film |
+| **Spare DTS core** | removes the copy of a core that is already inside DTS-HD, after a bit-exact proof; frees 0.5 to 4 GB. A shifted core waits for your decision |
+| **Missing AC-3** | adds AC-3 (or E-AC-3) next to DTS, TrueHD or FLAC for a TV that cannot play them |
+| **Commentary and audio description** | removes the tracks you choose; by listening it recognises them without a name as well |
+| **Subtitles** | makes SRT from ASS, removes empty and duplicate tracks, takes forced captions out of Blu-ray subtitles |
+| **Clean-up** | title, advertising tags, attachments and pictures in the file |
+| **Order and names** | order of languages, names of tracks and the default track as set in *Settings → Dubbing* |
+
+Which findings mark a film as "to be repaired" is chosen in *Settings → Library*; the others are shown but do not disturb.
+
+## Queue and look
+
+The jobs run one after another and wait in *Queue*; they can be dragged there. The menu *Place in the queue* sends a film *Right now* –
+what is running is paused and goes on by itself afterwards – *Next* or *Last*. The button in the header stops the taking of further jobs.
+Five color themes (dark, light, OLED black, graphite, high contrast) are in *Settings → Appearance*; a single browser can have its own.
 
 ## Installation
 
@@ -31,12 +65,15 @@ For now it looks for two things:
          - ./data:/data
          - /mnt/nas/movies:/media/Movies
          - /mnt/nas/tv:/media/TV
+         - /mnt/nas/downloads:/sources/Downloads:ro
    ```
 
-2. `docker compose up -d`, then open `http://<address>:8484`. A short guide asks for the language and a password and starts the
-   first check.
+2. `docker compose up -d`, then open `http://<address>:8484`. A short guide asks for the language, a password and the languages of dubs.
 
-**Folders:** every folder under `/media` is one library. TrackForge cannot open anything else.
+**Libraries:** every folder under `/media` is one library. This is where problems are looked for and results are stored.
+**Sources of dubs:** folders under `/sources` are offered only when files for a dub are chosen. Connect them with `:ro`; TrackForge
+never writes there. When the films with a dub lie in the library itself, `/sources` is not needed.
+TrackForge cannot open anything else.
 **User:** `PUID` and `PGID` are the user and group the films belong to – run `id` on the server. On a Synology NAS the first user is
 usually `1026` and the group `100`. Without them TrackForge runs as root; a repaired film keeps the owner and the rights of the original
 either way.
@@ -51,7 +88,8 @@ either way.
 
 ## What is safe
 
-- The result is a **new file** next to the film (`Film.fixed.mkv`). Replacing the original is your choice for each job.
+- The result is a **new file** (`Film.dub.mkv`, `Film.fixed.mkv`). Replacing the original is your choice for each job.
+- The file with the dub is never changed or deleted.
 - Before the new file gets its name, or takes the place of the film, the picture and every other track are compared packet by packet.
 - Unfinished files end with `.part`, so Plex does not add them to the library. When a job is stopped they are deleted.
 - A job interrupted by an outage or a restart of the container goes on by itself; after the third failure it ends as an error.

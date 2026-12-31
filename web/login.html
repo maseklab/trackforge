@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="__LANG__" data-theme="dark">
+<html lang="__LANG__" data-theme="__THEME__">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,7 +8,12 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/static/vendor/fonts.css?v=__V__">
+  <script>try { var tfT = localStorage.getItem('tf-theme') || ''; if (/^[a-z]+$/.test(tfT)) document.documentElement.dataset.theme = tfT; } catch (e) { /* the theme of Settings */ }</script>
   <link rel="stylesheet" href="/static/themes/dark.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/light.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/oled.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/graphite.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/contrast.css?v=__V__">
   <style>
     *, *::before, *::after { box-sizing: border-box; }
     html, body { margin: 0; min-height: 100%; background: rgb(var(--ui-deep)); color: rgb(var(--ui-text));
@@ -20,7 +25,7 @@
     .logo { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 26px; }
     .logo svg { width: 84px; height: 84px; margin-bottom: 14px; }
     .logo .eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase; color: rgb(var(--ui-ok-text)); margin: 0 0 4px; }
-    .logo h1 { margin: 0; font-size: 26px; font-weight: 900; letter-spacing: -.01em; color: rgb(var(--ui-on-accent)); }
+    .logo h1 { margin: 0; font-size: 26px; font-weight: 900; letter-spacing: -.01em; color: rgb(var(--ui-strong)); }
     .logo p { margin: 6px 0 0; font-size: 13px; color: rgb(var(--ui-mute)); }
     .brand { display: flex; align-items: center; gap: 7px; font-size: 12px; color: rgb(var(--ui-mute)); }
     .brand svg { width: 16px; height: 16px; }

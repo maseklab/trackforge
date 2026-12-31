@@ -208,7 +208,7 @@ sys.path.insert(0, os.getcwd())
 from trackforge_web import config, storage
 real = config.folders
 storage.EVERY, storage.STALL = 0.5, 1.0
-def slow():
+def slow(*a):
     if os.path.exists(os.path.join(config.DATA, "stall")):
         time.sleep(600)
     return real()

@@ -8,7 +8,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 .ico-box > svg { display: block; }
 
 /* surfaces */
-.hb-card { background: rgb(var(--ui-card)); border: 1px solid rgb(var(--ui-line)); border-radius: .75rem; box-shadow: 0 4px 12px rgb(var(--ui-shadow) / .35); }
+.hb-card { background: rgb(var(--ui-card)); border: 1px solid rgb(var(--ui-line)); border-radius: .75rem; box-shadow: 0 4px 12px rgb(var(--ui-shadow) / calc(.35 * var(--shade))); }
 .hb-well { background: rgb(var(--ui-well)); border: 1px solid rgb(var(--ui-line)); border-radius: .5rem; }
 
 /* buttons: main (pri), ordinary (sec), attention (warn), cannot be undone (danger), link (ghost); .is-armed = the first of two clicks */
@@ -16,6 +16,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 .hb-btn:disabled { opacity: .4; cursor: not-allowed; }
 .hb-btn:focus-visible, .hb-choice:focus-visible, .hb-pill:focus-visible, .hb-seg > button:focus-visible, .hb-menu-item:focus-visible, .hb-btn-sq:focus-visible { outline: 2px solid rgb(var(--ui-accent-line)); outline-offset: 2px; }
 .hb-btn-s { height: 1.625rem; padding: 0 .55rem; font-size: .6875rem; border-radius: .375rem; gap: .3rem; }
+@media (max-width: 640px) { .hb-btn-s { height: 2.125rem; padding: 0 .7rem; font-size: .75rem; } }
 .hb-btn-pri { background: rgb(var(--ui-accent)); border-color: rgb(var(--ui-accent-hi)); color: rgb(var(--ui-on-accent)); }
 .hb-btn-pri:hover:not(:disabled) { background: rgb(var(--ui-accent-hi)); }
 .hb-btn-sec { background: rgb(var(--ui-raise)); border-color: rgb(var(--ui-line3)); color: rgb(var(--ui-text)); }
@@ -48,10 +49,11 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 .hb-sq-badge.is-warn { background: rgb(var(--ui-warn-line)); }
 .hb-btn-armed { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; flex-shrink: 0; height: 2rem; padding: 0 .75rem; border-radius: .5rem; border: 1px solid rgb(var(--ui-bad-line)); background: rgb(var(--ui-bad)); color: rgb(var(--ui-on-accent)); font-size: .8125rem; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .hb-btn-armed.is-go { background: rgb(var(--ui-warn-line)); border-color: rgb(var(--ui-warn-text)); color: rgb(var(--ui-on-bright)); }
+.hb-touch > .hb-btn-sq { width: 2.75rem; height: 2.75rem; }
 .hb-tb-sep { width: 1px; height: 1.25rem; background: rgb(var(--ui-line2)); flex-shrink: 0; }
 
 /* label of a square button: beside it, over its neighbours, without moving anything */
-.hb-tip { position: fixed; z-index: 90; pointer-events: none; height: 2rem; padding: 0 .7rem; display: flex; align-items: center; border-radius: .5rem; border: 1px solid rgb(var(--ui-line3)); background: rgb(var(--ui-raise)); color: rgb(var(--ui-text)); font-size: .8125rem; font-weight: 700; white-space: nowrap; box-shadow: 0 6px 18px rgb(var(--ui-shadow) / .45); }
+.hb-tip { position: fixed; z-index: 90; pointer-events: none; height: 2rem; padding: 0 .7rem; display: flex; align-items: center; border-radius: .5rem; border: 1px solid rgb(var(--ui-line3)); background: rgb(var(--ui-raise)); color: rgb(var(--ui-text)); font-size: .8125rem; font-weight: 700; white-space: nowrap; box-shadow: 0 6px 18px rgb(var(--ui-shadow) / calc(.45 * var(--shade))); }
 .hb-tip.is-text { height: auto; max-width: min(24rem, 92vw); padding: .6rem .75rem; display: block; white-space: normal; font-size: .75rem; font-weight: 500; line-height: 1.5; color: rgb(var(--ui-soft)); }
 .hb-tip.is-text b { display: block; color: rgb(var(--ui-strong)); margin-bottom: .2rem; }
 
@@ -90,6 +92,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 /* labels: state .hb-chip (colour = meaning), technical .hb-tag, note to what differs .hb-dev */
 .hb-chip { display: inline-flex; align-items: center; gap: .25rem; height: 1.25rem; padding: 0 .45rem; border-radius: .375rem; border: 1px solid rgb(var(--ui-line3)); background: rgb(var(--ui-card)); color: rgb(var(--ui-soft)); font-size: .6875rem; font-weight: 700; line-height: 1; white-space: nowrap; }
 .hb-chip-accent { background: rgb(var(--ui-accent-tint) / .6); border-color: rgb(var(--ui-accent) / .85); color: rgb(var(--ui-accent-text)); }
+.hb-chip-new { background: rgb(var(--ui-new-tint) / .6); border-color: rgb(var(--ui-new-line)); color: rgb(var(--ui-new-text)); }
 .hb-chip-ok { background: rgb(var(--ui-ok-tint) / .45); border-color: rgb(var(--ui-ok)); color: rgb(var(--ui-ok-text)); }
 .hb-chip-warn { background: rgb(var(--ui-warn-tint) / .45); border-color: rgb(var(--ui-warn)); color: rgb(var(--ui-warn-text)); }
 .hb-chip-bad { background: rgb(var(--ui-bad-tint) / .35); border-color: rgb(var(--ui-bad)); color: rgb(var(--ui-bad-text)); }
@@ -123,7 +126,7 @@ textarea.hb-field { height: auto; padding: .4rem .65rem; }
 select.hb-field { cursor: pointer; text-overflow: ellipsis; }
 .hb-check { width: 1rem; height: 1rem; accent-color: rgb(var(--ui-accent-hi)); cursor: pointer; flex-shrink: 0; }
 .hb-sw { width: 2.75rem; height: 1.5rem; display: flex; align-items: center; border-radius: 9999px; padding: .2rem; background: rgb(var(--ui-raise2)); transition: background-color .2s; flex-shrink: 0; }
-.hb-sw > i { background: rgb(var(--ui-on-accent)); width: 1.1rem; height: 1.1rem; border-radius: 9999px; box-shadow: 0 2px 4px rgb(var(--ui-shadow) / .4); transition: transform .2s; }
+.hb-sw > i { background: rgb(var(--ui-on-accent)); width: 1.1rem; height: 1.1rem; border-radius: 9999px; box-shadow: 0 2px 4px rgb(var(--ui-shadow) / calc(.4 * var(--shade))); transition: transform .2s; }
 .hb-sw.is-on { background: rgb(var(--ui-accent)); }
 .hb-sw.is-on > i { transform: translateX(1.25rem); }
 
@@ -144,13 +147,16 @@ select.hb-field { cursor: pointer; text-overflow: ellipsis; }
 .hb-modal-head { position: sticky; top: -1.25rem; z-index: 10; background: rgb(var(--ui-card)); margin-top: -1.25rem; padding: 1.25rem 0 .875rem; border-bottom: 1px solid rgb(var(--ui-line)); }
 .hb-modal-foot { position: sticky; bottom: -1.25rem; z-index: 10; background: rgb(var(--ui-card)); margin-bottom: -1.25rem !important; padding: .875rem 0 1.25rem; border-top: 1px solid rgb(var(--ui-line)); }
 @media (max-width: 639px) { .hb-modal-ov { padding: .5rem; } .hb-modal { padding: 1rem; max-height: 94vh; } .hb-modal-head { top: -1rem; margin-top: -1rem; padding-top: 1rem; } .hb-modal-foot { bottom: -1rem; margin-bottom: -1rem !important; padding-bottom: 1rem; } }
-.hb-menu { background: rgb(var(--ui-card)); border: 1px solid rgb(var(--ui-line2)); border-radius: .75rem; box-shadow: 0 12px 32px rgb(var(--ui-shadow) / .55); padding: .375rem; }
+.hb-menu { background: rgb(var(--ui-card)); border: 1px solid rgb(var(--ui-line2)); border-radius: .75rem; box-shadow: 0 12px 32px rgb(var(--ui-shadow) / calc(.55 * var(--shade))); padding: .375rem; }
 .hb-menu-item { display: flex; align-items: center; gap: .5rem; width: 100%; padding: .5rem .75rem; border-radius: .5rem; border: 1px solid transparent; text-align: left; font-size: .8125rem; font-weight: 600; color: rgb(var(--ui-text)); cursor: pointer; }
 .hb-menu-item:hover:not(.is-armed) { background: rgb(var(--ui-raise)); }
+.hb-place { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 21rem; max-width: calc(100vw - 2rem); }
+.hb-place.is-up { top: auto; bottom: calc(100% + 6px); }
+@media (max-width: 640px) { .hb-place, .hb-place.is-up { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 80; width: auto; max-width: none; border-radius: 1rem 1rem 0 0; padding: .75rem .75rem calc(1.25rem + env(safe-area-inset-bottom, 0px)); } }
 .hb-menu-item-danger { color: rgb(var(--ui-bad-text)); }
 
 /* jobs. One meaning, one colour, as in HB Cluster: green = running or done, blue = waiting, chosen, an action; orange = paused or look at this,
-   red = error, grey = a fact. Violet is kept for updates of the program (not used yet). */
+   red = error, grey = a fact. Violet is only for a new version of the program. */
 .hb-job { width: 100%; padding: .875rem; border: 1px solid rgb(var(--ui-line)); border-radius: .75rem; background: rgb(var(--ui-card) / .9); display: flex; gap: .75rem; }
 .hb-job:hover { border-color: rgb(var(--ui-line2)); }
 .hb-job.is-run { border-left: 4px solid; border-color: rgb(var(--ui-line2)); border-left-color: rgb(var(--ui-ok-hi)); }
@@ -173,7 +179,7 @@ select.hb-field { cursor: pointer; text-overflow: ellipsis; }
 @keyframes hbPulse { 50% { opacity: .42; } }
 
 /* bar with the chosen rows, floats at the bottom */
-.hb-dock { position: fixed; left: 50%; transform: translateX(-50%); bottom: 1rem; z-index: 45; max-width: calc(100vw - 1rem); background: rgb(var(--ui-card)); border: 1px solid rgb(var(--ui-accent-hi)); border-radius: 1rem; padding: .625rem .875rem; display: flex; align-items: center; gap: .625rem; flex-wrap: wrap; justify-content: center; box-shadow: 0 16px 48px rgb(var(--ui-shadow) / .7); }
+.hb-dock { position: fixed; left: 50%; transform: translateX(-50%); bottom: 1rem; z-index: 45; max-width: calc(100vw - 1rem); background: rgb(var(--ui-card)); border: 1px solid rgb(var(--ui-accent-hi)); border-radius: 1rem; padding: .625rem .875rem; display: flex; align-items: center; gap: .625rem; flex-wrap: wrap; justify-content: center; box-shadow: 0 16px 48px rgb(var(--ui-shadow) / calc(.7 * var(--shade))); }
 
 /* phone: bar with the pages at the bottom; its height does not change when the bar of the browser hides */
 .hb-mnav { --hb-sab: env(safe-area-max-inset-bottom, env(safe-area-inset-bottom, 0px)); bottom: calc(env(safe-area-inset-bottom, 0px) - var(--hb-sab)); padding-bottom: var(--hb-sab); }
@@ -207,7 +213,7 @@ select.hb-field { cursor: pointer; text-overflow: ellipsis; }
 .hb-logo.is-warn .lg-led { fill: rgb(var(--ui-warn-line)); animation: hbPulse 2s ease-in-out infinite; }
 .hb-logo.is-err .lg-led { fill: rgb(var(--ui-bad-line)); animation: hbPulse 1s ease-in-out infinite; }
 .lg-a { stop-color: rgb(var(--ui-logo-a)); } .lg-b { stop-color: rgb(var(--ui-logo-b)); } .lg-c { stop-color: rgb(var(--ui-logo-c)); }
-.hb-toast { border: 1px solid rgb(var(--ui-accent-hi)); background: rgb(var(--ui-card) / .97); color: rgb(var(--ui-text)); font-size: .8125rem; font-weight: 700; padding: .625rem 1rem; border-radius: .75rem; box-shadow: 0 12px 32px rgb(var(--ui-shadow) / .5); }
+.hb-toast { border: 1px solid rgb(var(--ui-accent-hi)); background: rgb(var(--ui-card) / .97); color: rgb(var(--ui-text)); font-size: .8125rem; font-weight: 700; padding: .625rem 1rem; border-radius: .75rem; box-shadow: 0 12px 32px rgb(var(--ui-shadow) / calc(.5 * var(--shade))); }
 .hb-toast.is-warn { border-color: rgb(var(--ui-warn-line)); background: rgb(var(--ui-warn-tint) / .97); }
 .hb-toast.is-error { border-color: rgb(var(--ui-bad-line)); background: rgb(var(--ui-bad-tint) / .97); }
 @media (prefers-reduced-motion: reduce) { .hb-chip-run, .hb-pulse, .hb-flash, .hb-logo .lg-led { animation: none !important; } }

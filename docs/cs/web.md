@@ -1,15 +1,49 @@
 # Webová aplikace (Docker)
 
-[English](../web.md) · **Česky**
+[English](../web.md) · **Česky** · [totéž pro Windows](windows.md)
 
 > **Vývojová verze.** Obraz `:dev` se často mění; `:latest` vznikne s vydáním 0.36.0.
 
-TrackForge jako kontejner: projde knihovny, které připojíte, ukáže, co je na hotových filmech špatně, a opraví je. Zatím hledá dvě věci:
+TrackForge jako kontejner. Umí dvě věci: **přidat k filmu dabing a titulky z jiné verze** a **dát do pořádku filmy, které už máte**.
 
-- **Začátek zvuku** – stopa, která začíná až pár sekund po obrazu. Synchronizace je v pořádku, ale Plex takový film při převodu
-  nedokáže spustit. Oprava doplní na začátek ticho.
-- **Jádro DTS navíc** – stejné jádro DTS uložené dvakrát, jako samostatná stopa a uvnitř DTS-HD. Oprava kopii odebere po důkazu, že je
-  bit po bitu stejná, a uvolní 0,5 až 4 GB na film. Časově posunuté jádro čeká na vaše rozhodnutí.
+## Dabing
+
+Vyberete film s dobrým obrazem a druhý soubor s dabingem, u seriálu dvě složky (díly se spárují podle názvu). TrackForge oba soubory
+přečte a sám změří, jak k sobě sedí.
+
+- **Stopy** – co z obou souborů ve výsledku bude, v jakém pořadí, jak se to jmenuje a jaké to má příznaky. Přidat jde i titulky nebo
+  zvuk ze samostatného souboru.
+- **Synchronizace** – posun a rozdíl rychlosti (PAL) s grafem všech měřených míst. Dabing, který v průběhu filmu ujíždí nebo skáče,
+  se u AC-3 a E-AC-3 opraví bez převodu. Co se nepodaří ověřit, čeká na vás a samo se nevytvoří.
+- **Poslech** – pár vteřin výsledku kdekoli ve filmu: obraz dobrého filmu a zvuk obou verzí. Místa, která stojí za kontrolu, mají
+  vlastní tlačítko.
+- **Ruční nastavení** – najdete stejný okamžik v obou filmech po snímcích; dva okamžiky daleko od sebe určí i rychlost.
+- **Výsledek** – nový film (výchozí), nebo náhrada původního. Obraz a stopy dobrého filmu se nikdy nepřevádějí.
+
+Jazyky, pořadí a názvy stop, záložní AC-3, úklid a složka pro hotové filmy jsou v *Nastavení → Dabing*.
+
+## Knihovna
+
+Prohledání projde připojené knihovny a ukáže, co se u kterého filmu našlo. Opravit jde všechno najednou, nebo jen něco; všechny opravy
+filmu se udělají jako jedna úloha.
+
+| Nález | Co udělá oprava |
+|---|---|
+| **Začátek zvuku** | doplní ticho na začátek stopy, která začíná pozdě – jinak Plex takový film při převodu nespustí |
+| **Jádro DTS navíc** | odebere kopii jádra, které už je uvnitř DTS-HD, po důkazu bit po bitu; uvolní 0,5 až 4 GB. Posunuté jádro čeká na vaše rozhodnutí |
+| **Chybí AC-3** | k DTS, TrueHD nebo FLAC přidá AC-3 (nebo E-AC-3) pro televizi, která je neumí |
+| **Komentáře a popis pro nevidomé** | odebere stopy, které vyberete; poslechem je pozná i bez názvu |
+| **Titulky** | ASS převede na SRT, odebere prázdné a stejné stopy, vytáhne vynucené titulky z Blu-ray titulků |
+| **Úklid** | název filmu, reklamní tagy, přílohy a obrázky v souboru |
+| **Pořadí a názvy** | pořadí jazyků, názvy stop a výchozí stopa podle *Nastavení → Dabing* |
+
+Které nálezy mají film označit jako „k opravě“, vyberete v *Nastavení → Knihovna*; ostatní jsou vidět, ale neruší.
+
+## Fronta a vzhled
+
+Úlohy běží jedna po druhé a čekají ve *Frontě*, kde je jde přetáhnout. Nabídka *Zařazení ve frontě* pošle film *Hned teď* – co běží,
+se pozastaví a potom samo pokračuje – *Jako další*, nebo *Až nakonec*. Tlačítko v hlavičce pozastaví příjem dalších úloh.
+Pět barevných témat (tmavé, světlé, OLED černé, grafit, vysoký kontrast) je v *Nastavení → Vzhled*; jeden prohlížeč může mít vlastní.
 
 ## Instalace
 
@@ -30,11 +64,15 @@ TrackForge jako kontejner: projde knihovny, které připojíte, ukáže, co je n
          - ./data:/data
          - /mnt/nas/filmy:/media/Filmy
          - /mnt/nas/serialy:/media/Seriály
+         - /mnt/nas/stazene:/sources/Stažené:ro
    ```
 
-2. `docker compose up -d` a otevřete `http://<adresa>:8484`. Krátký průvodce se zeptá na jazyk a heslo a spustí první prohledání.
+2. `docker compose up -d` a otevřete `http://<adresa>:8484`. Krátký průvodce se zeptá na jazyk, heslo a jazyky dabingu.
 
-**Složky:** každá složka pod `/media` je jedna knihovna. Nic jiného TrackForge otevřít nemůže.
+**Knihovny:** každá složka pod `/media` je jedna knihovna. Tam se hledají chyby a tam se ukládají výsledky.
+**Zdroje dabingu:** složky pod `/sources` se nabízejí jen při výběru souborů k dabingu. Připojte je s `:ro`; TrackForge do nich nikdy
+nezapisuje. Když máte filmy s dabingem přímo v knihovně, `/sources` nepotřebujete.
+Nic jiného TrackForge otevřít nemůže.
 **Uživatel:** `PUID` a `PGID` jsou uživatel a skupina, kterým filmy patří – na serveru spusťte `id`. Na Synology bývá první uživatel
 `1026` a skupina `100`. Bez nich běží TrackForge jako root; opravený film má v obou případech stejného vlastníka a práva jako původní.
 **Platformy:** amd64 a arm64. FFmpeg a MKVToolNix jsou součástí obrazu, za běhu se nic nestahuje.
@@ -48,7 +86,8 @@ TrackForge jako kontejner: projde knihovny, které připojíte, ukáže, co je n
 
 ## Co je bezpečné
 
-- Výsledek je **nový soubor** vedle filmu (`Film.opraveno.mkv`). Přepsat původní film je vaše volba u každé úlohy.
+- Výsledek je **nový soubor** (`Film.dabing.mkv`, `Film.opraveno.mkv`). Přepsat původní film je vaše volba u každé úlohy.
+- Soubor s dabingem se nikdy nemění ani nemaže.
 - Než nový soubor dostane svůj název nebo nahradí film, porovná se obraz a všechny ostatní stopy paket po paketu.
 - Rozepsané soubory končí `.part`, takže je Plex nevezme do knihovny. Po zastavení úlohy se smažou.
 - Úloha přerušená výpadkem nebo restartem kontejneru pokračuje sama; po třetím neúspěchu skončí chybou.

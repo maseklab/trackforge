@@ -187,8 +187,9 @@ def estimate_audio_bitrates(ctx, path, idxs, duration, cache=None, windows=4, le
 # ---------------------------------------------------------------------------------------------------
 # Tracks of a file (the desktop app's get_tracks)
 # ---------------------------------------------------------------------------------------------------
-def probe_tracks(ctx, path, br_cache=None):
+def probe_tracks(ctx, path, br_cache=None, estimate=True):
     """Audio and subtitle tracks and real video tracks of a file, exactly as the desktop app reads them.
+    estimate False: the bit rate of tracks without statistics stays 0 (nothing but headers is read).
     Returns {"audio": [...], "subs": [...], "mkv_v": [mkvmerge IDs of real video]}; on any error the same
     empty result as the app ({"audio": [], "subs": [], "mkv_v": [0]})."""
     try:
@@ -201,7 +202,7 @@ def probe_tracks(ctx, path, br_cache=None):
                 if int(safe_float(s.get('bit_rate', 0), 0)) == 0 and int(safe_float(t_.get('bps', 0), 0)) == 0:
                     no_br.append(s['index'])
         br_est = estimate_audio_bitrates(ctx, path, no_br, safe_float(probe.get('format', {}).get('duration', 0), 0),
-                                         cache=br_cache) if no_br else {}
+                                         cache=br_cache) if no_br and estimate else {}
 
         mkv_info = mkvmerge_info(ctx, path)
         mkv_v_tracks = [t for t in mkv_info.get('tracks', []) if t['type'] == 'video']

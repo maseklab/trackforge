@@ -66,6 +66,7 @@ def main():
             want[n] = out if r and r[0]["status"] == "fixed" else res
         s.start()
         s.ready()
+        s.api("/api/settings", {"values": {"watch": ["gap", "dts"]}})          # the others are in t32
         s.scan()
         films = {f["name"]: f for f in s.films(folder="New")}
 

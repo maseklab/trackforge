@@ -1,0 +1,369 @@
+"""t33 – the application for Windows: package, first start, folders, the end, and the exchange for a newer version (0.36.0-dev.2).
+
+It runs on Linux too (the same supervisor and server, only without the icon next to the clock and without TrackForge.exe), so everything
+except what belongs to Windows itself is tested on every push. --exe: TrackForge-Windows.zip that is to be tried instead of a new one
+(the workflow does so on Windows, with TrackForge.exe).
+
+A  package: what is in it, the manifest
+B  first start: an environment of its own, the server answers, a second start only ends
+C  folders: library and folder with dubs, names, twice, foreign paths; a repair in an added folder; only from this computer
+D  settings: another port, a restart, a port taken by another program; a crash of the server; the end
+E  update: a newer version is found, checked, tried out and exchanged; a wrong checksum, a version that does not pass the trial and
+   one that does not start: the old one goes on
+F  its pages in a browser (only with Playwright)"""
+import functools
+import hashlib
+import http.server
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+
+from webcheck import REPO, Checker, Client, args, ensure_gap_media, long_film
+
+WIN = os.name == "nt"
+
+
+def build(tree, out, exe=False):
+    subprocess.run([sys.executable, os.path.join(tree, "scripts", "windows_package.py"), "--out", out] + ([] if exe else ["--no-exe"]), check=True, capture_output=True, text=True)
+    with open(os.path.join(out, "TrackForge-Windows.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def repack(src, out, version, change=None):
+    """The package with another version, and with files changed by change(name, bytes)."""
+    os.makedirs(out, exist_ok=True)
+    zp = os.path.join(out, "TrackForge-Windows.zip")
+    with zipfile.ZipFile(src) as a, zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as b:
+        old = a.read("TrackForge/app/VERSION").decode().strip()
+        for i in a.infolist():
+            data = a.read(i)
+            if i.filename.endswith(("app/VERSION", "app/trackforge_core/__init__.py")):
+                data = data.replace(old.encode(), version.encode())
+            data = change(i.filename.split("TrackForge/app/")[-1], data) if change else data
+            b.writestr(i, data)
+    with open(zp, "rb") as fh:
+        body = fh.read()
+    m = {"version": version, "file": "TrackForge-Windows.zip", "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    with open(os.path.join(out, "TrackForge-Windows.json"), "w", encoding="utf-8") as fh:
+        json.dump(m, fh)
+    return m
+
+
+class App:
+    def __init__(self, work, package, feed):
+        self.dir = os.path.join(work, "t33")
+        shutil.rmtree(self.dir, ignore_errors=True)
+        os.makedirs(self.dir)
+        with zipfile.ZipFile(package) as z:
+            z.extractall(self.dir)
+        self.root, self.home = os.path.join(self.dir, "TrackForge"), os.path.join(self.dir, "home")
+        self.env = {**os.environ, "TRACKFORGE_HOME": self.home, "TRACKFORGE_NO_WINDOW": "1", "TRACKFORGE_QUIET": "1", "TRACKFORGE_UPDATE_URL": feed, "TRACKFORGE_LANG": "en",
+                    "TRACKFORGE_UPDATE_FIRST": "99999", "TRACKFORGE_UPDATE_IDLE": "3", "TRACKFORGE_TOOLS_DIR": os.environ.get("TRACKFORGE_TOOLS_DIR", "")}
+        self.env.pop("PYTHONPATH", None)
+        self.p = None
+
+    def start(self, *more, wait=400):
+        exe = os.path.join(self.root, "TrackForge.exe")
+        cmd = [exe] if WIN and os.path.exists(exe) else [sys.executable, os.path.join(self.root, "app", "windows", "run.pyw")]
+        try:
+            os.remove(os.path.join(self.home, "running.json"))
+        except OSError:
+            pass
+        self.p = subprocess.Popen(cmd + list(more), env=self.env, cwd=self.dir)
+        return self.wait(wait)
+
+    def running(self):
+        try:
+            with open(os.path.join(self.home, "running.json"), encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
+
+    def wait(self, wait=120, other_than=None):
+        """Until a server answers (not the one with this pid)."""
+        end = time.time() + wait
+        while time.time() < end:
+            r = self.running()
+            if r and r["pid"] != other_than:
+                self.api = Client(f"http://127.0.0.1:{r['port']}")
+                try:
+                    if self.api("/api/health")[0] == 200:
+                        return r
+                except OSError:
+                    pass
+            time.sleep(0.3)
+        return None
+
+    def desk(self, path="", body=None):
+        return self.api("/api/desktop" + path, body)
+
+    def until(self, cond, wait=240):
+        end = time.time() + wait
+        while time.time() < end:
+            try:
+                u = self.desk()[1]["update"]
+                if cond(u):
+                    return u
+            except (OSError, KeyError, TypeError):
+                pass
+            time.sleep(0.4)
+        return None
+
+    def log(self):
+        try:
+            with open(os.path.join(self.home, "data", "logs", "start.txt"), encoding="utf-8") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
+    def gone(self, wait=40):
+        """The server has ended and nobody starts it again."""
+        end, n = time.time() + wait, 0
+        while time.time() < end:
+            try:
+                self.api("/api/health")
+                n = 0
+            except OSError:
+                n += 1
+                if n > 8:
+                    return True
+            time.sleep(0.4)
+        return False
+
+
+def pages(c, s, port, shots):
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return c.skip("F", "Playwright is not installed")
+    import re
+    with open(os.path.join(REPO, "web", "locales.js"), encoding="utf-8") as fh:
+        raw = fh.read()
+    keys, bad = set(json.loads(raw[raw.index("{"):raw.rindex("}") + 1])["en"]), []
+    s.api("/api/settings", {"values": {"lang": "cs", "onboarding_done": True}})
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        for name, w in (("pc", 1366), ("phone", 390)):
+            pg = b.new_page(viewport={"width": w, "height": 860})
+            pg.on("console", lambda m: bad.append(m.text[:200]) if m.type in ("error", "warning") else None)
+            pg.on("pageerror", lambda e: bad.append(str(e)[:300]))
+
+            def look(what):
+                pg.wait_for_timeout(500)
+                t = pg.evaluate("document.body.innerText")
+                bad.extend(f"{what}: {k}" for k in set(re.findall(r"\b[a-z0-9]+(?:_[a-z0-9]+)+\b", t)) if k in keys)
+                if re.search(r"\{\d\}|undefined|NaN|\[object", t) or pg.evaluate("document.documentElement.scrollWidth - innerWidth") > 0:
+                    bad.append(what)
+                if shots:
+                    os.makedirs(shots, exist_ok=True)
+                    pg.screenshot(path=os.path.join(shots, f"desk_{name}_{what}.png"), full_page=True)
+            pg.goto(f"http://127.0.0.1:{port}/#settings/folders")
+            pg.wait_for_selector("[data-folders]")
+            look("folders")
+            pg.goto(f"http://127.0.0.1:{port}/#settings/app")
+            pg.wait_for_selector("[data-desk]")
+            look("app")
+            pg.goto(f"http://127.0.0.1:{port}/#dubs")
+            pg.locator("[data-add-film]").first.click()
+            pg.wait_for_selector("[data-pick-more]")
+            look("pick")
+            pg.close()
+        b.close()
+    c.check("F1 folders, the application and choosing files", not bad, bad)
+
+
+def main():
+    a = args(__doc__, lambda p: (p.add_argument("--package", help="TrackForge-Windows.zip to be tried"), p.add_argument("--shots", help="folder for pictures of the pages")))
+    c = Checker("t33_desktop")
+    gap = ensure_gap_media(a.work)
+    dist = os.path.join(a.work, "t33_dist")
+    shutil.rmtree(dist, ignore_errors=True)
+
+    # --- A
+    if a.package:
+        zp = a.package
+        with open(zp[:-4] + ".json", encoding="utf-8") as fh:
+            m = json.load(fh)
+    else:
+        m = build(REPO, os.path.join(dist, "now"))
+        zp = os.path.join(dist, "now", "TrackForge-Windows.zip")
+    with zipfile.ZipFile(zp) as z:
+        names = {n[len("TrackForge/"):] for n in z.namelist()}
+        body = {n: z.read("TrackForge/" + n) for n in ("app/VERSION", "README.txt", "app/windows/Install_Python.bat")}
+    with open(zp, "rb") as fh:
+        c.check("A1 the manifest fits the package", m["sha256"] == hashlib.sha256(fh.read()).hexdigest() and m["version"] == body["app/VERSION"].decode().strip() and m["size"] == os.path.getsize(zp), m)
+    tracked = subprocess.run(["git", "ls-files", "trackforge_core", "trackforge_web", "windows"], cwd=REPO, capture_output=True, text=True).stdout.split()
+    miss = [n for n in tracked if "app/" + n not in names and not n.endswith(".c")]
+    c.check("A2 the whole program and nothing else", not miss and {"README.txt", "Uninstall_TrackForge.bat", "LICENSE", "app/web/vendor/vue.js", "app/web/index.html", "app/requirements-web.txt"} <= names
+            and not [n for n in names if "test" in n.lower() or "__pycache__" in n or "legacy" in n], (miss, len(names)))
+    c.check("A3 scripts of Windows have CRLF", b"\r\n" in body["README.txt"] and body["app/windows/Install_Python.bat"].count(b"\n") == body["app/windows/Install_Python.bat"].count(b"\r\n"))
+
+    feed = os.path.join(dist, "feed")
+    os.makedirs(feed)
+    quiet = type("H", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *x: None})
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory=feed))
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    s = App(a.work, zp, f"http://127.0.0.1:{web.server_port}/TrackForge-Windows.json")
+    try:
+        # --- B
+        t0 = time.time()
+        r = s.start()
+        c.check(f"B1 the first start prepares its libraries and answers ({time.time() - t0:.0f} s)", bool(r), s.log()[-1500:])
+        if not r:
+            return c.done()
+        envs = [n for n in os.listdir(s.home) if n.startswith("env-")]
+        st = s.api("/api/state")[1]
+        c.check("B2 an environment of its own, the pages, the state of the application", len(envs) == 1 and s.api("/", raw=True)[0] == 200 and st["desktop"]["real_port"] == r["port"] and st["version"] == m["version"],
+                (envs, st.get("desktop")))
+        first = r["pid"]
+        q = subprocess.run([sys.executable, os.path.join(s.root, "app", "windows", "run.pyw")], env=s.env, timeout=60)
+        c.check("B3 a second start only shows the running one and ends", q.returncode == 0 and s.running()["pid"] == first)
+        c.check("B4 it answers only to this computer", s.desk()[1]["lan"] is False and (WIN or f"127.0.0.1:{r['port']}" in subprocess.run(["sh", "-c", "ss -ltn 2>/dev/null || cat /dev/null"], capture_output=True, text=True).stdout or not shutil.which("ss")))
+
+        # --- C
+        lib, src = os.path.join(s.dir, "disk", "Filmy"), os.path.join(s.dir, "stahování", "Filmy")
+        for d in (os.path.join(lib, "A"), src):
+            os.makedirs(d)
+        shutil.copy(os.path.join(gap, "library.mkv"), os.path.join(lib, "A", "Pozdní.mkv"))
+        shutil.copy(os.path.join(gap, "good.mkv"), os.path.join(src, "dub.mkv"))
+        c.check("C1 no folder in the beginning", s.api("/api/browse")[1]["dirs"] == [] and s.desk()[1]["folders"] == [])
+        x, y = s.desk("/folders", {"path": lib}), s.desk("/folders", {"path": src, "source": True})
+        c.check("C2 a library and a folder with dubs", x[0] == 200 and x[1]["name"] == "Filmy" and y[1]["name"] == "Filmy (2)", (x, y))
+        c.check("C3 twice, inside another one, not there, relative", [s.desk("/folders", {"path": p})[0] for p in (lib, os.path.join(lib, "A"), os.path.join(lib, "no"), "Filmy")] == [400] * 4)
+        b = s.api("/api/browse?kind=video&path=" + __import__("urllib.parse").parse.quote(os.path.join(lib, "A")))[1]
+        up = s.api("/api/browse?kind=video&path=" + __import__("urllib.parse").parse.quote(lib))[1]
+        out = s.api("/api/browse?kind=out")[1]
+        c.check("C4 choosing: a way up only to the folder, results only into libraries", b["shown"] == "Filmy/A" and b["parent"] == os.path.realpath(lib) and up["parent"] == "" and [d["name"] for d in out["dirs"]] == ["Filmy"]
+                and len(b["files"]) == 1, (b, up, out))
+        c.check("C5 nothing outside", s.api("/api/browse?path=" + __import__("urllib.parse").parse.quote(s.home))[1]["path"] == "")
+        end = time.time() + 240
+        while time.time() < end and not s.api("/api/state")[1]["tools"]["ready"]:
+            time.sleep(0.5)
+        s.api("/api/settings", {"values": {"watch": ["gap", "dts"]}})
+        s.api("/api/library/check", {})
+        time.sleep(1)
+        while time.time() < end and s.api("/api/state")[1]["check"]["running"]:
+            time.sleep(0.3)
+        f = s.api("/api/library")[1]["rows"]
+        c.check("C6 only the library is checked", [(q["name"], q["folder"], q["dir"], q["state"]) for q in f] == [("Pozdní.mkv", "Filmy", "Filmy/A", "fix")], [(q["name"], q["folder"], q["dir"], q["state"]) for q in f])
+        s.api("/api/library/queue", {"films": [q["id"] for q in f], "in_place": False})
+        while time.time() < end and s.api("/api/state")[1]["jobs"]["COMPLETED"] < 1 and not s.api("/api/state")[1]["jobs"]["ERROR"]:
+            time.sleep(0.4)
+        made = [n for n in os.listdir(os.path.join(lib, "A"))]
+        c.check("C7 a repair in an added folder", sorted(made) == ["Pozdní.fixed.mkv", "Pozdní.mkv"], (made, s.api("/api/queue")[1]))
+        shutil.copy(long_film(a.work, 12), os.path.join(lib, "Dlouhý.mkv"))
+        s.api("/api/library/check", {})
+        time.sleep(1)
+        while time.time() < end and s.api("/api/state")[1]["check"]["running"]:
+            time.sleep(0.3)
+        s.api("/api/library/queue", {"films": [q["id"] for q in s.api("/api/library")[1]["rows"] if q["name"] == "Dlouhý.mkv"], "in_place": False})
+        run = []
+        while time.time() < end and not run:
+            run = [j for j in s.api("/api/queue")[1]["jobs"] if j["status"] == "RUNNING" and j.get("progress", 0) > 1]
+            time.sleep(0.05)
+        now = lambda: [j["progress"] for j in s.api("/api/queue")[1]["jobs"] if j["status"] == "RUNNING"]                  # noqa: E731
+        ok = bool(run) and s.api("/api/jobs/action", {"ids": [run[0]["id"]], "action": "freeze"})[1].get("changed") == 1
+        time.sleep(0.6)
+        one = now()
+        time.sleep(2)
+        two = now()
+        if run:
+            s.api("/api/jobs/action", {"ids": [run[0]["id"]], "action": "unfreeze"})
+        while time.time() < end and s.api("/api/state")[1]["jobs"]["RUNNING"]:
+            time.sleep(0.2)
+        c.check("C7b a paused job stands still with its tools and then goes on", ok and one == two and len(one) == 1 and os.path.exists(os.path.join(lib, "Dlouhý.fixed.mkv")), (run, one, two))
+        d = s.api("/api/dubs", {"good": os.path.join(lib, "A", "Pozdní.mkv"), "dub": os.path.join(src, "dub.mkv")})
+        c.check("C8 a dub from the other folder", d[0] == 200 and bool(d[1].get("id")), d)
+        s.desk("/folders/drop", {"path": y[1]["path"]})
+        z = s.api("/api/dubs", {"good": os.path.join(lib, "A", "Pozdní.mkv"), "dub": os.path.join(src, "dub.mkv")})
+        c.check("C9 a folder that was removed is closed again, its files stay", z[0] >= 400 and os.path.exists(os.path.join(src, "dub.mkv")) and len(s.desk()[1]["folders"]) == 1, z)
+
+        # --- D
+        with socket.socket() as k:
+            k.bind(("127.0.0.1", 0))
+            free = k.getsockname()[1]
+        v = s.desk("", {"values": {"port": free}})[1]
+        pid = s.running()["pid"]
+        s.desk("/do", {"action": "restart"})
+        r = s.wait(other_than=pid)
+        c.check("D1 another port after a restart, the folders stay", v["restart"] is True and r and r["port"] == free and len(s.desk()[1]["folders"]) == 1, (v, r))
+        c.check("D2 a wrong port is refused", s.desk("", {"values": {"port": 80}})[0] == 400)
+        pid = r["pid"]
+        os.kill(pid, signal.SIGTERM if WIN else signal.SIGKILL)
+        r = s.wait(other_than=pid)
+        c.check("D3 after a crash it is started again", bool(r), s.log()[-800:])
+        s.desk("/do", {"action": "quit"})
+        c.check("D4 the end is an end", s.gone() and (WIN or s.p.wait(20) == 0), s.log()[-500:])
+        other = socket.socket()
+        if not WIN:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        other.bind(("127.0.0.1", free))
+        other.listen()
+        r = s.start("--background")
+        other.close()
+        c.check("D5 a port taken by another program: the next one", r and r["port"] == free + 1 and "no window" not in s.log()[-300:], r)
+
+        # --- F
+        pages(c, s, r["port"], a.shots)
+
+        # --- E
+        c.check("E1 nothing newer: nothing happens", s.desk("/do", {"action": "check"})[0] == 200 and bool(s.until(lambda u: u["checked"] or u["error"])))
+        nm = repack(zp, feed, "0.99.0-dev.1")
+        with open(os.path.join(feed, "TrackForge-Windows.json"), "w", encoding="utf-8") as fh:
+            json.dump({**nm, "sha256": "0" * 64}, fh)
+        s.desk("/do", {"action": "check"})
+        u = s.until(lambda u: u["error"] and not u["state"])
+        c.check("E2 a package that does not fit its checksum is thrown away", u and "sha256" in u["error"] and not os.path.exists(os.path.join(s.root, "app.new")), u)
+        repack(zp, feed, "0.99.0-dev.1", lambda n, b: b + b"\nraise RuntimeError('broken')\n" if n == "trackforge_web/app.py" else b)
+        s.desk("/do", {"action": "check"})
+        time.sleep(1)
+        u = s.until(lambda u: u["error"] and not u["state"] and "sha256" not in u["error"])
+        c.check("E3 a version that does not pass its trial is thrown away", u and "selftest" in u["error"] and not os.path.exists(os.path.join(s.root, "app.new")), u)
+        repack(zp, feed, "0.99.0-dev.2")
+        s.desk("", {"values": {"auto_update": False}})
+        s.desk("/do", {"action": "check"})
+        u = s.until(lambda u: u["state"] == "ready")
+        c.check("E4 a good one is ready and waits", u and u["version"] == "0.99.0-dev.2" and s.api("/api/health")[1]["version"] == m["version"], u)
+        pid = s.running()["pid"]
+        s.desk("/do", {"action": "install"})
+        r = s.wait(other_than=pid)
+        u = s.until(lambda u: bool(u["last"]))
+        c.check("E5 exchanged: the new version, the same folders and films", r and s.api("/api/health")[1]["version"] == "0.99.0-dev.2" and u and u["last"]["ok"] and len(s.desk()[1]["folders"]) == 1
+                and s.api("/api/state")[1]["library"]["states"]["all"] >= 1, (r, u, s.log()[-800:]))
+        # passes the trial, but the server itself ends at once
+        repack(zp, feed, "0.99.0-dev.3", lambda n, b: b.replace(b"def main():\n", b"def main():\n    raise SystemExit(7)\n", 1) if n == "trackforge_web/desktop.py" else b)
+        s.desk("", {"values": {"auto_update": True}})
+        pid = s.running()["pid"]
+        s.desk("/do", {"action": "check"})
+        r = s.wait(300, other_than=pid)                 # by itself: nobody looks at the pages and nothing is running
+        u = s.until(lambda u: u["last"] and u["last"]["to"] == "0.99.0-dev.3")
+        c.check("E6 a version that does not start: the previous one is back, by itself", r and s.api("/api/health")[1]["version"] == "0.99.0-dev.2" and u and not u["last"]["ok"] and "0.99.0-dev.2" in s.api("/api/logs")[1]["rows"][-1]["msg"] + str(s.api("/api/logs")[1]),
+                (u, s.log()[-900:]))
+        s.desk("", {"values": {"auto_update": False}})
+        s.desk("/do", {"action": "check"})
+        c.check("E7 pressed by the user it is tried again, alone it would wait a day", bool(s.until(lambda u: u["state"] == "ready")))
+        s.desk("/do", {"action": "quit"})
+        s.gone()
+        left = sorted(n for n in os.listdir(s.root) if n.startswith("app"))
+        c.check("E8 one environment, no rubbish", len([n for n in os.listdir(s.home) if n.startswith("env-")]) == 1 and "app.bad" not in left and "app" in left, left)
+    finally:
+        try:
+            s.desk("/do", {"action": "quit"})
+        except (OSError, AttributeError):
+            pass
+        web.shutdown()
+        time.sleep(1)
+        if s.p and s.p.poll() is None:
+            s.p.terminate()
+    return c.done()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

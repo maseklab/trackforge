@@ -42,7 +42,7 @@ def _remux(ctx, path, options, out, tag):
     """mkvmerge with options for the whole file, written next to out and moved into place. An error leaves path alone."""
     tmp = part_path(os.path.dirname(os.path.abspath(out)), tag)
     try:
-        ctx.run([ctx.tools.mkvmerge, "-o", tmp] + options + [path])
+        ctx.run([ctx.tools.mkvmerge, "-o", tmp] + options + [path], tick=ctx.watch_output(tmp, os.path.getsize(path)))
         if not os.path.exists(tmp) or os.path.getsize(tmp) < MIN_OUTPUT:
             raise MuxError("no_output", out)
         replace_file(tmp, out)

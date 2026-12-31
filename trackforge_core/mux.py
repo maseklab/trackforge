@@ -369,7 +369,8 @@ def run(ctx, job):
                 ctx.progress(0.7 * k / len(todo))
         job, stretched, kept = _fill_gaps(ctx, job, stretched, tmp)
         ctx.emit("mux.merge", out=job.out)
-        ctx.run(build_command(ctx.tools.mkvmerge, job, os.path.join(folder, base + ext), stretched))
+        ctx.run(build_command(ctx.tools.mkvmerge, job, os.path.join(folder, base + ext), stretched),
+                tick=ctx.watch_output(os.path.join(folder, base + ("-001" if job.trim_to else "") + ext), os.path.getsize(job.good)))
         made = pieces()               # with --split mkvmerge numbers the files (…-001.mkv)
         if not made or os.path.getsize(os.path.join(folder, made[0])) < MIN_OUTPUT:
             raise MuxError("no_output", job.out)

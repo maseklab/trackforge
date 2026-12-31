@@ -4,7 +4,8 @@
   TF.parts['tf-job'] = {
     data: () => ({ d: null, log: null, inPlace: false, fixes: [], busy: false }),
     computed: {
-      editable() { return this.d && ['WAITING', 'PAUSED', 'ERROR', 'CANCELLED'].includes(this.d.status); },
+      dub() { return this.d && this.d.kind === 'dub'; },
+      editable() { return this.d && !this.dub && ['WAITING', 'PAUSED', 'ERROR', 'CANCELLED'].includes(this.d.status); },
       changed() { return this.editable && (this.inPlace !== this.d.in_place || this.fixes.length !== this.d.fixes.length); },
       saved() { return this.d.size_before - this.d.size_after; },
     },
@@ -28,10 +29,11 @@
       },
       async openLog() { const r = await api(`/api/logs/history?days=30&job=${this.d.id}`); this.log = r.ok ? r.data.rows : []; },
       film() { const id = this.d.film_id; this.S.job = 0; TF.go('library'); TF.openWindow('film', id); },
+      pair() { const id = this.d.dub_id; this.S.job = 0; TF.go('dubs', String(id)); },
     },
     template: `
 <div class="hb-modal-ov" role="dialog" aria-modal="true" @click.self="close"><div v-if="d" class="hb-card hb-modal hb-modal-m space-y-4" data-job-window>
-  <div class="hb-modal-head flex items-start gap-3"><div class="min-w-0 flex-1"><div class="flex items-center gap-2 flex-wrap"><span class="hb-chip font-mono">ID:{{ d.id }}</span><span v-if="d.outcome" class="hb-chip" :class="{ fixed: 'hb-chip-ok', waiting: 'hb-chip-warn', kept: '', nothing: '' }[d.outcome]">{{ t('out_' + d.outcome) }}</span></div>
+  <div class="hb-modal-head flex items-start gap-3"><div class="min-w-0 flex-1"><div class="flex items-center gap-2 flex-wrap"><span class="hb-chip font-mono">ID:{{ d.id }}</span><span v-if="d.outcome" class="hb-chip" :class="{ fixed: 'hb-chip-ok', waiting: 'hb-chip-warn', kept: '', nothing: '' }[d.outcome]">{{ t(dub && d.outcome === 'fixed' ? 'out_made' : 'out_' + d.outcome) }}</span></div>
     <div class="text-base font-black text-strong break-words mt-1.5">{{ d.name }}</div><div class="text-[11px] text-mute font-mono break-all mt-0.5">{{ d.path }}</div></div><tf-sq icon="x" :label="t('close')" @click="close"></tf-sq></div>
 
   <template v-if="editable"><section v-if="d.fixes.length > 1 || fixes.length > 1" class="hb-well p-4 space-y-3"><div class="hb-title">{{ t('job_what') }}</div>
@@ -39,11 +41,11 @@
     <section class="space-y-2"><div class="hb-eyebrow">{{ t('result_lbl') }}</div><div class="grid sm:grid-cols-2 gap-2"><button type="button" class="hb-choice" :class="!inPlace ? 'is-on' : ''" @click="inPlace = false"><div class="hb-title">{{ t('res_new') }}</div><div class="hb-help mt-0.5">{{ t('res_new_text') }}</div></button>
       <button type="button" class="hb-choice" :class="inPlace ? 'is-on' : ''" @click="inPlace = true"><div class="hb-title">{{ t('res_over') }}</div><div class="hb-help mt-0.5">{{ t('res_over_text') }}</div></button></div></section></template>
 
-  <section class="hb-well p-4 space-y-3"><div class="hb-title">{{ t('job_found') }}</div><tf-found :f="d.found" :only="d.fixes"></tf-found><div v-for="x in d.confirmed_text" :key="x" class="text-xs text-mute">{{ t('confirmed') }}: {{ x }}</div></section>
+  <section class="hb-well p-4 space-y-3"><div class="flex items-center gap-2"><div class="hb-title flex-1">{{ t(dub ? 'job_dub_tracks' : 'job_found') }}</div><button v-if="dub && d.dub_id" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="pair" data-job-pair><tf-ico n="pencil" c="w-3.5 h-3.5"></tf-ico>{{ t('job_open_dub') }}</button></div><template v-if="dub"><div v-if="d.found.dub" class="text-xs text-soft break-words">+ {{ d.found.dub }}</div><tf-dub-tracks v-if="d.found.audio" :f="d.found"></tf-dub-tracks></template><tf-found v-else :f="d.found" :only="d.fixes"></tf-found><div v-for="x in d.confirmed_text" :key="x" class="text-xs text-mute">{{ t('confirmed') }}: {{ x }}</div></section>
 
   <section v-if="d.outcome" class="hb-well p-4 space-y-3" data-job-result><div class="hb-title">{{ t('job_result') }}</div>
-    <ul class="space-y-1.5"><li v-for="(x, i) in [...d.result.gap, ...d.result.dts]" :key="i" class="text-xs flex gap-2"><tf-ico :n="x.ok ? 'check' : 'info'" :class="x.ok ? 'text-ok-text' : 'text-mute'"></tf-ico><span class="text-soft">{{ t('track_no', x.track) + (x.lang ? ' ' + x.lang : '') + (x.ms ? ' (' + ms(x.ms) + ')' : '') + ' – ' + x.text }}</span></li></ul>
-    <div v-if="d.outcome === 'fixed'" class="text-xs text-mute flex gap-2"><tf-ico n="shield"></tf-ico><span>{{ t('job_checked') }}</span></div>
+    <ul class="space-y-1.5"><li v-for="(x, i) in [...d.result.gap, ...d.result.dts]" :key="i" class="text-xs flex gap-2"><tf-ico :n="x.ok ? 'check' : 'info'" :class="x.ok ? 'text-ok-text' : 'text-mute'"></tf-ico><span class="text-soft">{{ t('track_no', x.track) + (x.lang ? ' ' + x.lang : '') + (x.ms ? ' (' + ms(x.ms) + ')' : '') + ' – ' + x.text }}</span></li><li v-for="(x, i) in d.result.more" :key="'m' + i" class="text-xs flex gap-2"><tf-ico :n="x.warn ? 'alert' : 'check'" :class="x.warn ? 'text-warn-text' : 'text-ok-text'"></tf-ico><span class="text-soft">{{ x.text }}</span></li></ul>
+    <div v-if="d.outcome === 'fixed'" class="text-xs text-mute flex gap-2"><tf-ico n="shield"></tf-ico><span>{{ t(dub ? 'job_dub_checked' : 'job_checked') }}</span></div>
     <div v-if="d.outcome === 'waiting'" class="text-xs text-warn-text">{{ t('job_waits_text') }} <button type="button" class="hb-link" @click="film">{{ t('job_open_film') }}</button></div>
     <div v-if="d.outcome === 'nothing'" class="text-xs text-mute">{{ t('job_nothing_text') }}</div>
     <div v-if="d.reason" class="text-xs text-mute">{{ t('kept_because') }} {{ d.reason }}</div>

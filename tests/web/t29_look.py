@@ -92,7 +92,7 @@ def main():
     want = {k for k in want if not WORKERS.match(k)}
     c.check("C4 no text missing", want <= set(en) and all(f"{k}_{n}" in en for k in counted for n in (1, 2, 5)), sorted(want - set(en)) + [k for k in counted if f"{k}_1" not in en])
     quoted = set(re.findall(r"['\"]([a-z][a-z0-9_]+)['\"]", every)) | want
-    built = tuple(set(re.findall(r"['\"`]([a-z][a-z0-9_]*_|onb_step)(?:['\"]\s*\+|\$\{)", every)))       # keys put together while running
+    built = tuple(set(re.findall(r"['\"`]([a-z][a-z0-9_]*_|onb_step|dub_how)(?:['\"]\s*\+|\$\{)", every)))       # keys put together while running
     idle = [k for k in en if k not in quoted and not k.startswith(built) and re.sub(r"_[125]$", "", k) not in counted | quoted]
     c.check("C5 no forgotten text", not idle, idle)
     wrong = [k for k in cs if re.search(r"\b(klikni|vyber|zadej|zkontroluj|otevři|spusť|můžeš|máš|chceš)\b", cs[k], re.I)]

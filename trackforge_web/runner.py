@@ -13,11 +13,17 @@ import sys
 import threading
 import time
 
-from trackforge_core import Cancelled, Ctx, Tools
+from trackforge_core import Cancelled, Ctx, ToolError, Tools, context
+from trackforge_core import dub as core_dub
+from trackforge_core import plan as core_plan
+from trackforge_core import look as core_look
+from trackforge_core import upkeep
 from trackforge_core.context import part_path
 from trackforge_core.dts import merge_file
 from trackforge_core.gap import fix_file
-from trackforge_core.mux import ReplaceError, replace_file
+from trackforge_core.finish import Finish
+from trackforge_core.mux import MuxError, ReplaceError, replace_file
+from trackforge_core.probe import ffprobe_json, get_duration, probe_tracks
 
 # the core refused the repair, but the film is not to blame: it changed meanwhile (still being copied) or could not be read.
 # Such a job is tried again; "left as it is" would hide the film
@@ -50,12 +56,14 @@ def _progress():
     return fn
 
 
+STEPS = {"dts.merge.phase", "gap.start", "gap.fill", "gap.merge", "gap.check", "prescan.start", "radar.point", "candidate", "verify.result", "picture.start", "repair.start",
+         "repair.read", "repair.check", "mux.stretch", "mux.merge", "plan.take", "fallback.encode", "fallback.merge", "finish.step", "work.copy", "upkeep.check"}
+
+
 def _event(ev):
     code = ev.get("code")
-    if code == "file.part":
-        say("part", path=ev["path"])
-    elif code in ("dts.merge.phase", "gap.start", "gap.fill", "gap.merge", "gap.check"):
-        say("step", code=code, data={k: ev.get(k) for k in ("phase", "idx", "lang", "codec") if k in ev})
+    if code in STEPS:
+        say("step", code=code, data={k: ev.get(k) for k in ("phase", "idx", "lang", "codec", "step") if k in ev})
 
 
 def _slim_dts(r):
@@ -81,55 +89,103 @@ def _same_owner(film, new):
         pass
 
 
+def _owner_of_folder(folder, new):
+    """A new film belongs to whom its folder belongs, when the server is allowed to say so (it runs as root)."""
+    try:
+        st = os.stat(folder)
+        if hasattr(os, "geteuid") and os.geteuid() == 0 and (os.stat(new).st_uid, os.stat(new).st_gid) != (st.st_uid, st.st_gid):
+            os.chown(new, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+
+
+MORE = ("ac3", "subs", "clean", "style")
+
+
 def work(job, ctx):
-    """Returns {"outcome", "reason", "detail", "dts", "gap", "out_path", "size_before", "size_after"}.
+    """Repairs of one film of the library. Returns {"outcome", "reason", "detail", "dts", "gap", "more", "out_path", "size_before", "size_after"}.
     outcome: fixed | waiting (a shifted core needs a confirmation, nothing was written) | nothing | kept (a check refused the
     repair, the film stays as it is) | error."""
     film, fixes, in_place = job["path"], job["fixes"], bool(job["in_place"])
     st = os.stat(film)
-    res = {"outcome": "nothing", "reason": "", "detail": "", "dts": None, "gap": None, "out_path": "", "size_before": st.st_size, "size_after": 0}
+    res = {"outcome": "nothing", "reason": "", "detail": "", "dts": None, "gap": None, "more": None, "out_path": "", "size_before": st.st_size, "size_after": 0}
+
+    def error(reason, detail=""):
+        return {**res, "outcome": "error", "reason": reason, "detail": detail}
     out = film if in_place else job["out"]
     if not in_place and os.path.exists(out):
-        return {**res, "outcome": "error", "reason": "output_exists", "detail": out}
+        return error("output_exists", out)
     folder = os.path.dirname(film)
     if not os.access(folder, os.W_OK):                    # said at once, not after the whole film was read
-        return {**res, "outcome": "error", "reason": "read_only", "detail": folder}
-    cur, mine, kept = film, None, []
+        return error("read_only", folder)
+    drop, more = list(job.get("drop") or []), [k for k in fixes if k in MORE]
+    if drop and job.get("seen") and job["seen"] != [st.st_size, st.st_mtime_ns]:
+        return error("film_changed")                      # the numbers of the tracks may mean other tracks now
+    opt = Finish(**(job.get("finish") or {}))
+    cur, mine, kept, gone = film, part_path(folder, "tf"), [], set()
+    parts = [k for k in ("dts", "gap") if k in fixes] + (["more"] if drop or more else [])
+
+    def part_of(k):
+        n = parts.index(k)
+        return ctx.span(n / len(parts), (n + 1) / len(parts))
     try:
+        if parts == ["more"] and in_place and not drop:
+            found = core_look.look(ctx, film)
+            found["style"] = core_look.style(found["tracks"], core_plan.Conventions(order=opt.order)) if "style" in more else None
+            if upkeep.header_only(more, found):
+                r = upkeep.run(ctx, film, film, opt)      # only the header: no reason to write tens of gigabytes anew
+                res["more"] = r.to_dict()
+                if r.problem:
+                    return error("check:" + r.problem, r.detail)
+                return {**res, "outcome": "fixed" if r.changed else "nothing", "out_path": film if r.changed else "", "size_after": os.path.getsize(film)}
+        if "more" in parts:
+            twice = bool(set(more) & {"subs", "style"}) or len(parts) > 1 or bool(drop and more)     # a step on the copy needs the place once more
+            if shutil.disk_usage(folder).free < st.st_size * (2.05 if twice else 1.05):
+                return error("no_space", folder)
         if "dts" in fixes:
-            mine = part_path(folder, "tf")
-            say("part", path=mine)
-            with ctx.span(0.0, 0.5 if "gap" in fixes else 1.0):
+            with part_of("dts"):
                 r = merge_file(ctx, film, out=mine, accept_shifted=job.get("accept") or False)
             res["dts"] = _slim_dts(r)
             if r.status == "merged":
                 cur = mine
+                left = {x["core"] for x in res["dts"]["skipped"]}
+                gone |= {p["core"]["idx"] for p in res["dts"]["pairs"]} - left
                 kept += sorted({"dts:" + x["reason"] for x in res["dts"]["skipped"]})     # another core of the film stays
             elif r.reason in NOT_THE_FILM:
-                return {**res, "outcome": "error", "reason": NOT_THE_FILM[r.reason] or "dts:" + r.reason, "detail": r.detail}
+                return error(NOT_THE_FILM[r.reason] or "dts:" + r.reason, r.detail)
             elif r.status == "waiting":
                 return {**res, "outcome": "waiting", "reason": "needs_confirmation"}
             elif r.status == "refused":
                 kept.append("dts:" + (r.reason or "core_differs"))
             elif r.status == "error":
-                return {**res, "outcome": "error", "reason": "dts:" + (r.reason or "os_error"), "detail": r.detail}
+                return error("dts:" + (r.reason or "os_error"), r.detail)
+        drop = [i for i in drop if i not in gone]
+        if drop:
+            upkeep.drop_audio(ctx, film, mine, drop, started=cur != film, gone=gone)
+            cur = mine
         if "gap" in fixes:
-            with ctx.span(0.5 if "dts" in fixes else 0.0, 1.0):
-                if cur == film:
-                    mine = part_path(folder, "tf")
-                    say("part", path=mine)
-                    g = fix_file(ctx, film, out=mine)
-                else:
-                    g = fix_file(ctx, cur, in_place=True)
+            of_film = [a["idx"] for a in probe_tracks(ctx, film, estimate=False)["audio"] if a["idx"] not in gone | set(drop)]
+            now = dict(zip([a["idx"] for a in probe_tracks(ctx, cur, estimate=False)["audio"]], of_film))
+            with part_of("gap"):
+                g = fix_file(ctx, film, out=mine) if cur == film else fix_file(ctx, cur, in_place=True)
             res["gap"] = g.to_dict()
             if g.status == "fixed":
                 cur = mine
+                gone |= {now.get(x["idx"], x["idx"]) for x in res["gap"]["fixed"]}
             elif g.reason in NOT_THE_FILM:
-                return {**res, "outcome": "error", "reason": NOT_THE_FILM[g.reason] or "gap:" + g.reason, "detail": g.detail}
+                return error(NOT_THE_FILM[g.reason] or "gap:" + g.reason, g.detail)
             elif g.status == "refused":
                 kept.append("gap:" + (g.reason or "check_packets"))
             elif g.status == "error":
-                return {**res, "outcome": "error", "reason": "gap:" + (g.reason or "os_error"), "detail": g.detail}
+                return error("gap:" + (g.reason or "os_error"), g.detail)
+        if "more" in parts:
+            with part_of("more"):
+                r = upkeep.run(ctx, film, mine, opt, dropped=drop, gone=gone, started=cur != film)
+            res["more"] = r.to_dict()
+            if r.problem:
+                return error("check:" + r.problem, r.detail)
+            if r.changed:
+                cur = mine
         res["reason"] = " ".join(kept)
         if cur == film:
             res["outcome"] = "kept" if kept else "nothing"
@@ -137,21 +193,138 @@ def work(job, ctx):
             return res
         now = os.stat(film)
         if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
-            return {**res, "outcome": "error", "reason": "source_changed"}
+            return error("source_changed")
         if not in_place and os.path.exists(out):
-            return {**res, "outcome": "error", "reason": "output_exists", "detail": out}
+            return error("output_exists", out)
         ctx.check()
         _same_owner(film, cur)
         size = os.path.getsize(cur)
         say("place", part=cur, out=out, size=size)
-        try:
-            replace_file(cur, out)                        # in one step, or the film stays as it was
-        except ReplaceError as e:
-            return {**res, "outcome": "error", "reason": e.code, "detail": e.detail}
+        replace_file(cur, out)                            # in one step, or the film stays as it was
         res.update(outcome="fixed", out_path=out, size_after=size)
         return res
+    except ReplaceError as e:
+        return error(e.code, e.detail)
+    except MuxError as e:
+        return error("mux:" + e.code, e.detail)
     finally:
-        if mine and os.path.exists(mine):
+        if os.path.exists(mine):
+            try:
+                os.remove(mine)
+            except OSError:
+                pass
+
+
+def hear(job, ctx):
+    """Listens to the tracks of a film and reads its subtitles. Returns the column Film.heard."""
+    tracks, dur = probe_tracks(ctx, job["path"]), get_duration(ctx, job["path"])
+    found = core_plan.analyze(ctx, job["path"], tracks, dur)
+    out = {"at": time.time(), "audio": [], "main": [], "forced": []}
+    for a in tracks["audio"]:
+        r = found.get(core_plan.key_of(core_plan.GOOD, "audio", a))
+        if r and r.get("propose"):
+            out["audio"].append({"idx": a["idx"], "mkv_id": a["mkv_id"], "lang": a["lang_raw"], "codec": a["codec"], "channels": a["channels"], "title": a["title_raw"], "role": r["role"]})
+        elif r and r.get("mismatch") and r["role"] == "same":
+            out["main"].append(a["idx"])
+    has = {t["lang_raw"] for t in tracks["subs"] if t["forced"]}
+    for t in tracks["subs"]:
+        r = found.get(core_plan.key_of(core_plan.GOOD, "subs", t))
+        if r and r["role"] == "forced":
+            has.add(t["lang_raw"])
+    for t in tracks["subs"]:
+        r = found.get(core_plan.key_of(core_plan.GOOD, "subs", t))
+        if r and r.get("extractable") and t["codec"] == "hdmv_pgs_subtitle" and t["lang_raw"] not in has:
+            has.add(t["lang_raw"])
+            out["forced"].append({"idx": t["idx"], "lang": t["lang_raw"], "n": r["n_forced"]})
+    return out
+
+
+def read(job, ctx):
+    """Tracks, durations and frame rates of the two films."""
+    p = core_dub.Pair.read(ctx, job["path"], job.get("dub") or None)
+    for path, tracks in ((p.good, p.tracks_good), (p.dub, p.tracks_dub)):
+        if not path:
+            continue
+        kind = {s["index"]: s.get("profile") or "" for s in ffprobe_json(ctx, path).get("streams", []) if s.get("codec_type") == "audio"}
+        if not kind and not tracks["subs"]:
+            raise ToolError(1, os.path.basename(path))
+        for t in tracks["audio"]:
+            t["profile"] = kind.get(t["idx"], "") if kind.get(t["idx"], "").lower() != "unknown" else ""
+    d = p.to_dict()
+    d["size"], d["size_dub"] = os.path.getsize(p.good), os.path.getsize(p.dub) if p.dub else 0
+    return d
+
+
+def study(job, ctx):
+    """What was asked about a pair before the film is made."""
+    kind = job["kind"]
+    if kind == "read":
+        return read(job, ctx)
+    if kind == "hear":
+        return hear(job, ctx)
+    pair = core_dub.Pair(**job["pair"])
+    if kind == "measure":
+        shutil.rmtree(job["folder"], ignore_errors=True)
+        return core_dub.measure(ctx, pair, job["ref"], job["add"], job["keep"], folder=job["folder"], points=job.get("points") or 10)
+    if kind == "verify":
+        return core_dub.verify_manual(ctx, pair, job["ref"], job["add"], job["keep"], job["sync"]["tempo"], job["sync"]["delay_ms"])
+    out, films = {}, [(core_plan.GOOD, pair.good, pair.tracks_good, pair.duration_good)]
+    if pair.dub:
+        films.append((core_plan.DUB, pair.dub, pair.tracks_dub, pair.duration_dub))
+    for n, (src, path, tracks, dur) in enumerate(films):
+        with ctx.span(n / len(films), (n + 1) / len(films)):
+            out.update(core_plan.analyze(ctx, path, tracks, dur, src))
+    return out
+
+
+def make(job, ctx):
+    """One film from two (or from one, with other tracks)."""
+    pair = core_dub.Pair(**job["pair"]) if not job.get("gone") else None
+    res = {"outcome": "error", "reason": "", "detail": "", "dub": None, "out_path": "", "size_before": 0, "size_after": 0}
+    if pair is None:
+        return {**res, "reason": "pair_gone"}
+    st = os.stat(pair.good)
+    res["size_before"] = st.st_size
+    out, in_place = job["out"], bool(job["in_place"])
+    folder = os.path.dirname(out) if out else ""
+    if not out:
+        return {**res, "reason": "no_folder"}
+    if not in_place and os.path.exists(out):
+        return {**res, "reason": "output_exists", "detail": out}
+    if not os.path.isdir(folder):
+        return {**res, "reason": "no_folder", "detail": folder}
+    if not os.access(folder, os.W_OK):
+        return {**res, "reason": "read_only", "detail": folder}
+    need = int(st.st_size * 1.02)                         # every step that writes the film anew needs the place once more
+    if shutil.disk_usage(folder).free < need:
+        return {**res, "reason": "no_space", "detail": folder}
+    mine = part_path(folder, "tf")
+    try:
+        r = core_dub.make(ctx, pair, mine, job["plan"], job.get("sync"), Finish(**job["finish"]), job["chapters_good"], job["chapters_dub"], job["trim"])
+        res["dub"] = r
+        if r["finish"]["problem"]:
+            return {**res, "reason": "check:" + r["finish"]["problem"], "detail": r["finish"]["detail"]}
+        now = os.stat(pair.good)
+        if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+            return {**res, "reason": "source_changed"}
+        if not in_place and os.path.exists(out):
+            return {**res, "reason": "output_exists", "detail": out}
+        ctx.check()
+        if in_place:
+            _same_owner(pair.good, mine)
+        else:
+            _owner_of_folder(folder, mine)
+        size = os.path.getsize(mine)
+        say("place", part=mine, out=out, size=size)
+        replace_file(mine, out)
+        res.update(outcome="fixed", out_path=out, size_after=size)
+        return res
+    except ReplaceError as e:
+        return {**res, "reason": e.code, "detail": e.detail}
+    except MuxError as e:
+        return {**res, "reason": "mux:" + e.code, "detail": e.detail}
+    finally:
+        if os.path.exists(mine):
             try:
                 os.remove(mine)
             except OSError:
@@ -167,8 +340,10 @@ def main():
     threading.Thread(target=_listen, args=(stop,), daemon=True).start()
     os.makedirs(job["temp"], exist_ok=True)
     ctx = Ctx(tools=Tools(**job["tools"]), cancel=stop.is_set, progress=_progress(), on_event=_event, temp_dir=job["temp"])
+    context.part_hook = lambda path: say("part", path=path)
+    kind = job.get("kind", "fix")
     try:
-        res = work(job, ctx)
+        res = work(job, ctx) if kind == "fix" else make(job, ctx) if kind == "dub" else {"outcome": "ok", "data": study(job, ctx)}
     except Cancelled:
         res = {"outcome": "cancelled"}
     except Exception as e:                                # the server needs an answer, not a traceback in the log of the container

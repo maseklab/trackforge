@@ -1,0 +1,56 @@
+/* Theme "graphite" (Graphite) – the values of HB Cluster 2.19 for the same meanings: neutral greys without blue. */
+[data-theme="graphite"] {
+  color-scheme: dark;
+  /* surfaces */
+  --ui-bg: 19 19 18;            /* page */
+  --ui-deep: 24 24 23;           /* header, bottom bar */
+  --ui-card: 38 38 37;         /* card, table, window */
+  --ui-well: 26 26 25;          /* field, sunken box */
+  --ui-raise: 54 54 52;        /* under the mouse, ordinary button */
+  --ui-raise2: 71 71 69;
+  --ui-line: 54 54 52;         /* border of a card */
+  --ui-line2: 71 71 69;        /* border of a control */
+  --ui-line3: 98 98 95;
+  --ui-shadow: 0 0 0;
+  --shade: .8;                  /* how strong shadows are */
+  /* text */
+  --ui-strong: 255 255 255;
+  --ui-text: 242 242 241;
+  --ui-soft: 205 205 202;
+  --ui-mute: 168 168 165;
+  --ui-faint: 150 150 148;
+  --ui-on-accent: 255 255 255;
+  --ui-on-bright: 2 6 23;      /* text on -line fills (yellow labels) */
+  /* the main action, links, waiting */
+  --ui-accent: 2 132 199;
+  --ui-accent-hi: 14 165 233;
+  --ui-accent-line: 56 189 248;
+  --ui-accent-text: 125 211 252;
+  --ui-accent-tint: 9 56 86;
+  /* running, done, all right */
+  --ui-ok: 4 120 87;
+  --ui-ok-hi: 16 185 129;
+  --ui-ok-line: 52 211 153;
+  --ui-ok-text: 110 231 183;
+  --ui-ok-tint: 6 78 59;
+  /* look at this */
+  --ui-warn: 180 83 9;
+  --ui-warn-hi: 217 119 6;
+  --ui-warn-line: 251 191 36;
+  --ui-warn-text: 252 211 77;
+  --ui-warn-tint: 120 53 15;
+  /* error, cannot be undone */
+  --ui-bad: 190 18 60;
+  --ui-bad-hi: 225 29 72;
+  --ui-bad-line: 251 113 133;
+  --ui-bad-text: 253 164 175;
+  --ui-bad-tint: 136 19 55;
+  /* a new version, nothing else */
+  --ui-new-line: 139 92 246;
+  --ui-new-text: 196 181 253;
+  --ui-new-tint: 57 21 118;
+  /* the sign */
+  --ui-logo-a: 56 242 155;
+  --ui-logo-b: 25 224 200;
+  --ui-logo-c: 22 168 232;
+}

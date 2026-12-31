@@ -34,6 +34,15 @@ class Film(Base):
     state = Column(String, index=True, default="ok")   # fix | check | kept | ok | error
     gap = Column(String, default="")              # "" | todo | kept
     dts = Column(String, default="")              # "" | todo | check | kept
+    # the other findings, each "" | todo | kept: a language without AC-3, commentary / audio description, subtitles, junk in the
+    # header, order and names of the tracks
+    ac3 = Column(String, default="")
+    roles = Column(String, default="")
+    subs = Column(String, default="")
+    clean = Column(String, default="")
+    style = Column(String, default="")
+    look = Column(JSON, default=dict)             # trackforge_core.look.look
+    heard = Column(JSON, default=dict)            # what listening to the tracks said (library.hear)
     gaps = Column(JSON, default=list)
     lost = Column(JSON, default=list)
     pairs = Column(JSON, default=list)
@@ -51,12 +60,15 @@ class Job(Base):
     __table_args__ = {"sqlite_autoincrement": True}    # a number is never used again, the log speaks of jobs by it
     id = Column(Integer, primary_key=True)
     film_id = Column(Integer, index=True)
+    kind = Column(String, default="fix")          # fix (a film of the library) | dub (two films put together)
+    dub_id = Column(Integer, index=True, default=0)
     path = Column(String, nullable=False)
     folder = Column(String, default="")
     name = Column(String, default="")
     status = Column(String, index=True, default="WAITING")   # WAITING RUNNING PAUSED CANCELLED ERROR COMPLETED
     pos = Column(Float, index=True, default=0.0)             # order in the queue
-    fixes = Column(JSON, default=list)            # dts, gap
+    fixes = Column(JSON, default=list)            # settings.KINDS, or ["dub"]
+    drop = Column(JSON)                           # audio tracks to remove (FFprobe indexes), None = those that were found
     in_place = Column(Boolean, default=False)
     accept = Column(JSON, default=list)           # confirmed proposals of shifted cores
     findings = Column(JSON, default=dict)         # what was found, for the card of the job
@@ -75,6 +87,43 @@ class Job(Base):
     size_after = Column(BigInteger, default=0)
     parts = Column(JSON, default=list)            # unfinished files of this job, removed after a failure
     placing = Column(JSON, default=dict)          # the last step has begun: {part, out, size}
+
+
+class Dub(Base):
+    """A film that gets a dub, subtitles or other tracks: the two films, the plan of the result, how they fit together."""
+    __tablename__ = "dubs"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id = Column(Integer, primary_key=True)
+    group_id = Column(Integer, index=True, default=0)        # series it belongs to, 0 = a film
+    pos = Column(Float, default=0.0)
+    good = Column(String, nullable=False)
+    dub = Column(String, default="")                         # "" = no second film
+    name = Column(String, default="")
+    want = Column(String, index=True, default="read")        # what is to be done now: read | measure | listen | verify | ""
+    error = Column(String, default="")                       # why the last of them failed
+    info = Column(JSON, default=dict)                        # trackforge_core.dub.Pair
+    plan = Column(JSON, default=list)                        # trackforge_core.plan entries
+    sync = Column(JSON)                                      # trackforge_core.dub.measure / manual
+    found = Column(JSON, default=dict)                       # what the analysis of the tracks said
+    opts = Column(JSON, default=dict)
+    decided = Column(Boolean, default=False)                 # the user confirmed a result that is not verified
+    edited = Column(Boolean, default=False)                  # the user changed the plan himself
+    job_id = Column(Integer, default=0)
+    out_path = Column(String, default="")
+    done_at = Column(Float, default=0.0)
+    created = Column(Float, default=0.0)
+
+
+class DubGroup(Base):
+    """A series: its episodes are set together."""
+    __tablename__ = "dub_groups"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id = Column(Integer, primary_key=True)
+    name = Column(String, default="")
+    sample = Column(JSON)                                    # plan.sample_of the episode the user set
+    opts = Column(JSON, default=dict)
+    spare = Column(JSON, default=list)                       # files with a dub nobody asked for
+    created = Column(Float, default=0.0)
 
 
 Index("ix_jobs_status_pos", Job.status, Job.pos)
@@ -105,12 +154,15 @@ def init(path=None):
 
 def _add_columns():
     """A newer version may know more columns than the database on the disk."""
+    name = _engine.dialect.identifier_preparer.quote_identifier       # "drop" and "plan" are also words of SQL
     with _engine.begin() as con:
         for table in Base.metadata.sorted_tables:
-            have = {r[1] for r in con.exec_driver_sql(f"PRAGMA table_info({table.name})")}
+            have = {r[1] for r in con.exec_driver_sql(f"PRAGMA table_info({name(table.name)})")}
             for c in table.columns:
                 if c.name not in have:
-                    con.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {c.name} {c.type.compile(_engine.dialect)}")
+                    con.exec_driver_sql(f"ALTER TABLE {name(table.name)} ADD COLUMN {name(c.name)} {c.type.compile(_engine.dialect)}")
+            for i in table.indexes:
+                i.create(con, checkfirst=True)
 
 
 @contextmanager

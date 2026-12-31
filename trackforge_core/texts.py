@@ -538,6 +538,9 @@ MUX_ERRORS = {
     "replace_failed": {"cs": "Hotový soubor nejde uložit na své místo, nejspíš ho má otevřený jiný program. Původní soubor zůstal beze změny.",
                        "en": "The finished file could not take its place, another program probably has it open. The older file was left as it was."},
     "no_video": {"cs": "V souboru nejde najít obraz (mkvmerge).", "en": "No video was found in the file (mkvmerge)."},
+    "track_map": {"cs": "FFprobe a mkvmerge vidí v souboru jiné stopy, nic se nemění.", "en": "FFprobe and mkvmerge see other tracks in the file, nothing is changed."},
+    "read_error": {"cs": "Film se nepodařilo celý přečíst.", "en": "The whole film could not be read."},
+    "repaired_gone": {"cs": "Opravená zvuková stopa už na disku není. Změřte dvojici znovu.", "en": "The repaired audio track is no longer on the disk. Measure the pair again."},
 }
 
 
@@ -553,6 +556,49 @@ STEPS = {
     "gap.merge": {"cs": "zapisuji nový soubor", "en": "writing the new file"},
     "gap.check": {"cs": "kontroluji výsledek (čtu celý soubor)", "en": "checking the result (reading the whole file)"},
     "dts.scan.again": {"cs": "nenačetl se včas, zkouším znovu", "en": "not read in time, trying again"},
+    "work.copy": {"cs": "vytvářím pracovní kopii", "en": "making a working copy"},
+    "upkeep.check": {"cs": "porovnávám výsledek s původním filmem", "en": "comparing the result with the film"},
+    "prescan.start": {"cs": "zkouším převod mezi 25 a 24 snímky", "en": "trying a conversion between 25 and 24 frames"},
+    "radar.point": {"cs": "hledám posun", "en": "looking for the offset"},
+    "candidate": {"cs": "ověřuji posun po celé délce", "en": "verifying the offset over the whole film"},
+    "verify.result": {"cs": "ověřuji posun po celé délce", "en": "verifying the offset over the whole film"},
+    "picture.start": {"cs": "porovnávám obraz", "en": "comparing the picture"},
+    "repair.start": {"cs": "opravuji dabing, který plave nebo skáče", "en": "repairing a dub that drifts or jumps"},
+    "repair.read": {"cs": "čtu obě zvukové stopy celé", "en": "reading both audio tracks"},
+    "repair.check": {"cs": "měřím opravenou stopu", "en": "measuring the repaired track"},
+    "mux.stretch": {"cs": "měním tempo dabingu", "en": "changing the tempo of the dub"},
+    "mux.merge": {"cs": "skládám film", "en": "putting the film together"},
+    "plan.take": {"cs": "vytahuji vynucené titulky", "en": "taking out the forced captions"},
+    "fallback.encode": {"cs": "vyrábím záložní stopu", "en": "making the fallback track"},
+    "fallback.merge": {"cs": "vkládám záložní stopu", "en": "adding the fallback track"},
+    "listen.audio": {"cs": "poslouchám zvukové stopy", "en": "listening to the audio tracks"},
+    "listen.subs": {"cs": "čtu titulky (celý soubor)", "en": "reading the subtitles (the whole file)"},
+}
+
+FINISH_STEPS = {
+    "fallback": {"cs": "záložní zvuková stopa", "en": "fallback audio track"},
+    "forced": {"cs": "hledám vynucené titulky", "en": "looking for forced captions"},
+    "ass": {"cs": "převádím ASS na SRT", "en": "converting ASS to SRT"},
+    "empty": {"cs": "hledám prázdné titulky", "en": "looking for empty subtitles"},
+    "dedup": {"cs": "hledám titulky uložené dvakrát", "en": "looking for subtitles stored twice"},
+    "clean": {"cs": "uklízím hlavičku a přílohy", "en": "cleaning the header and attachments"},
+    "tags": {"cs": "zapisuji údaje o filmu", "en": "writing the tags"},
+    "style": {"cs": "pořadí a názvy stop", "en": "order and names of the tracks"},
+}
+
+CHECK_PROBLEMS = {
+    "missing": {"cs": "výsledný soubor chybí nebo je prázdný", "en": "the resulting file is missing or empty"},
+    "duration": {"cs": "u výsledku nejde zjistit délka", "en": "the duration of the result cannot be read"},
+    "no_video": {"cs": "ve výsledku není obraz", "en": "the result has no video"},
+    "no_audio": {"cs": "ve výsledku není zvuk", "en": "the result has no audio"},
+    "packets": {"cs": "ve výsledku by se změnilo i to, co mělo zůstat", "en": "the result would also change what was meant to stay"},
+    "step_fallback": {"cs": "nepodařilo se vyrobit záložní zvukovou stopu", "en": "the fallback audio track could not be made"},
+    "step_forced": {"cs": "nepodařilo se vytáhnout vynucené titulky", "en": "the forced captions could not be taken out"},
+    "step_ass": {"cs": "nepodařilo se převést titulky ASS", "en": "the ASS subtitles could not be converted"},
+    "step_empty": {"cs": "nepodařilo se odebrat prázdné titulky", "en": "the empty subtitles could not be removed"},
+    "step_dedup": {"cs": "nepodařilo se odebrat titulky uložené dvakrát", "en": "the duplicate subtitles could not be removed"},
+    "step_clean": {"cs": "nepodařilo se uklidit hlavičku souboru", "en": "the header of the file could not be cleaned"},
+    "step_style": {"cs": "nepodařilo se změnit pořadí nebo názvy stop", "en": "the order or names of the tracks could not be changed"},
 }
 
 
@@ -561,6 +607,8 @@ def step_text(ev, lang="cs"):
     code, lang = ev.get("code"), _lang(lang)
     if code == "dts.merge.phase":
         return dts_phase_text(ev.get("phase"), lang)
+    if code == "finish.step":
+        return FINISH_STEPS.get(ev.get("step"), {}).get(lang, "")
     text = STEPS.get(code, {}).get(lang, "")
     if code == "gap.fill":
         text += f" [{ev['idx']}] {ev['lang']} {ev['codec']}"
@@ -696,3 +744,75 @@ SUBS_FIX = {
 
 def subs_fix_text(reason, detail="", lang="cs"):
     return SUBS_FIX[_lang(lang)].get(reason, reason or "").format(detail=detail)
+
+
+def check_problem_text(code, lang="cs"):
+    """clean.Checked.problem as a sentence."""
+    return CHECK_PROBLEMS.get(code, {}).get(_lang(lang), code)
+
+
+def finish_texts(done, lang="cs"):
+    """What the steps of finish.run and upkeep.run really changed, one sentence each: [{"text", "warn"}]."""
+    lang, out = _lang(lang), []
+    cs = lang == "cs"
+
+    def add(text, warn=False):
+        out.append({"text": text, "warn": warn})
+    for d in done or []:
+        k, st = d.get("step"), d.get("status")
+        if st == "failed":
+            name = FINISH_STEPS.get(k, {}).get(lang, k)
+            add((f"{name}: nepovedlo se" if cs else f"{name}: failed") + (f" ({d['reason']})" if d.get("reason") else ""), True)
+        elif st != "changed":
+            continue
+        elif k == "drop":
+            add((f"odebrané zvukové stopy: {len(d['tracks'])}" if cs else f"audio tracks removed: {len(d['tracks'])}"))
+        elif k == "fallback":
+            for a in d.get("added", []):
+                codec = {"ac3": "AC-3", "eac3": "E-AC-3"}.get(a["codec"], a["codec"])
+                add(f"{'přidaná záložní stopa' if cs else 'fallback track added'}: {a['lang']} {codec} {a['rate'].rstrip('k')} kb/s")
+        elif k == "forced":
+            add("vynucené titulky mají vlastní stopu" if cs else "forced captions have a track of their own")
+        elif k == "ass":
+            add(f"titulky ASS převedené na SRT: {d.get('added', 0)}" if cs else f"ASS subtitles converted to SRT: {d.get('added', 0)}")
+        elif k in ("empty", "dedup"):
+            name = {"empty": ("odebrané prázdné titulky", "empty subtitles removed"), "dedup": ("odebrané titulky uložené dvakrát", "duplicate subtitles removed")}[k][0 if cs else 1]
+            add(f"{name}: {d.get('removed', 0)}")
+        elif k == "clean":
+            bits = [("název" if cs else "title") if d.get("title") else "", ("tagy" if cs else "tags") if d.get("tags") else "", ("přílohy" if cs else "attachments") if d.get("attachments") else "",
+                    ("obal uložený jako video" if cs else "cover stored as video") if d.get("pictures") else ""]
+            bits = ", ".join(b for b in bits if b)
+            add(("uklizená hlavička" if cs else "header cleaned") + (f": {bits}" if bits else ""))
+        elif k == "style":
+            bits = [("pořadí" if cs else "order") if d.get("reordered") else "", (f"názvy ({d['names']})" if cs else f"names ({d['names']})") if d.get("names") else "",
+                    (f"výchozí stopy ({d['defaults']})" if cs else f"default flags ({d['defaults']})") if d.get("defaults") else ""]
+            add(("stopy podle Nastavení: " if cs else "tracks by Settings: ") + ", ".join(b for b in bits if b))
+    return out
+
+
+def made_texts(r, lang="cs"):
+    """The result of dub.make as sentences: [{"text", "warn"}]."""
+    lang, out = _lang(lang), []
+    cs = lang == "cs"
+    if r.get("sync"):
+        ms = f"{r['delay_ms']:+,d}".replace(",", " ").replace("-", "−")
+        tempo = (f", tempo ×{r['tempo']:.6f}") if r.get("stretched") else ""
+        out.append({"text": (f"dabing posunutý o {ms} ms" if cs else f"dub moved by {ms} ms") + tempo, "warn": False})
+    if r.get("trimmed"):
+        out.append({"text": f"zvuk zkrácený na délku obrazu, konec o {r['trimmed']} s" if cs else f"sound cut at the end of the picture, by {r['trimmed']} s", "warn": False})
+    elif r.get("over", 0) > 1:
+        out.append({"text": f"dabing je o {r['over']} s delší než obraz" if cs else f"the dub is {r['over']} s longer than the picture", "warn": True})
+    for x in r.get("left") or []:
+        out.append({"text": f"stopa {x} se nedala použít" if cs else f"track {x} could not be used", "warn": True})
+    f = r.get("finish") or {}
+    out += finish_texts(f.get("done"), lang)
+    for w in f.get("warnings") or []:
+        if w["code"] == "late":
+            out.append({"text": f"stopa [{w['idx']}] {w['lang']} začíná až po {w['ms'] / 1000:.1f} s" if cs else f"track [{w['idx']}] {w['lang']} begins after {w['ms'] / 1000:.1f} s", "warn": True})
+        elif w["code"] == "duration":
+            out.append({"text": f"délka se od původního filmu liší o {w['seconds']} s" if cs else f"the duration differs from the film by {w['seconds']} s", "warn": True})
+        elif w["code"] == "tags_unreadable":
+            out.append({"text": "údaje kvalitního filmu nešly přečíst" if cs else "the tags of the good film could not be read", "warn": True})
+        elif w["code"] == "picture_track":
+            out.append({"text": "ve filmu je obal uložený jako video" if cs else "the film has a cover stored as video", "warn": True})
+    return out

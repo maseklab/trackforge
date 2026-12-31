@@ -18,13 +18,13 @@ _poke = threading.Event()
 
 def _read():
     out = []
-    for f in config.folders():
+    for f in config.folders() + config.folders(config.SOURCES):
         try:
             du = shutil.disk_usage(f["path"])
             total, free = du.total, du.free
         except OSError:
             total = free = 0
-        out.append({"name": f["name"], "path": f["path"], "writable": os.access(f["path"], os.W_OK), "total": total, "free": free})
+        out.append({"name": f["name"], "path": f["path"], "source": config.is_source(f["path"]), "writable": os.access(f["path"], os.W_OK), "total": total, "free": free})
     return out
 
 
@@ -55,6 +55,11 @@ def stop():
     _poke.set()
 
 
+def poke():
+    """The list of folders changed: look now."""
+    _poke.set()
+
+
 def view():
     waiting = time.time() - _last["asked"] if _last["asked"] > _last["answered"] else 0.0
-    return {"folders": list(_view), "stalled": round(waiting) if waiting > STALL else 0, "known": _last["answered"] > 0}
+    return {"folders": [f for f in _view if not f["source"]], "sources": [f for f in _view if f["source"]], "stalled": round(waiting) if waiting > STALL else 0, "known": _last["answered"] > 0}

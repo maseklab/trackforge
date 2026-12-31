@@ -13,9 +13,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "core"))
-from tfcheck import REPO, Checker, args, ensure_dts_media, ensure_gap_media, media_env  # noqa: E402
+from tfcheck import (REPO, Checker, args, ensure_clean_media, ensure_dts_media, ensure_dub_media, ensure_gap_media, ensure_measure_media, ensure_roles_media,  # noqa: E402
+                     ensure_subs_media, ensure_sync_media, media_env)
 
-__all__ = ["REPO", "Checker", "args", "ensure_dts_media", "ensure_gap_media", "media_env", "Client", "Server", "free_port", "long_film"]
+__all__ = ["REPO", "Checker", "args", "ensure_clean_media", "ensure_dts_media", "ensure_dub_media", "ensure_gap_media", "ensure_measure_media", "ensure_roles_media", "ensure_subs_media", "ensure_sync_media", "media_env", "Client", "Server", "free_port", "long_film"]
 
 
 def free_port():
@@ -40,7 +41,10 @@ class Client:
             rq.add_header(k, v)
         try:
             with self.op.open(rq, timeout=60) as r:
-                code, text, hd = r.status, r.read().decode("utf-8", "replace"), r.headers
+                code, text, hd = r.status, r.read(), r.headers
+                if raw == "bytes":
+                    return code, text, hd
+                text = text.decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             code, text, hd = e.code, e.read().decode("utf-8", "replace"), e.headers
         if raw or "json" not in (hd.get("Content-Type") or ""):
@@ -56,10 +60,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Server:
     def __init__(self, work, name, port=None):
         self.dir = os.path.join(work, name)
-        self.data, self.media = os.path.join(self.dir, "data"), os.path.join(self.dir, "media")
+        self.data, self.media, self.sources = (os.path.join(self.dir, x) for x in ("data", "media", "sources"))
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.data)
         os.makedirs(self.media)
+        os.makedirs(self.sources)
         self.port = port or free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.api = Client(self.base)
@@ -67,7 +72,7 @@ class Server:
         self.out = os.path.join(self.dir, "server.txt")
 
     def start(self, wait=60):
-        env = dict(os.environ, TRACKFORGE_DATA=self.data, TRACKFORGE_MEDIA=self.media, TRACKFORGE_PORT=str(self.port), PYTHONDONTWRITEBYTECODE="1")
+        env = dict(os.environ, TRACKFORGE_DATA=self.data, TRACKFORGE_MEDIA=self.media, TRACKFORGE_SOURCES=self.sources, TRACKFORGE_PORT=str(self.port), PYTHONDONTWRITEBYTECODE="1")
         self.proc = subprocess.Popen([sys.executable, "-m", "trackforge_web"], cwd=REPO, env=env, stdout=open(self.out, "ab"), stderr=subprocess.STDOUT)
         end = time.time() + wait
         while time.time() < end:
@@ -108,6 +113,22 @@ class Server:
 
     def film(self, part):
         return next(f for f in self.films() if part in f["name"])
+
+    def dub(self, i):
+        return self.api(f"/api/dubs/{i}")[1]
+
+    def pair(self, good, dub=""):
+        return self.api("/api/dubs", {"good": good, "dub": dub})
+
+    def measured(self, ids=None, wait=300):
+        """Waits until nothing is read or measured; returns {id: row of the list}."""
+        end = time.time() + wait
+        while time.time() < end:
+            rows = {f["id"]: f for f in self.api("/api/dubs")[1]["films"]}
+            if all(f["state"] not in ("reading", "measuring") for i, f in rows.items() if ids is None or i in ids):
+                return rows
+            time.sleep(0.3)
+        return {}
 
     def jobs(self):
         return self.api("/api/queue")[1]["jobs"]

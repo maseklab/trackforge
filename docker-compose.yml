@@ -15,3 +15,4 @@ services:
       - ./data:/data                            # database, settings, logs; Portainer / Synology / NAS: an absolute path (e.g. /volume1/docker/trackforge:/data)
       - /mnt/nas/movies:/media/Movies           # every folder under /media is one library; add as many as you need
       - /mnt/nas/tv:/media/TV
+      # - /mnt/nas/downloads:/sources/Downloads:ro   # other copies of films with a dub; read only, TrackForge never writes there

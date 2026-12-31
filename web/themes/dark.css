@@ -14,6 +14,7 @@
   --ui-line2: 51 65 85;        /* border of a control */
   --ui-line3: 71 85 105;
   --ui-shadow: 0 0 0;
+  --shade: 1;                  /* how strong shadows are */
   /* text */
   --ui-strong: 255 255 255;
   --ui-text: 241 245 249;
@@ -46,6 +47,10 @@
   --ui-bad-line: 251 113 133;
   --ui-bad-text: 253 164 175;
   --ui-bad-tint: 136 19 55;
+  /* a new version, nothing else */
+  --ui-new-line: 139 92 246;
+  --ui-new-text: 196 181 253;
+  --ui-new-tint: 46 16 101;
   /* the sign */
   --ui-logo-a: 56 242 155;
   --ui-logo-b: 25 224 200;

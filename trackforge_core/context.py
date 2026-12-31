@@ -17,10 +17,17 @@ from dataclasses import asdict, dataclass
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
+PART_NAME = re.compile(r"^_[a-z0-9]+_tmp_[0-9a-f]{8}(-\d{3})?\.part$")
+part_hook = None                  # function(path): told about every unfinished file, so that it can be removed after a crash
+
+
 def part_path(folder, tag):
     """Name for a film that is still being written next to its final place. Not .mkv, so Plex, Radarr and others do not take
     an unfinished file into their library."""
-    return os.path.join(folder, f"_{tag}_tmp_{uuid.uuid4().hex[:8]}.part")
+    path = os.path.join(folder, f"_{tag}_tmp_{uuid.uuid4().hex[:8]}.part")
+    if part_hook:
+        part_hook(path)
+    return path
 
 
 class Cancelled(Exception):

@@ -5,9 +5,9 @@
 
   // --- state ------------------------------------------------------------------------------------------
   const S = TF.S = reactive({
-    loaded: false, offline: false, tab: 'library', sub: '', lang: document.documentElement.lang || 'en',
-    version: '', settings: {}, library: { states: {}, saving: 0 }, jobs: {}, check: {}, tools: {}, storage: { folders: [] }, security: {},
-    session: false, revs: {}, frozen: 0, toasts: [], help: {}, advPeek: false, arm: '', film: 0, job: 0, wizard: false, flash: 0, narrow: false,
+    loaded: false, offline: false, tab: 'dubs', sub: '', lang: document.documentElement.lang || 'en',
+    version: '', settings: {}, library: { states: {}, saving: 0, kinds: {} }, dubs: {}, jobs: {}, check: {}, tools: {}, storage: { folders: [] }, security: {},
+    session: false, desktop: null, revs: {}, frozen: 0, toasts: [], help: {}, advPeek: false, arm: '', film: 0, job: 0, wizard: false, flash: 0, narrow: false,
   });
 
   // --- texts ------------------------------------------------------------------------------------------
@@ -67,27 +67,34 @@
     clearTimeout(timer);
     if (!asking) {
       asking = true;
-      const r = await TF.api('/api/state');
+      const r = await TF.api(document.hidden ? '/api/state?hidden=1' : '/api/state');
       asking = false;
       if (r.ok) {
         const d = r.data;
         misses = 0;
         if (S.version && d.version !== S.version) location.reload();        // the server was updated
-        Object.assign(S, { version: d.version, settings: d.settings, library: d.library, jobs: d.jobs, check: d.check, tools: d.tools, storage: d.storage,
-          security: d.security, session: d.session, revs: d.revs, frozen: d.frozen, logLast: d.log_last, offline: false, lang: d.settings.lang });
+        Object.assign(S, { version: d.version, settings: d.settings, library: d.library, dubs: d.dubs, jobs: d.jobs, check: d.check, tools: d.tools, storage: d.storage,
+          security: d.security, session: d.session, revs: d.revs, frozen: d.frozen, desktop: d.desktop, logLast: d.log_last, offline: false, lang: d.settings.lang });
         document.documentElement.lang = S.lang;
-        document.documentElement.dataset.theme = d.settings.theme;
+        TF.paint();
         if (!S.loaded) {
           S.loaded = true;
           // the first run, exactly as in HB Cluster: the wizard opens only on an empty installation
-          if (!d.settings.onboarding_done && !d.library.states.all && !d.jobs.COMPLETED) S.wizard = true;
+          if (!d.settings.onboarding_done && !d.library.states.all && !d.jobs.COMPLETED && !(d.dubs || {}).all) S.wizard = true;
         }
       } else if (++misses >= 2) S.offline = true;
     }
-    timer = setTimeout(TF.poll, document.hidden ? 15000 : (S.check.running || S.jobs.RUNNING ? 1500 : 2500));
+    timer = setTimeout(TF.poll, document.hidden ? 15000 : (S.check.running || S.jobs.RUNNING || (S.dubs || {}).measuring ? 1500 : 2500));
     return now;
   };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) TF.poll(); });
+
+  // the theme of Settings, or the one chosen only for this browser (index.html and login.html use it before anything is drawn)
+  const store = v => { try { if (v === undefined) return localStorage.getItem('tf-theme') || ''; if (v) localStorage.setItem('tf-theme', v); else localStorage.removeItem('tf-theme'); } catch (e) { /* only a convenience */ } return v || ''; };
+  S.themeOwn = store();
+  TF.THEMES = ['dark', 'light', 'oled', 'graphite', 'contrast'];
+  TF.paint = () => { document.documentElement.dataset.theme = TF.THEMES.includes(S.themeOwn) ? S.themeOwn : S.settings.theme || 'dark'; };
+  TF.themeOwn = v => { S.themeOwn = store(v); TF.paint(); };
 
   TF.save = async (values, quiet) => {
     Object.assign(S.settings, values);
@@ -137,6 +144,15 @@
     return false;
   };
 
+  // codes as in Matroska; the browser knows their names in the language of the application
+  TF.LANGS = ['cze', 'slo', 'eng', 'ger', 'fre', 'spa', 'ita', 'por', 'pol', 'hun', 'dut', 'dan', 'swe', 'nor', 'fin', 'rus', 'ukr', 'rum', 'hrv', 'srp', 'slv', 'bul', 'gre', 'tur', 'heb', 'ara', 'hin', 'chi', 'jpn', 'kor'];
+  const TWO = { cze: 'cs', slo: 'sk', eng: 'en', ger: 'de', fre: 'fr', spa: 'es', ita: 'it', por: 'pt', pol: 'pl', hun: 'hu', dut: 'nl', dan: 'da', swe: 'sv', nor: 'no', fin: 'fi', rus: 'ru', ukr: 'uk', rum: 'ro', hrv: 'hr', srp: 'sr', slv: 'sl', bul: 'bg', gre: 'el', tur: 'tr', heb: 'he', ara: 'ar', hin: 'hi', chi: 'zh', jpn: 'ja', kor: 'ko' };
+  TF.langName = x => {
+    if (x === 'orig' || x === '*') return TF.t(x === '*' ? 'lang_all' : 'lang_orig');
+    try { return TWO[x] ? new Intl.DisplayNames([S.lang], { type: 'language' }).of(TWO[x]) : x; } catch (e) { return x; }
+  };
+  TF.KINDS = ['gap', 'dts', 'ac3', 'roles', 'subs', 'clean', 'style'];        // findings of the library, in the order of the pages
+
   TF.ico = (name, cls = 'w-4 h-4', w = 2) =>
     `<svg class="${cls}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">${TF.icons[name] || TF.icons.info}</svg>`;
 
@@ -165,9 +181,39 @@
     'tf-help': { props: { k: String }, template: `<div v-if="S.help[k] || S.settings.help_open" :class="S.settings.help_open ? 'hb-help mt-1' : 'hb-help-more'">{{ t(k) }}</div>` },
     'tf-state': { props: { icon: String, title: String, text: String }, template: `<div class="hb-card p-8 sm:p-12 text-center space-y-3"><tf-ico :n="icon" c="w-10 h-10" :w="1.5" class="text-faint"></tf-ico>
       <div class="text-base font-bold text-ink">{{ title }}</div><div class="text-sm text-mute max-w-xl mx-auto leading-relaxed">{{ text }}</div><slot></slot></div>` },
+    // languages in an order: added from the list, moved and removed; orig = the language of the good film
+    'tf-lang-list': {
+      props: { value: { default: () => [] }, orig: Boolean, empty: String },
+      emits: ['set'],
+      data: () => ({ add: '' }),
+      computed: { all() { return [...(this.orig ? ['orig'] : []), ...TF.LANGS].filter(x => !(this.value || []).includes(x)); } },
+      methods: {
+        name: x => TF.langName(x),
+        put(x) { if (x) this.$emit('set', [...(this.value || []), x]); this.add = ''; },
+        drop(x) { this.$emit('set', this.value.filter(y => y !== x)); },
+        up(i) { const v = [...this.value]; [v[i - 1], v[i]] = [v[i], v[i - 1]]; this.$emit('set', v); },
+      },
+      template: `<div class="flex flex-wrap items-center gap-2"><span v-if="!(value || []).length" class="text-xs text-mute">{{ empty }}</span>
+        <span v-for="(x, i) in value" :key="x" class="hb-chip hb-chip-accent !h-8 !px-2.5 !text-xs gap-1.5"><b class="font-mono">{{ i + 1 }}.</b>{{ name(x) }}<button v-if="i" type="button" class="cursor-pointer px-1 py-1" @click="up(i)" :aria-label="t('lang_up', name(x))"><tf-ico n="chevron-up" c="w-3.5 h-3.5"></tf-ico></button><button type="button" class="cursor-pointer px-1 py-1" @click="drop(x)" :aria-label="t('lang_drop', name(x))"><tf-ico n="x" c="w-3.5 h-3.5"></tf-ico></button></span>
+        <select v-model="add" class="hb-field" @change="put(add)" :aria-label="t('lang_add')"><option value="">+ {{ t('lang_add') }}</option><option v-for="x in all" :key="x" :value="x">{{ name(x) }}</option></select></div>`,
+    },
     // what was found in a film, or what a job repairs: one label per track
     'tf-found': {
       props: { f: Object, only: Array, dim: Boolean },
+      computed: {
+        more() {
+          const f = this.f, out = [], add = (k, a, b, tip) => { if (this.show(k)) out.push({ a, b, tip }); };
+          for (const a of f.ac3 || []) add('ac3', `${a.lang} ${a.label}`, TF.t('fnd_no_ac3'), TF.t('tip_no_ac3'));
+          for (const a of f.roles || []) add('roles', `${a.lang} ${a.label}`, TF.t('role_' + a.role), a.title || TF.t('tip_role'));
+          const s = f.subs || {};
+          for (const k of ['ass', 'empty', 'twice', 'forced']) if ((s[k] || []).length) add('subs', [...new Set(s[k])].join(' '), TF.t('fnd_' + k), TF.t('tip_' + k));
+          const c = f.clean || {}, junk = [c.title && TF.t('fnd_title'), c.tags && TF.t('fnd_tags'), c.attachments && TF.t('fnd_att'), c.pictures && TF.t('fnd_pic')].filter(Boolean);
+          if (junk.length) add('clean', TF.t('kind_clean'), junk.join(', '), TF.t('tip_clean', c.title || '–', c.tags || 0, c.attachments || 0));
+          const y = f.style || {}, st = [y.order && TF.t('fnd_order'), y.names && TF.t('fnd_names'), y.defaults && TF.t('fnd_defaults')].filter(Boolean);
+          if (st.length) add('style', TF.t('kind_style'), st.join(', '), TF.t('tip_style'));
+          return out;
+        },
+      },
       methods: { show(k) { return !this.only || this.only.includes(k); } },
       template: `<div class="flex flex-wrap gap-1.5 min-w-0" :class="dim ? 'opacity-50' : ''">
         <template v-if="show('gap')">
@@ -175,6 +221,7 @@
           <span v-for="(g, i) in f.lost" :key="'l' + i" class="hb-tag" :class="dim ? '' : 'hb-tag-warn'" :data-tip-text="t('tip_lost', ms(g.ms))"><span>{{ g.lang }} {{ g.label }}</span><span class="hb-tag-sub">{{ t('early_ms', ms(g.ms)) }}</span></span>
         </template>
         <template v-if="show('dts')"><span v-for="(p, i) in f.pairs" :key="'p' + i" class="hb-tag" :data-tip-text="t('tip_pair', p.hd, p.core)"><span>{{ p.lang }} {{ p.core }}</span><span class="hb-tag-sub">{{ t('twice', size(p.saving)) }}</span></span></template>
+        <span v-for="(m, i) in more" :key="'m' + i" class="hb-tag" :data-tip-text="m.tip"><span>{{ m.a }}</span><span class="hb-tag-sub">{{ m.b }}</span></span>
       </div>`,
     },
   };

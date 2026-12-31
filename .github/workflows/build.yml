@@ -8,6 +8,13 @@ name: Build
 #   build    each platform on its own machine, without emulation: build -> trial (scripts/ci_image_test.py: a film is found
 #            and repaired inside the container) -> upload without a tag
 #   publish  the tags, only when the tests and both platforms passed; otherwise nobody gets anything new
+#
+# The application for Windows (TrackForge-Windows.zip):
+#   package          the ZIP with TrackForge.exe (scripts/windows_package.py)
+#   windows          the ZIP on Windows: first start, folders, a repair, an update and the way back (t33), Python installed by
+#                    Install_Python.bat, the uninstaller
+#   publish_windows  dev -> the prerelease windows-dev, from which development versions update themselves; a release gets its ZIP in
+#                    release.yml
 
 on:
   push:
@@ -36,7 +43,7 @@ jobs:
   web:
     name: Web tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -60,7 +67,7 @@ jobs:
 
       - name: Python packages and Chromium
         run: |
-          python -m pip install --quiet --disable-pip-version-check -r requirements-web.txt -r tests/web/requirements.txt
+          python -m pip install --quiet --disable-pip-version-check -r requirements-web.txt -r tests/requirements.txt -r tests/web/requirements.txt
           python -m playwright install --with-deps chromium
 
       - name: Libraries of the pages
@@ -72,10 +79,10 @@ jobs:
         run: |
           python scripts/bump_version.py --check
           # security.py is the unchanged file of HB Cluster (t25 compares it), its unused names are not a matter of this project
-          find trackforge_web -name '*.py' ! -name security.py -print0 | xargs -0 python -m pyflakes tests/web scripts/ci_image_test.py
+          find trackforge_web -name '*.py' ! -name security.py -print0 | xargs -0 python -m pyflakes tests/web windows scripts/ci_image_test.py scripts/windows_package.py
 
-      - name: Web tests t25–t29 (tool set)
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t25,t26,t27,t28,t29 --shots "$RUNNER_TEMP/shots"
+      - name: Web tests t25–t29, t31–t33 (tool set)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t25,t26,t27,t28,t29,t31,t32,t33 --shots "$RUNNER_TEMP/shots"
 
       - name: Summary
         if: ${{ !cancelled() }}
@@ -98,6 +105,129 @@ jobs:
             ${{ runner.temp }}/shots
           retention-days: 14
           if-no-files-found: ignore
+
+  package:
+    name: Windows package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: MinGW-w64
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+
+      - name: Build TrackForge-Windows.zip
+        run: |
+          npm ci --no-audit --no-fund
+          npm run --silent build
+          python3 scripts/windows_package.py --out dist
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-package
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows application
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: FFmpeg and MKVToolNix (synthetic films)
+        run: |
+          choco install ffmpeg mkvtoolnix --yes --no-progress --limit-output
+          echo "C:\\Program Files\\MKVToolNix" >> "$GITHUB_PATH"
+
+      - name: Python packages of the tests
+        run: python -m pip install --quiet --disable-pip-version-check -r tests/requirements.txt
+
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-package
+          path: dist
+
+      - name: The application from the package (t33)
+        run: python tests/web/t33_desktop.py --work "$RUNNER_TEMP/tw" --package dist/TrackForge-Windows.zip
+
+      - name: What the application wrote
+        if: ${{ failure() }}
+        run: |
+          for f in start.txt server.txt; do echo "== $f"; tail -n 60 "$RUNNER_TEMP/tw/t33/home/data/logs/$f" || true; done
+
+      # Python as a user without it gets it, and the usual start: the place in the profile, the Start menu, the uninstaller
+      - name: Python installed by the application, first start, uninstaller
+        shell: cmd
+        run: |
+          call windows\Install_Python.bat < nul
+          if not exist "%LOCALAPPDATA%\Programs\Python" (echo ::error::Python was not installed & exit /b 1)
+          mkdir "%LOCALAPPDATA%\Programs" 2>nul
+          tar.exe -xf dist\TrackForge-Windows.zip -C "%LOCALAPPDATA%\Programs" || exit /b 1
+          "%LOCALAPPDATA%\Programs\TrackForge\TrackForge.exe"
+          powershell -NoProfile -Command "$ok=$false; for ($i=0; $i -lt 120 -and -not $ok; $i++) { Start-Sleep 3; try { $j=Get-Content \"$env:LOCALAPPDATA\TrackForge\running.json\" -Raw | ConvertFrom-Json; $ok=(Invoke-RestMethod \"http://127.0.0.1:$($j.port)/api/health\").ok } catch {} }; Get-Content \"$env:LOCALAPPDATA\TrackForge\data\logs\start.txt\"; if (-not $ok) { Write-Host '::error::TrackForge did not start'; exit 1 }; Start-Sleep 10; if (-not (Test-Path \"$env:APPDATA\Microsoft\Windows\Start Menu\Programs\TrackForge.lnk\")) { Write-Host '::error::no shortcut'; exit 1 }" || exit /b 1
+          call "%LOCALAPPDATA%\Programs\TrackForge\Uninstall_TrackForge.bat" --silent
+          powershell -NoProfile -Command "for ($i=0; $i -lt 40 -and (Test-Path \"$env:LOCALAPPDATA\Programs\TrackForge\"); $i++) { Start-Sleep 2 }; if ((Test-Path \"$env:LOCALAPPDATA\Programs\TrackForge\") -or (Test-Path \"$env:APPDATA\Microsoft\Windows\Start Menu\Programs\TrackForge.lnk\")) { Write-Host '::error::the uninstaller left something behind'; Get-ChildItem -Recurse -Depth 2 \"$env:LOCALAPPDATA\Programs\TrackForge\"; exit 1 }; if (-not (Test-Path \"$env:LOCALAPPDATA\TrackForge\data\")) { Write-Host '::error::the settings are gone'; exit 1 }"
+
+  publish_windows:
+    name: Publish the development build for Windows
+    needs: [web, windows]
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-package
+          path: dist
+
+      - name: Publish
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('dist/TrackForge-Windows.json'))['version'])")
+          cat > notes.md <<EOF
+          The newest development build of TrackForge for Windows: **$version** (${GITHUB_SHA::7}). Development versions update themselves from here.
+          Extract the whole ZIP file and start \`TrackForge.exe\`. Releases for everyday use are among the other releases.
+          EOF
+          sed -i 's/^ *//' notes.md
+          if gh release view windows-dev > /dev/null 2>&1; then
+            gh release edit windows-dev --notes-file notes.md --prerelease
+          else
+            gh release create windows-dev --target "$GITHUB_SHA" --prerelease --title "TrackForge for Windows (development build)" --notes-file notes.md
+          fi
+          gh release upload windows-dev dist/TrackForge-Windows.zip dist/TrackForge-Windows.json --clobber
 
   build:
     name: Image (${{ matrix.arch }})

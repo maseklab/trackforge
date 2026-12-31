@@ -1,0 +1,56 @@
+/* Theme "contrast" (High contrast) – the values of HB Cluster 2.19 for the same meanings: the action is white, states stay in colour. */
+[data-theme="contrast"] {
+  color-scheme: dark;
+  /* surfaces */
+  --ui-bg: 0 0 0;            /* page */
+  --ui-deep: 0 0 0;           /* header, bottom bar */
+  --ui-card: 0 0 0;         /* card, table, window */
+  --ui-well: 0 0 0;          /* field, sunken box */
+  --ui-raise: 31 31 31;        /* under the mouse, ordinary button */
+  --ui-raise2: 58 58 58;
+  --ui-line: 118 118 118;         /* border of a card */
+  --ui-line2: 154 154 154;        /* border of a control */
+  --ui-line3: 208 208 208;
+  --ui-shadow: 0 0 0;
+  --shade: 0;                  /* how strong shadows are */
+  /* text */
+  --ui-strong: 255 255 255;
+  --ui-text: 255 255 255;
+  --ui-soft: 240 240 240;
+  --ui-mute: 214 214 214;
+  --ui-faint: 189 189 189;
+  --ui-on-accent: 0 0 0;
+  --ui-on-bright: 0 0 0;      /* text on -line fills (yellow labels) */
+  /* the main action, links, waiting */
+  --ui-accent: 255 255 255;
+  --ui-accent-hi: 255 255 255;
+  --ui-accent-line: 255 255 255;
+  --ui-accent-text: 255 255 255;
+  --ui-accent-tint: 34 34 34;
+  /* running, done, all right */
+  --ui-ok: 52 211 153;
+  --ui-ok-hi: 52 211 153;
+  --ui-ok-line: 52 211 153;
+  --ui-ok-text: 110 231 183;
+  --ui-ok-tint: 1 29 22;
+  /* look at this */
+  --ui-warn: 251 191 36;
+  --ui-warn-hi: 251 191 36;
+  --ui-warn-line: 251 191 36;
+  --ui-warn-text: 252 211 77;
+  --ui-warn-tint: 45 17 2;
+  /* error, cannot be undone */
+  --ui-bad: 251 113 133;
+  --ui-bad-hi: 251 113 133;
+  --ui-bad-line: 251 113 133;
+  --ui-bad-text: 253 164 175;
+  --ui-bad-tint: 49 3 16;
+  /* a new version, nothing else */
+  --ui-new-line: 167 139 250;
+  --ui-new-text: 196 181 253;
+  --ui-new-tint: 30 10 66;
+  /* the sign */
+  --ui-logo-a: 255 255 255;
+  --ui-logo-b: 255 255 255;
+  --ui-logo-c: 255 255 255;
+}

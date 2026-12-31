@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tries a built image before it is published (workflow Build): the container starts, finds a film with a late track, repairs it
-with its own tools, keeps the owner of the files and ends in time.
+with its own tools, adds a dub from a folder that is only for reading, keeps the owner of the files and ends in time.
 
   python scripts/ci_image_test.py --image trackforge:ci [--machine aarch64] [--work folder] [--network host]
 
@@ -91,23 +91,25 @@ def main():
     ap.add_argument("--port", type=int, default=8484)
     ap.add_argument("--network", help="host, where Docker has no bridge")
     a = ap.parse_args()
-    data, media = os.path.join(a.work, "data"), os.path.join(a.work, "media")
+    data, media, sources = (os.path.join(a.work, x) for x in ("data", "media", "sources"))
     inside = lambda *cmd: run("docker", "run", "--rm", "--entrypoint", cmd[0], "-v", f"{a.work}:/work", *(["--network", a.network] if a.network else []), a.image, *cmd[1:])   # noqa: E731
     if os.path.isdir(a.work):                              # files of the last run belong to another user
-        inside("rm", "-rf", "/work/data", "/work/media")
+        inside("rm", "-rf", "/work/data", "/work/media", "/work/sources")
     os.makedirs(os.path.join(media, "Movies"))
     os.makedirs(data)
+    os.makedirs(os.path.join(sources, "Downloads"))
     one = film(a.work, "one.mkv", 60)
     long = film(a.work, "long.mkv", 1200)
     for src, name in ((one, "First (2001) ěšč.mkv"), (one, "Second (2002).mkv"), (long, "Long (2003).mkv")):
         shutil.copy(src, os.path.join(media, "Movies", name))
+    shutil.copy(one, os.path.join(sources, "Downloads", "first.cz.mkv"))
     inside("chown", "-R", f"{UID}:{GID}", "/work/media")
     web = Web(a.port)
     subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
 
     def start(*env):
         net = ["--network", a.network] if a.network else ["-p", f"{a.port}:{a.port}"]
-        run("docker", "run", "-d", "--name", NAME, *net, "-e", f"TRACKFORGE_PORT={a.port}", *[x for e in env for x in ("-e", e)], "-v", f"{data}:/data", "-v", f"{media}:/media", a.image)
+        run("docker", "run", "-d", "--name", NAME, *net, "-e", f"TRACKFORGE_PORT={a.port}", *[x for e in env for x in ("-e", e)], "-v", f"{data}:/data", "-v", f"{media}:/media", "-v", f"{sources}:/sources:ro", a.image)
         t = time.time()
         s = web.until(lambda s: s["tools"]["ready"] and s["storage"]["known"], 60)
         return check(f"the server and its tools are ready ({time.time() - t:.1f} s)", s, run("docker", "logs", NAME, ok=False)[-1500:]) and s
@@ -137,6 +139,20 @@ def main():
         new, over = os.path.join(media, "Movies", "First (2001) ěšč.fixed.mkv"), os.path.join(media, "Movies", "Second (2002).mkv")
         check("the Czech track now begins at zero", os.path.exists(new) and all(x is not None and x < 0.1 for x in starts(new) + starts(over)), [starts(p) for p in (new, over) if os.path.exists(p)])
         check("the results belong to the same user", all((os.stat(p).st_uid, os.stat(p).st_gid) == (UID, GID) for p in (new, over)))
+        # a dub from the folder with sources; the films are only tones, so its delay is set by hand
+        i = web("/api/dubs", {"good": first["path"] if "path" in first else "/media/Movies/First (2001) ěšč.mkv", "dub": "/sources/Downloads/first.cz.mkv"})["id"]
+        view = lambda: web(f"/api/dubs/{i}")                                                  # noqa: E731
+        end = time.time() + 120
+        while time.time() < end and view()["state"] in ("reading", "measuring"):
+            time.sleep(0.4)
+        web("/api/settings", {"values": {"langs": ["cze"]}})
+        web(f"/api/dubs/{i}", {"manual": {"tempo": 1, "delay_ms": 250}})
+        check("a picture and a sound of both films", len(web(f"/api/dubs/{i}/frame?side=dub&t=20&width=320")) > 500 and len(web(f"/api/dubs/{i}/sound?t=20&seconds=5&mode=both")) > 100000)
+        web("/api/dubs/action", {"ids": [i], "action": "queue", "confirm": True})
+        web.until(lambda s: s["jobs"]["COMPLETED"] == 3, 60)
+        out = os.path.join(media, "Movies", "First (2001) ěšč.dub.mkv")
+        kinds = [x["codec_type"] for x in json.loads(run("ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "json", out))["streams"]] if os.path.exists(out) else []
+        check("a dub is added, the folder with sources stays as it was", kinds.count("audio") >= 2 and os.stat(out).st_uid == UID and os.listdir(os.path.join(sources, "Downloads")) == ["first.cz.mkv"], (kinds, view()["state"], view()["why"]))
         web("/api/settings", {"values": {"lang": "cs"}})
         web("/api/library/queue", {"films": [big["id"]], "in_place": True})
         check("a longer repair runs", web.until(lambda s: s["jobs"]["RUNNING"] == 1, 20))
@@ -155,7 +171,7 @@ def main():
         s = start()
         if s:
             check("settings and jobs survived", s["settings"]["lang"] == "cs", s["settings"])
-            s = web.until(lambda s: s["jobs"]["COMPLETED"] == 3, 180)
+            s = web.until(lambda s: s["jobs"]["COMPLETED"] == 4, 180)
             p = os.path.join(media, "Movies", "Long (2003).mkv")
             check("the interrupted repair went on by itself and is finished", s and starts(p)[1] < 0.1, web("/api/queue"))
             check("… as root the film still belongs to its user", (os.stat(p).st_uid, os.stat(p).st_gid) == (UID, GID), os.stat(p))

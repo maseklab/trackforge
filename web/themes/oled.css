@@ -1,0 +1,56 @@
+/* Theme "oled" (OLED black) – the values of HB Cluster 2.19 for the same meanings: every surface is really black, borders are a little stronger. */
+[data-theme="oled"] {
+  color-scheme: dark;
+  /* surfaces */
+  --ui-bg: 0 0 0;            /* page */
+  --ui-deep: 0 0 0;           /* header, bottom bar */
+  --ui-card: 0 0 0;         /* card, table, window */
+  --ui-well: 0 0 0;          /* field, sunken box */
+  --ui-raise: 26 29 34;        /* under the mouse, ordinary button */
+  --ui-raise2: 43 48 56;
+  --ui-line: 42 47 55;         /* border of a card */
+  --ui-line2: 60 66 76;        /* border of a control */
+  --ui-line3: 86 93 105;
+  --ui-shadow: 0 0 0;
+  --shade: 0;                  /* how strong shadows are */
+  /* text */
+  --ui-strong: 255 255 255;
+  --ui-text: 243 244 246;
+  --ui-soft: 209 213 219;
+  --ui-mute: 163 168 177;
+  --ui-faint: 123 129 140;
+  --ui-on-accent: 255 255 255;
+  --ui-on-bright: 2 6 23;      /* text on -line fills (yellow labels) */
+  /* the main action, links, waiting */
+  --ui-accent: 2 132 199;
+  --ui-accent-hi: 14 165 233;
+  --ui-accent-line: 56 189 248;
+  --ui-accent-text: 125 211 252;
+  --ui-accent-tint: 8 47 73;
+  /* running, done, all right */
+  --ui-ok: 4 120 87;
+  --ui-ok-hi: 16 185 129;
+  --ui-ok-line: 52 211 153;
+  --ui-ok-text: 110 231 183;
+  --ui-ok-tint: 6 78 59;
+  /* look at this */
+  --ui-warn: 180 83 9;
+  --ui-warn-hi: 217 119 6;
+  --ui-warn-line: 251 191 36;
+  --ui-warn-text: 252 211 77;
+  --ui-warn-tint: 120 53 15;
+  /* error, cannot be undone */
+  --ui-bad: 190 18 60;
+  --ui-bad-hi: 225 29 72;
+  --ui-bad-line: 251 113 133;
+  --ui-bad-text: 253 164 175;
+  --ui-bad-tint: 136 19 55;
+  /* a new version, nothing else */
+  --ui-new-line: 139 92 246;
+  --ui-new-text: 196 181 253;
+  --ui-new-tint: 46 16 101;
+  /* the sign */
+  --ui-logo-a: 56 242 155;
+  --ui-logo-b: 25 224 200;
+  --ui-logo-c: 22 168 232;
+}

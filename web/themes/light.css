@@ -1,0 +1,56 @@
+/* Theme "light" (Light) – the values of HB Cluster 2.19 for the same meanings: texts are dark shades, tints are pale; a filled button stays saturated; four borders and texts are a shade darker than there, to be readable on white. */
+[data-theme="light"] {
+  color-scheme: light;
+  /* surfaces */
+  --ui-bg: 233 238 244;            /* page */
+  --ui-deep: 243 246 250;           /* header, bottom bar */
+  --ui-card: 255 255 255;         /* card, table, window */
+  --ui-well: 243 246 250;          /* field, sunken box */
+  --ui-raise: 230 236 243;        /* under the mouse, ordinary button */
+  --ui-raise2: 203 213 225;
+  --ui-line: 213 221 232;         /* border of a card */
+  --ui-line2: 192 203 217;        /* border of a control */
+  --ui-line3: 163 176 194;
+  --ui-shadow: 15 23 42;
+  --shade: .22;                  /* how strong shadows are */
+  /* text */
+  --ui-strong: 11 19 36;
+  --ui-text: 15 23 42;
+  --ui-soft: 51 65 85;
+  --ui-mute: 75 89 111;
+  --ui-faint: 92 107 130;
+  --ui-on-accent: 255 255 255;
+  --ui-on-bright: 2 6 23;      /* text on -line fills (yellow labels) */
+  /* the main action, links, waiting */
+  --ui-accent: 2 132 199;
+  --ui-accent-hi: 14 165 233;
+  --ui-accent-line: 2 132 199;
+  --ui-accent-text: 3 105 161;
+  --ui-accent-tint: 224 242 254;
+  /* running, done, all right */
+  --ui-ok: 4 120 87;
+  --ui-ok-hi: 16 185 129;
+  --ui-ok-line: 5 150 105;
+  --ui-ok-text: 4 120 87;
+  --ui-ok-tint: 167 243 208;
+  /* look at this */
+  --ui-warn: 180 83 9;
+  --ui-warn-hi: 217 119 6;
+  --ui-warn-line: 217 119 6;
+  --ui-warn-text: 163 74 12;
+  --ui-warn-tint: 253 230 138;
+  /* error, cannot be undone */
+  --ui-bad: 190 18 60;
+  --ui-bad-hi: 225 29 72;
+  --ui-bad-line: 244 63 94;
+  --ui-bad-text: 190 18 60;
+  --ui-bad-tint: 254 205 211;
+  /* a new version, nothing else */
+  --ui-new-line: 139 92 246;
+  --ui-new-text: 109 40 217;
+  --ui-new-tint: 237 233 254;
+  /* the sign */
+  --ui-logo-a: 5 150 105;
+  --ui-logo-b: 13 148 136;
+  --ui-logo-c: 2 132 199;
+}

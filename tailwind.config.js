@@ -10,7 +10,7 @@ module.exports = {
       transparent: 'transparent', current: 'currentColor',
       bg: v('bg'), deep: v('deep'), card: v('card'), well: v('well'), raise: v('raise'), raise2: v('raise2'),
       line: v('line'), line2: v('line2'), line3: v('line3'),
-      strong: v('strong'), ink: v('text'), soft: v('soft'), mute: v('mute'), faint: v('faint'), on: v('on-accent'),
+      strong: v('strong'), ink: v('text'), soft: v('soft'), mute: v('mute'), faint: v('faint'), on: v('on-accent'), 'on-bright': v('on-bright'),
       accent: family('accent'), ok: family('ok'), warn: family('warn'), bad: family('bad'),
     },
     extend: { fontFamily: { sans: ['Inter', 'system-ui', 'Segoe UI', 'Roboto', 'sans-serif'], mono: ['JetBrains Mono', 'Consolas', 'monospace'] } },

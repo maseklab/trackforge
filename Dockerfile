@@ -15,10 +15,10 @@ RUN npm run --silent build
 FROM python:3.12-slim-bookworm
 
 LABEL org.opencontainers.image.title="TrackForge"
-LABEL org.opencontainers.image.description="Repairs the audio of finished films: late start of a track, spare DTS cores"
+LABEL org.opencontainers.image.description="Adds a dub from another copy of a film, checks finished films and repairs them"
 LABEL org.opencontainers.image.source="https://github.com/maseklab/trackforge"
 LABEL org.opencontainers.image.licenses="MIT"
-LABEL org.opencontainers.image.version="0.36.0-dev.1"
+LABEL org.opencontainers.image.version="0.36.0-dev.2"
 LABEL com.centurylinklabs.watchtower.enable="false"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -55,7 +55,7 @@ COPY trackforge_web/ ./trackforge_web/
 COPY web/ ./web/
 COPY --from=web-builder /src/web/vendor/ ./web/vendor/
 COPY docker/entrypoint.sh /usr/local/bin/trackforge-start
-RUN chmod 755 /usr/local/bin/trackforge-start && mkdir -p /data /media && TRACKFORGE_DATA=/tmp/selftest python -m trackforge_web --selftest \
+RUN chmod 755 /usr/local/bin/trackforge-start && mkdir -p /data /media /sources && TRACKFORGE_DATA=/tmp/selftest python -m trackforge_web --selftest \
     && rm -rf /tmp/selftest
 
 EXPOSE 8484/tcp

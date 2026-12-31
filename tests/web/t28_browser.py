@@ -1,30 +1,31 @@
-"""t28 – the pages in a browser (0.36.0-dev.1). Needs Playwright with Chromium, otherwise it is skipped.
+"""t28 – the pages in a browser (0.36.0). Needs Playwright with Chromium, otherwise it is skipped.
 
-A  first start: the guide with a password, the sign-in page, F5 and Back
+A  first start: the guide with a password, languages, the first check; the sign-in page
 B  Knihovna: check, filters, search, film window, replacing asks twice
 C  Fronta: stop in two clicks, back to the queue, pause, order by dragging, selection
 D  Dokončené, Živé logy, Nastavení: every page, both languages
-E  phone: every page fits, the bar at the bottom works
+E  Dabing: choosing two files, tracks, the graph, listening, setting by hand, the queue; a series; findings of every kind in Knihovna
+F  phone: every page fits, the bar at the bottom works
 All the time: no error in the console, nothing from the internet, no missing text, the address stays clean."""
 import json
 import os
 import re
 import shutil
 
-from webcheck import REPO, Checker, Server, args, ensure_dts_media, ensure_gap_media, long_film
+from webcheck import REPO, Checker, Server, args, ensure_clean_media, ensure_dts_media, ensure_dub_media, ensure_gap_media, long_film
 
 PW = "correct horse battery"
 
 
 def main():
-    a = args(__doc__, lambda p: p.add_argument("--shots", help="folder for pictures of all pages"))
+    a = args(__doc__, lambda p: (p.add_argument("--shots", help="folder for pictures of all pages"), p.add_argument("--parts", default="", help="only these letters, e.g. AE (A always)")))
     c = Checker("t28_browser")
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         c.skip("all", "Playwright is not installed")
         return c.done()
-    gap, long = ensure_gap_media(a.work), long_film(a.work)
+    gap, long, dub, junk = ensure_gap_media(a.work), long_film(a.work), ensure_dub_media(a.work), ensure_clean_media(a.work)
     with open(os.path.join(REPO, "web", "locales.js"), encoding="utf-8") as fh:
         raw = fh.read()
     texts = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
@@ -55,6 +56,13 @@ def main():
         t = pg.evaluate("document.body.innerText + ' ' + [...document.querySelectorAll('[aria-label],[title],[placeholder],[data-tip]')].map(e => [e.ariaLabel, e.title, e.placeholder, e.dataset.tip].join(' ')).join(' ')")
         keys = [w for w in set(re.findall(r"\b[a-z0-9]+(?:_[a-z0-9]+)+\b", t)) if w in texts["en"]]
         wide = pg.evaluate("document.documentElement.scrollWidth - innerWidth")
+        # something cut off at the edge although the page itself does not scroll sideways
+        cut = pg.evaluate("""() => [...document.querySelectorAll('button, input, select, a')].filter(e => { const r = e.getBoundingClientRect();
+            if (!r.width || !r.height || r.right <= innerWidth + 1) return false;
+            for (let p = e.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.clientWidth < p.scrollWidth) return false;
+            return true; }).map(e => e.innerText || e.ariaLabel || e.className).slice(0, 5)""")
+        if cut:
+            bad.append(f"{name}: cut off {cut}")
         if keys or re.search(r"\{\d\}|undefined|NaN|\[object", t) or wide > 0:
             bad.append(f"{name}: keys {keys}, wider by {wide}" + (", " + re.search(r".{0,40}(\{\d\}|undefined|NaN|\[object).{0,20}", t).group(0) if re.search(r"\{\d\}|undefined|NaN|\[object", t) else ""))
         if pg.evaluate("location.pathname + location.search + location.hash") != "/" and "login" not in name:
@@ -65,6 +73,8 @@ def main():
             pg.screenshot(path=os.path.join(a.shots, re.sub(r"\W+", "_", name) + ".png"))
 
     def ok(label, fn):
+        if a.parts and label[0] not in a.parts + "A":
+            return True
         try:
             return c.check(label, *(lambda r: r if isinstance(r, tuple) else (r,))(fn()))
         except Exception as e:
@@ -72,6 +82,7 @@ def main():
     try:
         s.start()
         s.ready()
+        s.api("/api/settings", {"values": {"watch": ["gap", "dts"]}})             # the other findings come in E
         with sync_playwright() as p:
             b = p.chromium.launch()
             pc = b.new_context(viewport={"width": 1440, "height": 900}, locale="cs-CZ")
@@ -103,8 +114,11 @@ def main():
                 q("[data-wizard-pw2]").fill(PW)
                 look(pg, "wizard 1 cs")
                 q("[data-wizard-next]").click()
-                q("[data-wizard-check]").wait_for()
+                q("[data-wizard-langs]").wait_for()
                 look(pg, "wizard 2")
+                q("[data-wizard-next]").click()
+                q("[data-wizard-check]").wait_for()
+                look(pg, "wizard 3")
                 return held and s.api("/api/auth/status")[1]["enabled"]
             ok("A1 the guide: the sign-in is on and wants a password, which turns it on", guide)
 
@@ -131,7 +145,7 @@ def main():
             s.api("/api/auth/login", {"password": PW, "remember": True})
             q("[data-wizard-check]").click()
             pg.wait_for_timeout(500)
-            pg.wait_for_function("!TF.S.check.running", timeout=90000)
+            pg.wait_for_function("!TF.S.check.running && (TF.S.library.states || {}).all", timeout=90000)
             pg.wait_for_timeout(900)
 
             # --- B
@@ -215,7 +229,24 @@ def main():
             ok("C2 dragging changes the order, the page and the server agree", drag)
 
             def stop():
-                q("[data-wait]", has_text="Long").locator(f'[aria-label="{T("mv_top")}"]').click()
+                q("[data-wait]", has_text="Long").locator("[data-place-btn]").click()
+                q("[data-place]").wait_for()
+                look(pg, "queue place")
+                pg.keyboard.press("Escape")
+                pg.wait_for_timeout(150)
+                gone = q("[data-place]").count() == 0
+                was = pg.viewport_size
+                pg.set_viewport_size({"width": 390, "height": 844})
+                pg.wait_for_timeout(300)
+                q("[data-wait]", has_text="Long").locator("[data-place-btn]").click()
+                q('[data-place-to="down"]').wait_for()      # nothing is dragged on a phone: one step up or down is in the menu
+                pg.wait_for_timeout(300)
+                look(pg, "queue place phone")
+                pg.keyboard.press("Escape")
+                pg.set_viewport_size(was)
+                pg.wait_for_timeout(300)
+                q("[data-wait]", has_text="Long").locator("[data-place-btn]").click()
+                q('[data-place-to="top"]').click()
                 q("[data-intake]").first.click()
                 q("[data-run]", has_text="Long").wait_for(timeout=20000)
                 pg.wait_for_timeout(1500)
@@ -231,7 +262,7 @@ def main():
                 lab("act_stop", "[data-run]").click()
                 pg.wait_for_timeout(1500)
                 j = next(j for j in s.jobs() if j["name"].startswith("Long"))
-                return once and j["status"] == "CANCELLED", (once, j["status"])
+                return once and gone and j["status"] == "CANCELLED", (once, gone, j["status"])
             ok("C3 pause, go on, stop in two clicks", stop)
 
             def again():
@@ -306,12 +337,46 @@ def main():
 
             def settings(name):
                 tab("settings")
-                for x in ("general", "look", "library", "folders", "tools", "security", "about"):
+                for x in ("general", "look", "dubs", "library", "folders", "tools", "security", "about"):
                     q(f'[data-set="{x}"]').first.click()
                     pg.wait_for_timeout(250)
                     look(pg, f"settings {x} {name}")
                 return True
             ok("D3 settings, all pages", lambda: settings("cs"))
+
+            def themes():
+                tab("settings")
+                q('[data-set="look"]').first.click()
+                bg = {}
+                now = "getComputedStyle(document.body).backgroundColor"
+                for x in ("light", "oled", "graphite", "contrast", "dark"):
+                    q(f'[data-theme-pick="{x}"]').click()
+                    pg.wait_for_timeout(500)
+                    bg[x] = pg.evaluate(now)
+                    for where in (("done", "dubs", "library", "settings") if a.shots else ("settings",)):
+                        tab(where)
+                        look(pg, f"{where} theme {x}")
+                    q('[data-set="look"]').first.click()
+                q('[data-theme-pick="light"]').click()
+                pg.wait_for_timeout(400)
+                q("[data-theme-own] button").first.click()
+                q('[data-theme-pick="oled"]').click()
+                pg.reload()
+                q("[data-themes]").wait_for()
+                pg.wait_for_timeout(500)
+                own = pg.evaluate("document.documentElement.dataset.theme"), s.state()["settings"]["theme"]
+                ctx = b.new_context()
+                x = ctx.new_page()
+                x.goto(s.base + "/login")
+                login = x.evaluate("document.documentElement.dataset.theme"), x.evaluate(now)
+                ctx.close()
+                q("[data-theme-own] button").first.click()
+                pg.wait_for_timeout(300)
+                back = pg.evaluate("document.documentElement.dataset.theme")
+                q('[data-theme-pick="dark"]').click()
+                pg.wait_for_timeout(400)
+                return len(set(bg.values())) >= 4 and own == ("oled", "light") and login[0] == "light" and min(map(int, re.findall(r"\d+", login[1]))) > 200 and back == "light", (bg, own, login, back)
+            ok("D3a themes: every page, only for this browser, the sign-in page", themes)
 
             def extended():
                 q('[data-set="general"]').first.click()
@@ -327,7 +392,7 @@ def main():
                 q("text=English").first.click()
                 pg.wait_for_timeout(600)
                 settings("en")
-                for x in ("library", "queue", "done", "logs"):
+                for x in ("dubs", "library", "queue", "done", "logs"):
                     tab(x)
                     pg.wait_for_timeout(400)
                     look(pg, x + " en")
@@ -359,6 +424,192 @@ def main():
             bad[before:] = [x for x in bad[before:] if "ERR_CONNECTION_REFUSED" not in x]
 
             # --- E
+            s.api("/api/settings", {"values": {"lang": "cs", "advanced": False, "help_open": False, "intake": True}})
+            good, sources = os.path.join(films, "Dobrý film (2001)"), os.path.join(s.sources, "Stažené")
+            show, theirs = os.path.join(s.media, "Seriály", "Show"), os.path.join(sources, "Show.CZ")
+            for folder, name, src in ((good, "Dobrý film (2001).mkv", os.path.join(dub, "g_same.mkv")), (sources, "Dobry.film.CZ.mkv", os.path.join(dub, "d_offset.mkv")),
+                                      (show, "Show S01E01.mkv", os.path.join(dub, "g_same.mkv")), (show, "Show S01E02.mkv", os.path.join(dub, "g_same.mkv")),
+                                      (theirs, "show.s01e01.cz.mkv", os.path.join(dub, "d_ok.mkv")), (theirs, "show.s01e02.cz.mkv", os.path.join(dub, "d_cut.mkv")), (theirs, "show.s01e09.cz.mkv", os.path.join(dub, "d_ok.mkv")),
+                                      (films, "Junk (2005).mkv", os.path.join(junk, "junk.mkv")), (films, "Tracks (2006).mkv", os.path.join(junk, "junk_ass.mkv"))):
+                os.makedirs(folder, exist_ok=True)
+                shutil.copy(src, os.path.join(folder, name))
+            pg.reload()
+            q("[data-tab]").first.wait_for()
+
+            def choose(side, *way):
+                for w in way:
+                    q(f"[data-pick={side}] button.hb-menu-item", has_text=w).first.click()
+                    pg.wait_for_timeout(350)
+
+            def add():
+                tab("dubs")
+                q("[data-dubs-empty]").wait_for()
+                look(pg, "dubs empty")
+                q("[data-add-film]").first.click()
+                choose("good", "Filmy", "Dobrý film", "Dobrý film")
+                off = q("[data-dub-add-yes]").is_disabled()
+                choose("dub", "Stažené", "Dobry.film.CZ")
+                look(pg, "dub add")
+                q("[data-dub-add-yes]").click()
+                q("[data-dub]").wait_for()
+                look(pg, "dubs measuring")
+                pg.wait_for_function("[...document.querySelectorAll('[data-dub]')].every(e => e.dataset.state === 'ready')", timeout=120000)
+                look(pg, "dubs ready")
+                f = s.api("/api/dubs")[1]["films"]
+                return not off and len(f) == 1 and f[0]["state"] == "ready" and any(x["src"] for x in f[0]["audio"]), f
+            ok("E1 two files chosen in the window, measured by itself, ready", add)
+
+            def tracks():
+                q("[data-row-open]").first.click()
+                q("[data-dub-page]").wait_for()
+                pg.wait_for_timeout(600)
+                look(pg, "dub page")
+                rows = q("[data-plan=audio] [data-key]").count()
+                name = q("[data-plan=audio] [data-key]").nth(0).locator("input.hb-field").first
+                name.fill("Můj název")
+                q("[data-plan=audio] [data-key]").nth(1).locator("input[type=checkbox]").click()
+                pg.wait_for_timeout(1500)
+                d = s.dub(1)
+                a = [e for e in d["plan"] if e["kind"] == "audio"]
+                g = q("[data-plan=audio] .hb-grip")
+                x, y = g.nth(rows - 1).bounding_box(), g.nth(0).bounding_box()
+                pg.mouse.move(x["x"] + 5, x["y"] + 8)
+                pg.mouse.down()
+                for k in range(1, 13):
+                    pg.mouse.move(x["x"] + 5, x["y"] + (y["y"] - x["y"] - 25) * k / 12)
+                    pg.wait_for_timeout(25)
+                pg.mouse.up()
+                pg.wait_for_timeout(1200)
+                b = [e["key"] for e in s.dub(1)["plan"] if e["kind"] == "audio"]
+                web = pg.evaluate("[...document.querySelectorAll('[data-plan=audio] [data-key]')].map(e => e.dataset.key)")
+                q("[data-plan=audio] [data-key]").nth(1 if rows > 1 else 0).wait_for()
+                flip = a[1]["include"]
+                q(f'[data-key="{a[1]["key"]}"] input[type=checkbox]').click()
+                pg.wait_for_timeout(1300)
+                back = next(e for e in s.dub(1)["plan"] if e["key"] == a[1]["key"])["include"]
+                return a[0]["name"] == "Můj název" and b == web and b[0] == a[-1]["key"] and back is not flip, (a[0]["name"], b, web, flip, back)
+            ok("E2 tracks: a name, a tick, the order by dragging", tracks)
+
+            def graph():
+                q("[data-fit] svg circle").first.wait_for(timeout=60000)          # another choice of tracks measures again
+                one = q("[data-fit]").first
+                n = one.locator("svg[role=img] circle, svg[role=img] path").count()
+                one.locator("button.hb-link").click()
+                pg.wait_for_timeout(200)
+                look(pg, "dub table")
+                return n >= 8 and one.locator("tbody tr").count() == n, n
+            ok("E3 the graph of the places and their table", graph)
+
+            def hear():
+                q("[data-play]").click()
+                q("[data-listen] img").wait_for(timeout=30000)
+                pg.wait_for_timeout(1200)
+                a = q("[data-listen] img").get_attribute("src")
+                pg.wait_for_timeout(900)
+                moves = q("[data-listen] img").get_attribute("src") != a
+                look(pg, "dub listening")
+                q("[data-play]").click()
+                return moves
+            ok("E4 a sample with moving pictures", hear)
+
+            def by_hand():
+                was = s.dub(1)["sync"]["delay_ms"]
+                q("[data-manual-open]").click()
+                pg.wait_for_function("document.querySelectorAll('[data-manual] img').length === 2", timeout=30000)
+                look(pg, "dub by hand")
+                q("[data-man-delay]").fill(str(was + 5))
+                q("[data-man-save]").click()
+                pg.wait_for_timeout(900)
+                d = s.dub(1)
+                kept = d["sync"]["delay_ms"] == was + 5 and d["why_code"] == "manual"
+                q("[data-man-verify]").click()
+                q("[data-fit]").first.wait_for(timeout=60000)
+                pg.wait_for_timeout(1800)
+                look(pg, "dub by hand verified")
+                d = s.dub(1)
+                return kept and d["state"] == "ready" and d["sync"]["delay_ms"] == was + 5, (kept, d["state"], d["sync"])
+            ok("E5 a delay by hand, saved and measured", by_hand)
+
+            def made():
+                q("[data-dub-queue]").click()
+                q("[data-dubs]").wait_for()
+                s.idle()
+                pg.wait_for_timeout(1500)
+                look(pg, "dubs done")
+                tab("done")
+                pg.wait_for_timeout(600)
+                look(pg, "done dub")
+                q("[data-job] button.truncate").first.click()
+                q("[data-job-window]").wait_for()
+                look(pg, "job dub")
+                pg.keyboard.press("Escape")
+                f = s.api("/api/dubs")[1]["films"][0]
+                return f["state"] == "done" and os.path.exists(os.path.join(good, f["out"])) or os.path.exists(f.get("out_path", "")), f
+            ok("E6 into the queue, finished, in the list and among the finished", made)
+
+            def series():
+                tab("dubs")
+                q("[data-add-series]").first.click()
+                pg.wait_for_timeout(500)
+                choose("good", "Seriály", "Show")
+                choose("dub", "Stažené", "Show.CZ")
+                look(pg, "dub add series")
+                q("[data-dub-add-yes]").click()
+                q('[data-group] .hb-dev').first.wait_for()
+                s.measured()
+                pg.wait_for_timeout(1800)
+                look(pg, "dubs series")
+                f = [x for x in s.api("/api/dubs")[1]["films"] if x["group"]]
+                q(f'[data-dub="{f[0]["id"]}"] [data-row-open]').click()
+                q("[data-to-series]").wait_for()
+                look(pg, "dub episode")
+                q("[data-to-series]").click()
+                pg.wait_for_timeout(500)
+                pg.go_back()
+                q("[data-dubs]").wait_for()
+                return len(f) == 2 and f[0]["state"] == "ready" and pg.evaluate("TF.S.tab") == "dubs", [(x["name"], x["state"], x["why"]) for x in f]
+            ok("E7 a series: episodes paired, one spare file, Back returns to the list", series)
+
+            def kinds():
+                s.api("/api/settings", {"values": {"watch": ["gap", "dts", "ac3", "roles", "subs", "clean", "style"]}})
+                s.scan()
+                tab("library")
+                pill("all")
+                pg.wait_for_timeout(700)
+                look(pg, "library kinds")
+                n = q("[data-kinds] [data-kind]").count()
+                q('[data-kinds] [data-kind="roles"]').click()
+                pg.wait_for_timeout(600)
+                few = q("[data-lib-table] tbody tr").count()
+                q('[data-kinds] [data-kind="roles"]').click()
+                pg.wait_for_timeout(600)
+                q("[data-lib-table] tbody tr", has_text="Tracks").locator("input").check()
+                q("[data-lib-table] tbody tr", has_text="Junk").locator("input").check()
+                pg.wait_for_timeout(300)
+                look(pg, "library dock kinds")
+                fixes = q("[data-dock-fixes] button").count()
+                q("[data-send]").click()
+                pg.wait_for_timeout(500)
+                s.idle()
+                pg.wait_for_timeout(900)
+                done = [j for j in s.api("/api/done")[1]["rows"] if j["name"] in ("Tracks (2006).mkv", "Junk (2005).mkv")]
+                return n >= 5 and few >= 1 and fixes >= 3 and len(done) == 2 and all(j["outcome"] == "fixed" for j in done), (n, few, fixes, [(j["name"], j["outcome"], j["fixes"]) for j in done])
+            ok("E8 findings of every kind, two films repaired at once", kinds)
+
+            def by_track():
+                look(pg, "library after kinds")
+                q("[data-lib-table] tbody tr", has_text="Tracks").first.locator("button", has_text="Tracks").click()
+                q("[data-film-window]").wait_for()
+                look(pg, "film tracks")
+                q("[data-film-edit]").click()
+                q("[data-dub-page]").wait_for()
+                pg.wait_for_function("document.querySelectorAll('[data-plan] [data-key]').length >= 1", timeout=30000)
+                look(pg, "dub without a dub")
+                return q("[data-sync]").count() == 0 and q("[data-tracks]").count() == 1
+            ok("E9 the tracks of a film from Knihovna on the same page as a dub", by_track)
+            s.api("/api/settings", {"values": {"watch": ["gap", "dts"]}})
+
+            # --- F
             pc.storage_state(path=os.path.join(s.dir, "state.json"))
             s.api("/api/settings", {"values": {"lang": "cs", "advanced": False, "help_open": False}})
             s.scan(again=True)
@@ -370,9 +621,9 @@ def main():
 
                 def phone():
                     x.goto(s.base)
-                    x.wait_for_selector("[data-lib-cards], .hb-card")
+                    x.wait_for_selector("[data-dub]")
                     n = 0
-                    for t in ("library", "queue", "done", "logs", "settings"):
+                    for t in ("dubs", "library", "queue", "done", "logs", "settings"):
                         x.locator(f'[data-mtab="{t}"]').first.tap()
                         x.wait_for_timeout(600)
                         look(x, f"phone {w} {t}")
@@ -383,12 +634,33 @@ def main():
                     x.locator("[data-lib-cards] button.break-words, [data-lib-cards] button.text-left").first.tap()
                     x.wait_for_selector("[data-film-window]")
                     look(x, f"phone {w} film")
-                    small = x.evaluate("[...document.querySelectorAll('[data-film-window] button')].filter(b => b.offsetHeight && b.offsetHeight < 30).map(b => b.ariaLabel || b.innerText)")
-                    return n == 5 and not small, (n, small)
-                ok(f"E1 phone {w} px: all pages by the bar at the bottom, the film window", phone)
+                    small = x.evaluate("[...document.querySelectorAll('[data-film-window] button')].filter(b => b.offsetHeight && b.offsetHeight < 30 && !b.matches('.hb-link, .hb-sw')).map(b => b.ariaLabel || b.innerText)")
+                    return n == 6 and not small, (n, small)
+                ok(f"F1 phone {w} px: all pages by the bar at the bottom, the film window", phone)
+
+                def phone_dub():
+                    x.go_back()
+                    x.locator('[data-mtab="dubs"]').first.tap()
+                    x.locator("[data-row-open]").first.tap()
+                    x.wait_for_selector("[data-dub-page]")
+                    x.wait_for_timeout(900)
+                    look(x, f"phone {w} dub")
+                    if x.locator("[data-manual-open]").count():
+                        x.locator("[data-manual-open]").tap()
+                        x.wait_for_timeout(1500)
+                        look(x, f"phone {w} by hand")
+                    x.locator('[data-mtab="dubs"]').first.tap()
+                    x.wait_for_selector("[data-dub]")
+                    x.locator("[data-add-film]").first.tap()
+                    x.wait_for_selector("[data-pick=good]")
+                    x.wait_for_timeout(600)
+                    look(x, f"phone {w} add")
+                    fits = x.evaluate("(() => { const r = document.querySelector('[data-dub-add]').getBoundingClientRect(); return r.right <= innerWidth + 1; })()")
+                    return fits
+                ok(f"F2 phone {w} px: a film with a dub, choosing files", phone_dub)
                 m.close()
             b.close()
-        c.check(f"F1 {len(seen)} views without a missing text, an error, a request to the internet or a page wider than the screen", not bad, "\n     ".join(dict.fromkeys(bad)))
+        c.check(f"G1 {len(seen)} views without a missing text, an error, a request to the internet or a page wider than the screen", not bad, "\n     ".join(dict.fromkeys(bad)))
     finally:
         s.stop()
     return c.done()

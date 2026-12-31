@@ -5,7 +5,11 @@ project uses Semantic Versioning.
 ## [0.36.0] - Unreleased
 
 ### Added
-- **Web application in Docker** (English and Czech, amd64 and arm64): goes through your libraries, shows finished films with a late start of the audio or a spare DTS core, and repairs them in a queue. The result is a new file, or it replaces the film when you say so. See [docs/web.md](docs/web.md).
+- **Web application in Docker** (English and Czech, amd64 and arm64), see [docs/web.md](docs/web.md).
+- **Dubbing on the web:** a film or a whole series gets audio and subtitles from another copy. It is measured by itself, with a graph of the measured places, samples to listen to anywhere in the film and a setting by hand frame by frame; the finished films are made in a queue.
+- **Library on the web:** one check finds a late start of the audio, a spare DTS core, a missing AC-3 fallback, commentary and audio description, subtitles to be put in order and junk in the file; all repairs of a film are one job. The result is a new file, or it replaces the film when you say so.
+- **Queue and look as in HB Cluster:** films can be dragged, or sent *Right now* (what is running waits and goes on afterwards), *Next* and *Last*; five color themes – dark, light, OLED black, graphite and high contrast, also different in every browser.
+- **New application for Windows:** the same pages directly in Windows, installed by one line. It finds or installs Python, downloads its libraries and tools, keeps running next to the clock and updates itself; a version that does not start is replaced by the previous one. See [docs/windows.md](docs/windows.md).
 
 ### Fixed
 - DTS-HD and Atmos tracks that begin more than 5 seconds into the film are recognised, so their spare DTS core is found too.

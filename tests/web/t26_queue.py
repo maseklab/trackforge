@@ -137,6 +137,28 @@ def main():
         c.check("C4 after going on the film is repaired", status(i) == "COMPLETED" and s.job(i)["outcome"] == "fixed" and os.path.exists(fixed), s.job(i))
         os.remove(fixed)
         act([i], "delete")
+        # right now: what runs is set aside and goes on by itself, also when no more jobs are taken
+        s.scan()
+        i = run_to(0.1)
+        s.api("/api/settings", {"values": {"intake": False}})
+        two = s.api("/api/library/queue", {"films": [s.film("a.mkv")["id"], s.film("b.mkv")["id"]]})[1]["jobs"]
+        act([two[1]], "pause")
+        was = act(two[::-1], "now")
+        s.until(lambda q: s.job(two[0])["status"] == "RUNNING" or s.job(two[0])["status"] == "COMPLETED", 15)
+        x = s.job(i)
+        s.until(lambda q: s.job(two[0])["status"] == s.job(two[1])["status"] == "COMPLETED", 60)
+        time.sleep(1.5)
+        y = s.job(i)
+        c.check("C5 right now: two jobs go before the running one, which then goes on", was == 2 and x["paused"] and x["aside"] and (y["status"] == "COMPLETED" or not y["paused"] and not y["aside"]), (x, y))
+        s.idle()
+        c.check("C6 all three are finished", [status(k) for k in [i] + two] == ["COMPLETED"] * 3, [status(k) for k in [i] + two])
+        s.api("/api/settings", {"values": {"intake": True}})
+        for k in [i] + two:
+            out = s.api(f"/api/jobs/{k}")[1].get("out_path")
+            if out and os.path.exists(out):
+                os.remove(out)
+            act([k], "delete")
+        s.scan()
 
         # --- D
         s.scan()

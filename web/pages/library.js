@@ -4,7 +4,7 @@
   const PILLS = [['all', ''], ['fix', ''], ['check', 'warn'], ['queue', 'accent'], ['done', 'ok'], ['kept', ''], ['ok', ''], ['error', 'bad']];
   const ALWAYS = ['all', 'fix', 'check', 'ok'];
   // the choice stays when the user goes to another page and back
-  const keep = Vue.reactive({ state: 'fix', find: '', folder: '', q: '', sort: 'name', desc: false, sel: [], inPlace: null, searching: false });
+  const keep = Vue.reactive({ state: 'fix', find: '', folder: '', q: '', sort: 'name', desc: false, sel: [], inPlace: null, searching: false, fixes: null });
 
   TF.pages.library = {
     data: () => ({ k: keep, rows: [], total: 0, loading: true, busy: false, last: -1, menu: false }),
@@ -17,7 +17,12 @@
       percent() { return this.c.total ? Math.min(100, this.c.done / this.c.total * 100) : 0; },
       picked() { return new Set(this.k.sel); },
       pageAll() { const r = this.free; return r.length > 0 && r.every(x => this.picked.has(x.id)); },
-      free() { return this.rows.filter(r => !r.job && ['fix', 'check'].includes(r.state)); },
+      watch() { return this.S.settings.watch || []; },
+      kinds() { const n = this.S.library.kinds || {}; return TF.KINDS.map(k => ({ k, n: n[k] || 0, on: this.watch.includes(k) })); },
+      // what can be repaired: what the user watches, and the finding he is looking at now
+      free() { return this.rows.filter(r => !r.job && r.state !== 'error' && this.open_(r).length); },
+      selKinds() { const has = new Set(this.selRows.flatMap(r => this.open_(r))); return TF.KINDS.filter(k => has.has(k)); },
+      fixes() { return (this.k.fixes || (this.k.find ? [this.k.find] : this.watch)).filter(k => this.selKinds.includes(k) || this.selRows.length < this.k.sel.length); },
       selRows() { return this.rows.filter(r => this.picked.has(r.id)); },
       selSaving() { return this.selRows.reduce((a, r) => a + (r.dts === 'todo' || r.dts === 'check' ? r.saving : 0), 0); },
       allCheck() { return this.selRows.length > 0 && this.selRows.length === this.k.sel.length && this.selRows.every(r => r.state === 'check'); },
@@ -30,16 +35,25 @@
       empty() { return this.S.loaded && !(this.S.library.states || {}).all; },
     },
     watch: {
-      query() { this.k.sel = []; this.load(); },
+      query() { this.k.sel = []; this.k.fixes = null; this.load(); },
       'S.revs.library'() { this.load(true); },
     },
     mounted() { this.load(); },
     methods: {
+      open_(r) { return TF.KINDS.filter(k => ['todo', 'check'].includes(r[k]) && (this.watch.includes(k) || k === this.k.find)); },
+      // a finding that is not watched is seen only among all films; the second click goes back to where the user was
+      look(k) {
+        if (this.k.find === k) { this.k.find = ''; this.k.state = this.k.before || this.k.state; return; }
+        if (!this.k.find) this.k.before = this.k.state;
+        this.k.find = k; this.k.state = this.watch.includes(k) ? 'fix' : 'all';
+      },
+      fix(k) { const now = this.fixes; this.k.fixes = now.includes(k) ? now.filter(x => x !== k) : [...now, k]; },
       async load(quiet, more) {
         if (!quiet && !more) this.loading = true;
-        const want = this.query, n = more ? this.rows.length : 0;
+        const want = this.query, n = more ? this.rows.length : 0, no = this.asked = (this.asked || 0) + 1;
         const r = await api(`/api/library?${want}&offset=${n}&limit=${more ? 100 : Math.max(100, quiet ? this.rows.length : 100)}`);
-        if (want !== this.query) return;
+        if (want !== this.query || no < this.got) return;      // an older answer never replaces a newer one
+        this.got = no;
         this.loading = false;
         if (!r.ok) return;
         this.rows = more ? this.rows.concat(r.data.rows) : r.data.rows;
@@ -61,14 +75,14 @@
       async check(body) {
         this.menu = false;
         const r = await api('/api/library/check', body || {});
-        if (r.ok) TF.poll();
+        if (r.ok) { if (body && body.listen) this.k.sel = []; TF.poll(); }
         else toast(t(r.data.detail === 'tools_missing' ? 'toast_no_tools' : 'toast_check_running'), 'warn');
       },
       async stop() { await api('/api/library/stop', {}); TF.poll(); },
-      async send(ids, confirm) {
+      async send(ids, confirm, fixes) {
         if (this.busy) return;
         this.busy = true;
-        const r = await api('/api/library/queue', { films: ids, in_place: this.inPlace, confirm: !!confirm });
+        const r = await api('/api/library/queue', { films: ids, in_place: this.inPlace, confirm: !!confirm, fixes: fixes || null });
         this.busy = false;
         if (!r.ok) return TF.fail(r);
         const s = r.data.skipped || {};
@@ -76,7 +90,7 @@
         if (s.confirm) toast(tn('toast_need_confirm', s.confirm), 'warn');
         if (!r.data.added && !s.confirm) toast(t('toast_nothing_queued'), 'warn');
         this.k.sel = this.k.sel.filter(i => !ids.includes(i));
-        this.k.inPlace = null;
+        this.k.inPlace = null; this.k.fixes = null;
         TF.poll();
       },
       async leave() {
@@ -86,11 +100,11 @@
       },
       sendRow(row) {
         if (row.state === 'check') return TF.openWindow('film', row.id);       // a shifted core: first see what would change
-        if (!this.inPlace || TF.confirmed('row' + row.id)) this.send([row.id]);
+        if (!this.inPlace || TF.confirmed('row' + row.id)) this.send([row.id], false, this.k.find ? [this.k.find] : null);
       },
       sendSel() {
         const hard = this.inPlace || this.allCheck;
-        if (!hard || TF.confirmed('sel')) this.send(this.k.sel, this.allCheck);
+        if (!hard || TF.confirmed('sel')) this.send(this.k.sel, this.allCheck, this.allCheck ? null : this.fixes);
       },
       open(row) { TF.openWindow('film', row.id); },
       stateChip(r) {
@@ -130,7 +144,7 @@
       </div>
     </div>
     <div class="flex items-center gap-2 flex-wrap">
-      <div class="hb-seg" role="group" :aria-label="t('find_lbl')"><button v-for="x in ['', 'gap', 'dts']" :key="x" type="button" :class="k.find === x ? 'is-on' : ''" @click="k.find = x">{{ t('find_' + (x || 'all')) }}</button></div>
+      <span class="hb-eyebrow w-full sm:w-auto">{{ t('find_lbl') }}</span><div class="flex flex-wrap gap-1.5" role="group" :aria-label="t('find_lbl')" data-kinds><button v-for="x in kinds" :key="x.k" type="button" class="hb-chip cursor-pointer !h-7 !px-2.5" :class="k.find === x.k ? '!bg-accent !border-accent-text !text-on' : x.on && x.n ? 'hb-chip-accent' : x.n ? '' : 'opacity-50'" :aria-pressed="k.find === x.k" :data-kind="x.k" @click="look(x.k)" :data-tip-text="t('kind_' + x.k + '_d') + (x.on ? '' : ' ' + t('kind_off'))">{{ t('kind_' + x.k) }}<b class="font-mono ml-1">{{ num(x.n) }}</b></button></div>
       <select v-if="S.storage.folders.length > 1" v-model="k.folder" class="hb-field max-w-[12rem]" :aria-label="t('folder_lbl')"><option value="">{{ t('folder_all') }}</option><option v-for="f in S.storage.folders" :key="f.name" :value="f.name">{{ f.name }}</option></select>
       <select v-if="S.narrow" class="hb-field" :value="k.sort" @change="sortBy($event.target.value)" :aria-label="t('sort_lbl')"><option v-for="x in ['name', 'gap', 'dts', 'size', 'state']" :key="x" :value="x">{{ t('sort_' + x) }}</option></select>
       <input v-if="k.searching || k.q" v-model.trim="k.q" type="search" class="hb-field flex-1 min-w-[10rem]" :placeholder="t('search_film')" autofocus data-lib-q>
@@ -138,7 +152,7 @@
     </div>
     <div v-if="c.running" class="hb-well px-3 py-2.5 space-y-2" data-lib-progress>
       <div class="flex items-center justify-between gap-3 text-xs">
-        <span class="font-bold text-accent-text truncate">{{ c.phase === 'list' ? t('check_listing', num(c.total)) : t('check_reading', num(c.done), num(c.total)) }}</span>
+        <span class="font-bold text-accent-text truncate">{{ c.phase === 'list' ? t('check_listing', num(c.total)) : t(c.deep ? 'check_hearing' : 'check_reading', num(c.done), num(c.total)) }}</span>
         <span class="text-mute shrink-0">{{ t('check_found', num(c.found)) }}<template v-if="c.unchanged"> · {{ t('check_unchanged', num(c.unchanged)) }}</template></span>
       </div>
       <div class="hb-bar"><i class="is-check" :class="c.phase === 'list' ? 'hb-pulse' : ''" :style="{ width: (c.phase === 'list' ? 100 : percent) + '%' }"></i></div>
@@ -155,13 +169,12 @@
     <table class="hb-tbl">
       <thead><tr>
         <th class="w-10"><input type="checkbox" class="hb-check" :checked="pageAll" :disabled="!free.length" @change="pickPage" :aria-label="t('pick_page')"></th>
-        <th v-for="x in ['name', 'gap', 'dts', 'size', 'state']" :key="x" :class="{ name: 'w-[34%]' }[x]"><button type="button" :class="k.sort === x ? 'is-on' : ''" @click="sortBy(x)">{{ t('sort_' + x) }}<tf-ico :n="k.sort === x && !k.desc ? 'chevron-up' : 'chevron-down'" c="w-3 h-3" :class="k.sort === x ? '' : 'opacity-30'"></tf-ico></button></th>
+        <template v-for="x in ['name', 'found', 'size', 'state']" :key="x"><th v-if="x === 'found' && !['gap', 'dts'].includes(k.find)" class="w-[38%]">{{ t('sort_found') }}</th><th v-else :class="{ name: 'w-[34%]', found: 'w-[38%]' }[x]"><button type="button" :class="k.sort === (x === 'found' ? k.find : x) ? 'is-on' : ''" @click="sortBy(x === 'found' ? k.find : x)">{{ t('sort_' + (x === 'found' ? k.find : x)) }}<tf-ico :n="k.sort === (x === 'found' ? k.find : x) && !k.desc ? 'chevron-up' : 'chevron-down'" c="w-3 h-3" :class="k.sort === (x === 'found' ? k.find : x) ? '' : 'opacity-30'"></tf-ico></button></th></template>
         <th></th></tr></thead>
       <tbody><tr v-for="(r, i) in rows" :key="r.id" :class="picked.has(r.id) ? 'is-sel' : ''" :data-film="r.id">
         <td><input type="checkbox" class="hb-check mt-1" :checked="picked.has(r.id)" :disabled="!free.includes(r)" @click="pick(r, i, $event)" :aria-label="t('pick_film', r.name)"></td>
         <td class="max-w-0"><button type="button" class="block max-w-full text-left font-bold text-ink hover:text-accent-text truncate cursor-pointer" @click="open(r)">{{ r.name }}</button><div class="text-[11px] text-mute font-mono truncate">{{ r.dir }}</div></td>
-        <td><tf-found :f="r.found" :only="['gap']" :dim="['done', 'kept'].includes(r.state)"></tf-found></td>
-        <td><tf-found :f="r.found" :only="['dts']" :dim="['done', 'kept'].includes(r.state)"></tf-found></td>
+        <td><tf-found :f="r.found" :only="k.find ? [k.find] : watch" :dim="['done', 'kept'].includes(r.state) && !k.find"></tf-found></td>
         <td class="font-mono text-xs text-soft whitespace-nowrap">{{ size(r.size) }}<div class="text-mute text-[11px]">{{ len(r.duration) }}</div></td>
         <td class="min-w-[8.5rem]"><button v-if="r.job" type="button" class="hb-chip hb-chip-go" :class="stateChip(r).c" @click="reveal(r.job.id)">{{ stateChip(r).t }}<tf-ico n="chevron-right" c="w-3 h-3"></tf-ico></button>
           <span v-else class="hb-chip" :class="stateChip(r).c">{{ stateChip(r).t }}</span><div class="text-[11px] mt-1 leading-snug" :class="r.state === 'check' ? 'text-warn-text' : 'text-mute'">{{ why(r) }}</div></td>
@@ -177,7 +190,7 @@
       <div class="flex items-start gap-2.5"><input type="checkbox" class="hb-check mt-1" :checked="picked.has(r.id)" :disabled="!free.includes(r)" @click="pick(r, i, $event)" :aria-label="t('pick_film', r.name)">
         <button type="button" class="flex-1 min-w-0 text-left" @click="open(r)"><div class="font-bold text-sm text-ink break-words">{{ r.name }}</div><div class="text-[11px] text-mute font-mono truncate">{{ r.dir }} · {{ size(r.size) }} · {{ len(r.duration) }}</div></button>
         <button v-if="r.job" type="button" class="hb-chip hb-chip-go" :class="stateChip(r).c" @click="reveal(r.job.id)">{{ stateChip(r).t }}<tf-ico n="chevron-right" c="w-3 h-3"></tf-ico></button><span v-else class="hb-chip" :class="stateChip(r).c">{{ stateChip(r).t }}</span></div>
-      <tf-found :f="r.found" :dim="['done', 'kept'].includes(r.state)" class="pl-6"></tf-found>
+      <tf-found :f="r.found" :only="k.find ? [k.find] : watch" :dim="['done', 'kept'].includes(r.state) && !k.find" class="pl-6"></tf-found>
       <div v-if="why(r) && !r.job" class="text-xs pl-6" :class="r.state === 'check' ? 'text-warn-text' : 'text-mute'">{{ why(r) }}</div>
       <div class="flex gap-2 justify-end"><tf-sq v-if="free.includes(r)" icon="queue-add" :label="t('act_queue')" :armed="'row' + r.id" :question="t('q_overwrite')" :disabled="busy" :class="r.state === 'check' ? 'hb-sq-warn' : 'hb-sq-pri'" class="!w-11 !h-11" @click="sendRow(r)" size="w-5 h-5"></tf-sq>
         <tf-sq icon="info" :label="t('act_detail')" class="!w-11 !h-11 text-accent-text" @click="open(r)" size="w-5 h-5"></tf-sq></div>
@@ -190,9 +203,11 @@
     <div class="text-xs text-soft"><b class="text-strong text-sm">{{ tn('selected', k.sel.length) }}</b><span v-if="selSaving && selRows.length === k.sel.length"> · {{ t('sel_saving', size(selSaving)) }}</span>
       <button v-if="k.sel.length < total && pageAll && rows.length < total" type="button" class="hb-link ml-2" @click="pickEverything">{{ t('pick_all', num(total)) }}</button></div>
     <span class="hb-tb-sep hidden sm:block"></span>
+    <div v-if="selKinds.length > 1 && !allCheck" class="flex gap-1 flex-wrap" role="group" :aria-label="t('dock_fixes')" data-dock-fixes><button v-for="x in selKinds" :key="x" type="button" class="hb-chip cursor-pointer !h-7" :class="fixes.includes(x) ? 'hb-chip-accent' : 'opacity-60'" :aria-pressed="fixes.includes(x)" @click="fix(x)">{{ t('kind_' + x) }}</button></div>
     <div class="hb-seg" role="group" :aria-label="t('result_lbl')"><button type="button" :class="!inPlace ? 'is-on' : ''" @click="k.inPlace = false">{{ t('res_new') }}</button><button type="button" :class="inPlace ? 'is-on' : ''" @click="k.inPlace = true" data-overwrite>{{ t('res_over') }}</button></div>
-    <button type="button" class="hb-btn" :class="S.arm === 'sel' ? 'hb-btn-warn hb-pulse' : 'hb-btn-pri'" :disabled="busy || readOnly" @click="sendSel" data-send><tf-ico n="queue-add"></tf-ico>{{ S.arm === 'sel' ? (allCheck ? tn('q_confirm_cores', k.sel.length) : tn('q_overwrite_n', k.sel.length)) : t(allCheck ? 'act_confirm_cores' : 'act_queue') }}</button>
+    <button type="button" class="hb-btn" :class="S.arm === 'sel' ? 'hb-btn-warn hb-pulse' : 'hb-btn-pri'" :disabled="busy || readOnly || (!allCheck && !fixes.length)" @click="sendSel" data-send><tf-ico n="queue-add"></tf-ico>{{ S.arm === 'sel' ? (allCheck ? tn('q_confirm_cores', k.sel.length) : tn('q_overwrite_n', k.sel.length)) : t(allCheck ? 'act_confirm_cores' : 'act_queue') }}</button>
     <button v-if="allCheck" type="button" class="hb-btn hb-btn-sec" @click="leave" data-leave>{{ t('act_leave') }}</button>
+    <tf-sq icon="audio" :label="t('hear_sel')" @click="check({ films: k.sel, listen: true })" data-hear></tf-sq>
     <tf-sq icon="refresh" :label="t('check_again_sel')" @click="check({ films: k.sel })"></tf-sq>
     <tf-sq icon="x" :label="t('unselect')" @click="k.sel = []"></tf-sq>
     <div v-if="readOnly" class="w-full text-xs text-warn-text text-center">{{ t('read_only_sel') }}</div>

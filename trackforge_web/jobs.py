@@ -1,25 +1,21 @@
 """The queue. Every job runs in its own process (runner.py): its memory goes back to the system when it ends and an error in it
 never stops the server. The rules are those of HB Cluster: an interrupted job returns to the top of the queue by itself and
 after the third failure it ends as an error; only the unfinished files of the job are removed, never anything else."""
-import json
 import os
-import re
 import shutil
-import signal
-import subprocess
-import sys
 import threading
 import time
 
 from sqlalchemy import func
 
 from trackforge_core import texts as core_texts
+from trackforge_core.context import PART_NAME
 
-from . import config, library, live, logs, settings, texts, tools
+from . import config, dubs, library, live, logs, settings, texts, tools
 from .db import ACTIVE, Film, Job, read, write
+from .proc import Proc, progress_view
 
 MAX_ATTEMPTS = 3
-PART_RE = re.compile(r"^_(tf|gap|dts|move)_tmp_[0-9a-f]{8}\.part$")
 SUFFIX = {"cs": ".opraveno", "en": ".fixed"}
 CLEAN_DAYS = 30
 
@@ -30,16 +26,18 @@ def out_name(path, lang):
     return stem + SUFFIX[lang] + ext
 
 
-def add(film_ids, in_place=None, fixes=None, confirm=False):
-    """Films into the queue. fixes None = everything found. confirm: the user agrees with the removal of shifted cores that the
-    last run of the film proposed. Returns (added job ids, skipped {reason: count})."""
+def add(film_ids, in_place=None, fixes=None, confirm=False, drop=None):
+    """Films into the queue. fixes None = everything found of what the user watches. confirm: the user agrees with the removal of shifted
+    cores that the last run of the film proposed. drop: audio tracks to remove (only with one film; None = the found commentaries).
+    Returns (added job ids, skipped {reason: count})."""
     in_place = settings.get("in_place") if in_place is None else bool(in_place)
     added, skipped = [], {}
 
     def skip(why):
         skipped[why] = skipped.get(why, 0) + 1
+    wanted = settings.get("watch") if fixes is None else fixes
     with write() as s:
-        busy = {i for (i,) in s.query(Job.film_id).filter(Job.status.in_(ACTIVE)).all()}
+        busy = {i for (i,) in s.query(Job.film_id).filter(Job.status.in_(ACTIVE), Job.film_id != 0).all()}
         pos = (s.query(func.max(Job.pos)).filter(Job.status.in_(ACTIVE)).scalar() or 0) + 1
         films = {f.id: f for f in s.query(Film).filter(Film.id.in_(film_ids)).all()}
         for fid in film_ids:
@@ -49,13 +47,16 @@ def add(film_ids, in_place=None, fixes=None, confirm=False):
             if fid in busy:
                 skip("queued")
                 continue
-            can = [k for k, st in (("dts", f.dts), ("gap", f.gap)) if st == "todo" or (st == "check" and confirm)]
-            want = [k for k in can if fixes is None or k in fixes]
+            can = [k for k, st in library.states(f).items() if st == "todo" or (st == "check" and confirm)]
+            if drop and len(film_ids) == 1 and "roles" not in can:
+                can.append("roles")
+            want = [k for k in can if k in wanted]
             if not want:
                 skip("confirm" if f.dts == "check" and not confirm else "nothing")
                 continue
             j = Job(film_id=f.id, path=f.path, folder=f.folder, name=f.name, pos=pos, fixes=want, in_place=in_place, created=time.time(),
-                    accept=list(f.proposals or []) if "dts" in want and confirm else [], findings=library.findings(f), size_before=f.size)
+                    accept=list(f.proposals or []) if "dts" in want and confirm else [], findings=library.findings(f), size_before=f.size,
+                    drop=[int(i) for i in drop] if drop and len(film_ids) == 1 and "roles" in want else None)
             s.add(j)
             s.flush()
             added.append(j.id)
@@ -71,11 +72,11 @@ def add(film_ids, in_place=None, fixes=None, confirm=False):
 def leave(film_ids):
     """The user decides to leave shifted cores as they are: the films are not offered again until they are read once more."""
     with write() as s:
-        busy = {i for (i,) in s.query(Job.film_id).filter(Job.status.in_(ACTIVE)).all()}
+        busy = {i for (i,) in s.query(Job.film_id).filter(Job.status.in_(ACTIVE), Job.film_id != 0).all()}
         films = [f for f in s.query(Film).filter(Film.id.in_(film_ids), Film.dts == "check").all() if f.id not in busy]
         for f in films:
             f.dts, f.reason = "kept", " ".join([x for x in (f.reason or "").split() if not x.startswith("dts:")] + ["dts:left"])
-            f.state = library.state_of(f.gap, f.dts, f.fixed_at)
+            f.state = library.state_of(library.states(f), f.fixed_at)
     if films:
         live.bump("library")
         logs.say("log_left", len(films), src="job")
@@ -83,113 +84,35 @@ def leave(film_ids):
 
 
 # --- running ----------------------------------------------------------------------------------------
-def _children(pid):
-    """All processes under pid (Linux), the deepest first."""
-    kids = {}
-    for d in os.listdir("/proc") if os.path.isdir("/proc") else ():
-        if d.isdigit():
-            try:
-                with open(f"/proc/{d}/stat", encoding="utf-8", errors="replace") as fh:
-                    ppid = int(fh.read().rsplit(")", 1)[1].split()[1])
-                kids.setdefault(ppid, []).append(int(d))
-            except (OSError, ValueError, IndexError):
-                continue
-    out, todo = [], [pid]
-    while todo:
-        for k in kids.get(todo.pop(), []):
-            out.append(k)
-            todo.append(k)
-    return out[::-1]
-
-
-def _signal(pids, sig):
-    for p in pids:
-        try:
-            os.kill(p, sig)
-        except OSError:
-            pass
-
-
-class Running:
-    """One job that runs now."""
+class Running(Proc):
+    """One job of the queue that runs now."""
 
     def __init__(self, job):
         self.id = job.id
-        self.why = ""                     # cancel (the user) | stop (the server ends)
-        self.result = None
         self.parts = list(job.parts or [])
-        self.temp = os.path.join(config.TEMP, f"job_{job.id}")
-        self.err = b""
-        self.paused = False
-        lang = settings.get("lang")
-        self.task = {"path": job.path, "fixes": job.fixes, "in_place": job.in_place, "accept": job.accept or [], "out": out_name(job.path, lang),
-                     "temp": self.temp, "tools": tools.get().to_dict()}
-        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(config.ROOT), os.environ.get("PYTHONPATH", "")]), "PYTHONUTF8": "1"}
-        self.proc = subprocess.Popen([sys.executable, "-B", "-m", "trackforge_web.runner"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, env=env, cwd=str(config.ROOT), start_new_session=os.name == "posix")
-        live.jobs[self.id] = {"progress": 0.0, "step": "", "started": time.time(), "paused": False, "held": 0.0}
-        threading.Thread(target=self._errors, daemon=True).start()
-        self._write(json.dumps(self.task, ensure_ascii=False))
+        live.jobs[job.id] = {}
+        super().__init__(task_of(job), os.path.join(config.TEMP, f"job_{job.id}"), live.jobs[job.id])
 
-    def _write(self, line):
-        try:
-            self.proc.stdin.write((line + "\n").encode("utf-8"))
-            self.proc.stdin.flush()
-        except (OSError, ValueError):
-            pass
-
-    def _errors(self):
-        for ln in self.proc.stderr:
-            self.err = (self.err + ln)[-2000:]
-
-    def follow(self):
-        """Reads what the process says until it ends."""
-        for raw in self.proc.stdout:
-            try:
-                m = json.loads(raw)
-            except ValueError:
-                continue
-            t, v = m.pop("t", ""), live.jobs.get(self.id, {})
-            if t == "progress":
-                v["progress"] = m["v"]
-            elif t == "step":
-                v["step"] = m
-            elif t == "part":
-                self.parts.append(m["path"])
-                _set(self.id, parts=list(self.parts))
-            elif t == "place":
-                _set(self.id, placing=m)
-            elif t == "result":
-                self.result = m
-        self.proc.wait()
-
-    def cancel(self, why):
-        self.why = self.why or why
-        self.hold(False)
-        self._write("cancel")
-        t = threading.Timer(20.0, self.kill)
-        t.daemon = True                                   # must not keep the server from ending
-        t.start()
-
-    def kill(self):
-        if self.proc.poll() is None:
-            _signal(_children(self.proc.pid) + [self.proc.pid], signal.SIGKILL if os.name == "posix" else signal.SIGTERM)
+    def heard(self, kind, m):
+        if kind == "part":
+            self.parts.append(m["path"])
+            _set(self.id, parts=list(self.parts))
+        elif kind == "place":
+            _set(self.id, placing=m)
 
     def hold(self, on):
-        """Pauses the process with its tools, or lets it go on."""
-        v = live.jobs.get(self.id)
-        if os.name != "posix" or on == self.paused or v is None or self.proc.poll() is not None:
-            return False
-        kids = _children(self.proc.pid)
-        if on:
-            _signal([self.proc.pid] + kids[::-1], signal.SIGSTOP)
-            v["hold_from"] = time.time()
-        else:
-            _signal(kids + [self.proc.pid], signal.SIGCONT)
-            v["held"] += time.time() - v.pop("hold_from", time.time())
-        self.paused = v["paused"] = on
-        live.bump("queue")
-        return True
+        done = super().hold(on)
+        if done:
+            live.bump("queue")
+        return done
+
+
+def task_of(j):
+    """What the process gets to do."""
+    if j.kind == "dub":
+        return dubs.task_of(j)
+    return {"kind": "fix", "path": j.path, "fixes": j.fixes, "in_place": j.in_place, "accept": j.accept or [], "out": out_name(j.path, settings.get("lang")),
+            **library.task_for(j.film_id, j.fixes, j.drop)}
 
 
 def _set(job_id, **values):
@@ -202,13 +125,16 @@ def remove_parts(paths):
     not be removed now (the folder is not connected) – the job remembers them."""
     left = []
     for p in paths or []:
-        if not PART_RE.match(os.path.basename(p)) or not config.inside(p):
+        if not PART_NAME.match(os.path.basename(p)) or not config.inside(p):
             continue
         try:
-            os.remove(p)
-            logs.say("log_part_removed", os.path.basename(p), src="job")
-        except FileNotFoundError:
-            if not config.alive(config.root_of(p)):
+            first = p[:-5] + "-001.part"                  # a film that is cut at the end is written in numbered pieces
+            if os.path.exists(first):
+                os.remove(first)
+            if os.path.exists(p):
+                os.remove(p)
+                logs.say("log_part_removed", os.path.basename(p), src="job")
+            elif not config.alive(config.root_of(p)):
                 left.append(p)
         except OSError as e:
             left.append(p)
@@ -220,6 +146,8 @@ class Queue:
     def __init__(self):
         self.lock = threading.RLock()
         self.running = {}
+        self.urgent = []                  # jobs the user wants right now
+        self.aside = set()                # running jobs paused because of them; they go on by themselves
         self.ending = threading.Event()
         self._wake = threading.Event()
         self.thread = None
@@ -272,20 +200,51 @@ class Queue:
                 if time.time() - cleaned > 3600:
                     cleaned = time.time()
                     self._clean_old()
+                self._now_over()
                 while self._next():
                     pass
+                self._now_over()
             except Exception as e:                        # a full disk or a busy database: try again in a moment
                 logs.say("log_queue_failed", str(e)[:300], level="error", src="job")
                 self.ending.wait(5)
 
     def _free(self):
-        return not self.ending.is_set() and settings.get("intake") and tools.ready.is_set() and len(self.running) < settings.get("slots")
+        if self.ending.is_set() or not tools.ready.is_set():
+            return False
+        if self.urgent:                                   # right now: also when no more jobs are taken, and beside the ones set aside
+            return len([i for i in self.running if i not in self.aside]) < settings.get("slots")
+        return settings.get("intake") and len(self.running) < settings.get("slots")
+
+    def now(self, ids):
+        """These jobs right now: what runs is paused and goes on by itself when they are done."""
+        with self.lock:
+            self.urgent += [i for i in ids if i not in self.urgent and i not in self.running]
+            for r in list(self.running.values()):
+                if r.id not in ids and r.hold(True):
+                    self.aside.add(r.id)
+                    logs.say("log_job_aside", r.id, ", ".join(f"#{i}" for i in ids[:4]), src="job", job=r.id)
+        self.wake()
+
+    def _now_over(self):
+        """When no urgent job is left, those set aside go on."""
+        with self.lock:
+            if self.urgent:
+                with read() as s:
+                    left = {i for (i,) in s.query(Job.id).filter(Job.id.in_(self.urgent), Job.status == "WAITING", func.coalesce(Job.info, "") != "folder_away").all()}
+                self.urgent = [i for i in self.urgent if i in left]
+            if self.aside and not self.urgent and not [i for i in self.running if i not in self.aside]:
+                for i in self.aside:
+                    if i in self.running:
+                        self.running[i].hold(False)
+                self.aside = set()
 
     def _pick(self):
         """The first waiting job whose folder is connected; the others wait for theirs, they do not fail one after another.
         Reads the disk, so nothing may be locked here."""
         with read() as s:
             rows = s.query(Job.id, Job.path, Job.info, Job.parts).filter(Job.status == "WAITING").order_by(Job.pos, Job.id).all()
+        if self.urgent:
+            rows = [r for r in rows if r[0] in self.urgent]
         known, away, pick = {}, [], None
         for i, path, info, parts in rows:
             root = config.root_of(path)
@@ -327,6 +286,7 @@ class Queue:
                 self._failed(j.id, "os_error", str(e)[:300])
                 return False
             self.running[j.id] = run
+            self.urgent = [i for i in self.urgent if i != j.id]
         logs.say("log_job_start", j.id, j.name, src="job", job=j.id)
         live.bump("queue", "library")
         threading.Thread(target=self._watch, args=(run, j.name), name=f"job-{j.id}", daemon=True).start()
@@ -345,7 +305,7 @@ class Queue:
                 elif run.why == "cancel":
                     self._cancelled(run.id, name)
                 else:
-                    self._failed(run.id, "crashed", run.err.decode("utf-8", "replace").strip()[-400:])
+                    self._failed(run.id, "crashed", run.error())
             elif r["outcome"] == "cancelled":
                 if run.why == "cancel":
                     self._cancelled(run.id, name)
@@ -361,7 +321,7 @@ class Queue:
             with self.lock:
                 self.running.pop(run.id, None)
                 live.jobs.pop(run.id, None)
-            live.bump("queue", "library", "done")
+            live.bump("queue", "library", "done", "dubs")
             self.wake()
 
     # --- how a job ends ---
@@ -386,13 +346,16 @@ class Queue:
     def _failed(self, job_id, reason, detail, result=None):
         """A failure: again from the top of the queue, after the third one it is an error. What cannot change by trying again
         (the result exists, no space, the film is gone) is an error at once."""
-        final = reason.split(":")[-1] in ("output_exists", "no_space", "read_only", "replace_failed")
+        final = reason.split(":")[-1] in ("output_exists", "no_space", "read_only", "replace_failed", "no_folder", "pair_gone", "output_is_source", "repaired_gone", "track_map") or \
+            reason.startswith("check:")
         with read() as s:
             j = s.get(Job, job_id)
         if j is None:
             return
-        gone = not os.path.exists(j.path)
-        if gone and not config.alive(config.root_of(j.path)):
+        need = [j.path] + dubs.sources(j) if j.kind == "dub" else [j.path]
+        lost = [p for p in need if not os.path.exists(p)]
+        gone = bool(lost)
+        if any(not config.alive(config.root_of(p)) for p in lost):
             return self._back(job_id, "folder_away")      # the drive fell off; the job goes on when it is back
         with write() as s:
             j = s.get(Job, job_id)
@@ -420,24 +383,30 @@ class Queue:
                 return
             held = live.jobs.get(job_id, {}).get("held", 0.0)
             j.status, j.finished, j.seconds = "COMPLETED", now, max(0.0, now - j.started - held) if j.started else 0.0
-            j.outcome, j.reason, j.detail, j.result = r["outcome"], r.get("reason") or "", r.get("detail") or "", {"dts": r.get("dts"), "gap": r.get("gap")}
+            j.outcome, j.reason, j.detail = r["outcome"], r.get("reason") or "", r.get("detail") or ""
+            j.result = {k: r[k] for k in ("dts", "gap", "dub", "more") if r.get(k)}
             j.out_path, j.size_after, j.parts, j.placing, j.info = r.get("out_path") or "", r.get("size_after") or 0, [], {}, ""
             j.size_before = r.get("size_before") or j.size_before
-            f = s.get(Film, j.film_id)
-            name, in_place, fixed = j.name, j.in_place, r["outcome"] == "fixed"
+            f = s.get(Film, j.film_id) if j.film_id else None
+            name, in_place, fixed, kind, dub_id, out, fixes = j.name, j.in_place, r["outcome"] == "fixed", j.kind, j.dub_id, j.out_path, j.fixes
             if f is not None:
                 _note_film(f, j, r, now)
             film_id = j.film_id
-        if fixed and in_place:
+        if kind == "dub":
+            dubs.finished(dub_id, out)
+            if fixed:
+                library.look_new(out)
+        elif fixed and in_place:
             # the film on the disk is another one now: read it again, the list must show what is really there
             library.recheck([film_id])
             with write() as s:
                 f = s.get(Film, film_id)
                 if f is not None:
                     _note_kept(f, r)
+                    _note_same(f, fixes)
                     f.fixed_at = now
-                    f.state = library.state_of(f.gap, f.dts, f.fixed_at)
-        logs.say("log_job_" + r["outcome"], job_id, name, src="job", job=job_id, level="info" if r["outcome"] in ("fixed", "nothing") else "warn")
+                    f.state = library.state_of(library.states(f), f.fixed_at)
+        logs.say("log_job_made" if kind == "dub" and fixed else "log_job_" + r["outcome"], job_id, name, src="job", job=job_id, level="info" if r["outcome"] in ("fixed", "nothing") else "warn")
         live.bump("queue", "library", "done")
 
     def _clean_old(self):
@@ -459,6 +428,16 @@ def _note_kept(f, r):
         f.reason = " ".join(kept)
 
 
+def _note_same(f, fixes):
+    """A finding that is there also after its repair (two subtitle tracks that only look alike by their labels, for example) is not offered
+    again."""
+    left = [k for k in fixes if k in library.LOOKS and getattr(f, k) == "todo"]
+    for k in left:
+        setattr(f, k, "kept")
+    if left:
+        f.reason = " ".join([x for x in (f.reason or "").split() if x.split(":")[0] not in left] + [f"{k}:same" for k in left])
+
+
 def _note_film(f, j, r, now):
     """What the job says about the film it did not change."""
     if r["outcome"] == "waiting":
@@ -467,13 +446,15 @@ def _note_film(f, j, r, now):
         _note_kept(f, r)
     elif r["outcome"] in ("fixed", "nothing"):
         _note_kept(f, r)
+        if r["outcome"] == "nothing":
+            _note_same(f, j.fixes)
         for k in j.fixes:
             if getattr(f, k) in ("todo", "check"):
                 setattr(f, k, "")
         f.proposals = [] if "dts" in j.fixes else f.proposals
         if r["outcome"] == "fixed":
             f.fixed_at, f.fixed_out = now, "" if j.in_place else r.get("out_path") or ""
-    f.state = library.state_of(f.gap, f.dts, f.fixed_at)
+    f.state = library.state_of(library.states(f), f.fixed_at)
 
 
 QUEUE = Queue()
@@ -481,7 +462,7 @@ QUEUE = Queue()
 
 # --- what the user can do with jobs -----------------------------------------------------------------
 def act(ids, action):
-    """cancel, freeze, unfreeze (running), pause, requeue, delete, top, up, down, bottom. Returns how many jobs changed."""
+    """cancel, freeze, unfreeze (running), pause, requeue, delete, now, top, up, down, bottom. Returns how many jobs changed."""
     n = 0
     if action in ("cancel", "freeze", "unfreeze"):
         with QUEUE.lock:
@@ -507,9 +488,9 @@ def act(ids, action):
                         n += 1
             elif action == "requeue":
                 pos = QUEUE._top(s) - len(jobs)
-                busy = {f for (f,) in s.query(Job.film_id).filter(Job.status.in_(ACTIVE)).all()}
+                busy = {(f or 0, d or 0) for f, d in s.query(Job.film_id, Job.dub_id).filter(Job.status.in_(ACTIVE)).all()}
                 for j in jobs:
-                    if j.status == "PAUSED" or (j.status in ("CANCELLED", "ERROR") and j.film_id not in busy):
+                    if j.status == "PAUSED" or (j.status in ("CANCELLED", "ERROR") and (j.film_id or 0, j.dub_id or 0) not in busy):
                         if j.status != "PAUSED":             # a postponed job keeps its place, as in HB Cluster
                             j.pos = pos
                             pos += 1
@@ -519,10 +500,17 @@ def act(ids, action):
                 for j in jobs:
                     s.delete(j)
                     n += 1
-            elif action in ("top", "bottom", "up", "down"):
-                n = _move(s, [j.id for j in jobs], action)
+            elif action in ("top", "bottom", "up", "down", "now"):
+                n = _move(s, [j.id for j in jobs], "top" if action == "now" else action)
+                if action == "now":
+                    for j in jobs:
+                        if j.status == "PAUSED":
+                            j.status = "WAITING"
+                    urgent = [j.id for j in jobs if j.status == "WAITING"]
     if n:
-        live.bump("queue", "library", "done")
+        live.bump("queue", "library", "done", "dubs")
+        if action == "now":
+            QUEUE.now(urgent)
         QUEUE.wake()
         if action in ("cancel", "pause", "requeue", "delete", "freeze", "unfreeze"):
             logs.say("log_act_" + action, n, ", ".join(f"#{i}" for i in ids[:8]) + (" …" if len(ids) > 8 else ""), src="job")
@@ -581,9 +569,9 @@ def change(job_id, in_place=None, fixes=None):
             return False
         if in_place is not None:
             j.in_place = bool(in_place)
-        if fixes:
+        if fixes and j.kind != "dub":
             f = s.get(Film, j.film_id)
-            can = [k for k in ("dts", "gap") if (f is not None and getattr(f, k) in ("todo", "check")) or k in j.fixes]
+            can = [k for k in settings.KINDS if (f is not None and getattr(f, k) in ("todo", "check")) or k in j.fixes]
             j.fixes = [k for k in can if k in fixes] or j.fixes
     live.bump("queue")
     return True
@@ -597,6 +585,10 @@ def reason_text(reason, detail=""):
             out.append(core_texts.dts_reason_text(c[4:], texts.current))
         elif c.startswith("gap:"):
             out.append(core_texts.gap_reason_text(c[4:], texts.current))
+        elif c.startswith("mux:"):
+            out.append(core_texts.mux_error_text(c[4:], detail, texts.current))
+        elif c.startswith("check:"):
+            out.append(core_texts.check_problem_text(c[6:], texts.current))
         else:
             out.append(texts.tr("why_" + c))
     return "; ".join(out)
@@ -610,16 +602,12 @@ def step_text(step):
 
 def job_view(j, full=False):
     v = live.jobs.get(j.id)
-    d = {"id": j.id, "film_id": j.film_id, "name": j.name, "folder": j.folder, "status": j.status, "fixes": j.fixes, "in_place": j.in_place,
+    d = {"id": j.id, "kind": j.kind or "fix", "film_id": j.film_id, "dub_id": j.dub_id or 0, "name": j.name, "folder": j.folder, "status": j.status, "fixes": j.fixes, "in_place": j.in_place,
          "confirmed": bool(j.accept), "found": j.findings or {}, "attempts": j.attempts, "info": j.info, "created": j.created, "started": j.started,
          "finished": j.finished, "seconds": j.seconds, "outcome": j.outcome, "reason": reason_text(j.reason, j.detail), "size_before": j.size_before,
          "size_after": j.size_after, "out_name": os.path.basename(j.out_path) if j.out_path else ""}
     if v and j.status == "RUNNING":
-        held = v["held"] + (time.time() - v["hold_from"] if v.get("hold_from") else 0.0)
-        el = max(0.0, time.time() - v["started"] - held)
-        p = v["progress"]
-        d.update(progress=round(p * 100, 1), step=step_text(v["step"]), elapsed=round(el), paused=v["paused"],
-                 eta=round(el * (1 - p) / p) if p > 0.04 and el > 5 else 0)
+        d.update(progress_view(v), step=step_text(v["step"]), aside=j.id in QUEUE.aside)
     if full:
         d.update(path=j.path, out_path=j.out_path, detail=j.detail, result=result_view(j.result or {}), confirmed_text=[
             core_texts.dts_proposal_text(p, texts.current) for p in j.accept or []])
@@ -628,7 +616,8 @@ def job_view(j, full=False):
 
 def result_view(r):
     """The result of a job in sentences, one per track."""
-    lang, out = texts.current, {"dts": [], "gap": []}
+    lang, out = texts.current, {"dts": [], "gap": [], "more": []}
+    out["more"] = core_texts.made_texts(r["dub"], lang) if r.get("dub") else core_texts.finish_texts((r.get("more") or {}).get("done"), lang)
     d, g = r.get("dts") or {}, r.get("gap") or {}
     if d:
         gone = {p["core"]["idx"] for p in d.get("pairs", [])} - {x["core"] for x in d.get("skipped", [])}

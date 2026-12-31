@@ -25,7 +25,8 @@
 ---
 
 > **Status:** the program is a desktop app for Windows ([`legacy/`](legacy/)) and a command line. The window is in **Czech
-> only** for now; the command line speaks English and Czech. A web interface in both languages is the next big step.
+> only** for now; the command line speaks English and Czech. A new application in both languages
+> comes with version 0.36.0, its development version can be tried now [in Docker](docs/web.md) and [in Windows](docs/windows.md).
 
 ## What is TrackForge?
 
@@ -96,13 +97,15 @@ FFmpeg and MKVToolNix can be used instead (Settings tab).
 
 - **[MKV tags](docs/tags.md)** – the global tags TrackForge writes and keeps (shared with HB Cluster and a future library overview).
 - **[Core & command line](docs/core.md)** – `trackforge_core`: commands, JSON fields, result codes.
-- **[Web application (Docker)](docs/web.md)** – development version: finds and repairs problems of finished films in your library.
+- **[Web application (Docker)](docs/web.md)** – development version: dubs for films and series, check and repairs of your library.
+- **[Application for Windows](docs/windows.md)** – the same directly in Windows, installed by one line.
 - **[Changelog](CHANGELOG.md)**
 
 ## Privacy
 
 TrackForge has **no telemetry**. The only thing it downloads is its tool set (FFmpeg, MKVToolNix) from the releases of
-this repository on GitHub; this can be switched off. It works only with the files you choose; a sync never modifies the
+this repository on GitHub; this can be switched off. The new application for Windows also downloads Python and its libraries
+(python.org, PyPI) and its newer versions from GitHub; automatic updates can be switched off. It works only with the files you choose; a sync never modifies the
 source movies – the result is always a new file.
 
 ## Roadmap

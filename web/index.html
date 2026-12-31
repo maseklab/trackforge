@@ -9,7 +9,12 @@
   <meta name="mobile-web-app-capable" content="yes">
   <!-- everything comes from this server, nothing from the internet; Tailwind after ui.css, so its classes win -->
   <link rel="stylesheet" href="/static/vendor/fonts.css?v=__V__">
-  <link rel="stylesheet" href="/static/themes/__THEME__.css?v=__V__">
+  <script>try { var tfT = localStorage.getItem('tf-theme') || ''; if (/^[a-z]+$/.test(tfT)) document.documentElement.dataset.theme = tfT; } catch (e) { /* the theme of Settings */ }</script>
+  <link rel="stylesheet" href="/static/themes/dark.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/light.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/oled.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/graphite.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/contrast.css?v=__V__">
   <link rel="stylesheet" href="/static/ui.css?v=__V__">
   <link rel="stylesheet" href="/static/vendor/tailwind.css?v=__V__">
 </head>
@@ -20,6 +25,11 @@
   <script src="/static/locales.js?v=__V__"></script>
   <script src="/static/icons.js?v=__V__"></script>
   <script src="/static/core.js?v=__V__"></script>
+  <script src="/static/pages/desk.js?v=__V__"></script>
+  <script src="/static/pages/pick.js?v=__V__"></script>
+  <script src="/static/pages/fit.js?v=__V__"></script>
+  <script src="/static/pages/dubs.js?v=__V__"></script>
+  <script src="/static/pages/dub.js?v=__V__"></script>
   <script src="/static/pages/library.js?v=__V__"></script>
   <script src="/static/pages/film.js?v=__V__"></script>
   <script src="/static/pages/queue.js?v=__V__"></script>

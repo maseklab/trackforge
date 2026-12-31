@@ -2,3 +2,6 @@
 *.sh text eol=lf
 # Badges are compared byte by byte with scripts/badges.py
 *.svg text eol=lf
+# Scripts of the command line of Windows need CRLF; the icon is not a text.
+*.bat text eol=crlf
+*.ico binary

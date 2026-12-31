@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import config, logs, texts
+from . import config, logs, settings, texts
 from . import security as sec
 
 # Cookies and passkeys belong to an address without its port: with the same names both applications on one server would sign
@@ -105,7 +105,7 @@ def login_page(request: Request):
     if not SEC.enabled or SEC.is_authorized(request):
         return RedirectResponse("/", status_code=302)
     html = (config.WEB / "login.html").read_text(encoding="utf-8-sig")
-    return HTMLResponse(html.replace("__LANG__", texts.current).replace("__V__", config.VERSION), headers={"Cache-Control": "no-store"})
+    return HTMLResponse(html.replace("__LANG__", texts.current).replace("__THEME__", settings.get("theme")).replace("__V__", config.VERSION), headers={"Cache-Control": "no-store"})
 
 
 class LoginData(BaseModel):

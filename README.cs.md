@@ -25,7 +25,8 @@
 ---
 
 > **Stav:** program je desktopová aplikace pro Windows ([`legacy/`](legacy/)) a příkazová řádka. Okno je zatím **jen česky**,
-> příkazová řádka umí česky i anglicky. Dalším velkým krokem je webové rozhraní v obou jazycích.
+> příkazová řádka umí česky i anglicky. Nová aplikace v obou jazycích přijde s verzí 0.36.0,
+> vývojovou verzi jde vyzkoušet už teď [v Dockeru](docs/cs/web.md) i [ve Windows](docs/cs/windows.md).
 
 ## Co je TrackForge?
 
@@ -95,13 +96,15 @@ FFmpeg a MKVToolNix (záložka Cesty a Nastavení).
 
 - **[Tagy MKV](docs/cs/tags.md)** – které globální tagy TrackForge zapisuje a zachovává (společné s HB Clusterem a budoucím přehledem knihovny).
 - **[Jádro a příkazová řádka](docs/cs/core.md)** – `trackforge_core`: příkazy, pole JSON, kódy výsledků.
-- **[Webová aplikace (Docker)](docs/cs/web.md)** – vývojová verze: najde a opraví problémy hotových filmů ve vaší knihovně.
+- **[Webová aplikace (Docker)](docs/cs/web.md)** – vývojová verze: dabing k filmům i seriálům, kontrola a opravy vaší knihovny.
+- **[Aplikace pro Windows](docs/cs/windows.md)** – totéž přímo ve Windows, s instalací jedním řádkem.
 - **[Historie změn](CHANGELOG.md)** (anglicky)
 
 ## Soukromí
 
 TrackForge **nesbírá žádnou telemetrii**. Jediné, co stahuje, je jeho sada nástrojů (FFmpeg, MKVToolNix) z vydání tohoto
-repozitáře na GitHubu, a to jde vypnout. Pracuje jen se soubory, které vyberete; synchronizace nikdy nemění zdrojové
+repozitáře na GitHubu, a to jde vypnout. Nová aplikace pro Windows navíc stáhne Python a jeho knihovny (python.org, PyPI)
+a z GitHubu své novější verze; automatické aktualizace jdou vypnout. Pracuje jen se soubory, které vyberete; synchronizace nikdy nemění zdrojové
 filmy – výsledek je vždy nový soubor.
 
 ## Plánovaný vývoj

@@ -6,7 +6,7 @@
   const FILTER = { all: () => true, run: j => j.status === 'RUNNING', wait: j => j.status === 'WAITING', hold: j => j.status === 'PAUSED', err: j => j.status === 'ERROR', cancel: j => j.status === 'CANCELLED' };
 
   TF.pages.queue = {
-    data: () => ({ k: keep, jobs: [], loaded: false, last: -1, busy: false, at: Date.now(), now: Date.now() }),
+    data: () => ({ k: keep, jobs: [], loaded: false, last: -1, busy: false, place: '', at: Date.now(), now: Date.now() }),
     computed: {
       pills() {
         const n = f => this.jobs.filter(FILTER[f]).length;
@@ -64,11 +64,13 @@
       },
       stOf(j) { return j.paused ? ['is-hold', 'st_frozen'] : ST[j.status]; },
       note(j) {
+        if (j.paused && j.aside) return { c: 'text-warn-text', t: t('q_aside') };
         if (j.status === 'WAITING' && j.info) return { c: 'text-mute', t: t('info_' + j.info) + (j.reason ? ` (${j.reason})` : '') };
         return j.status === 'ERROR' && j.reason ? { c: 'text-bad-text', t: j.reason } : null;
       },
       async act(ids, action, ask) {
         if (ask && !TF.confirmed(ask)) return;
+        this.place = '';
         this.busy = true;
         const r = await api('/api/jobs/action', { ids, action });
         this.busy = false;
@@ -92,7 +94,7 @@
     <div class="hb-states"><button v-for="p in pills" :key="p.id" type="button" class="hb-pill" :class="[p.tone && p.n ? 'hb-pill-' + p.tone : '', k.state === p.id ? 'is-on' : '']" @click="k.state = p.id"><span class="hb-pill-l">{{ t('qf_' + p.id) }}<span class="hb-pill-sep">:</span></span><span class="hb-pill-n">{{ p.n }}</span></button></div>
     <div class="flex items-center gap-2 ml-auto pt-1 sm:pt-0"><tf-sq icon="search" :label="t('search')" :class="k.searching ? 'is-on' : ''" @click="k.searching = !k.searching; k.searching || (k.q = '')"></tf-sq>
       <tf-sq v-if="rest.length" icon="check" :label="t('pick_page')" :class="k.sel.length ? 'is-on' : ''" @click="pickAll"></tf-sq><span class="hb-tb-sep"></span>
-      <button type="button" class="hb-btn-sq hb-sq-main hb-sq-pri" @click="go('library')"><tf-ico n="plus"></tf-ico><span>{{ t('q_add') }}</span></button></div></div>
+      <button type="button" class="hb-btn-sq hb-sq-main hb-sq-pri" @click="go('dubs')"><tf-ico n="plus"></tf-ico><span>{{ t('q_add') }}</span></button></div></div>
     <input v-if="k.searching" v-model="k.q" type="search" class="hb-field w-full" :placeholder="t('search_job')" autofocus></div>
 
   <div v-if="S.settings.intake === false && waiting.length" class="hb-card !border-warn px-4 py-3 flex items-center gap-3 flex-wrap text-sm text-warn-text"><tf-ico n="intake-off" c="w-5 h-5"></tf-ico><span class="flex-1">{{ t('intake_off_note') }}</span></div>
@@ -100,7 +102,7 @@
   <div v-for="j in active" :key="j.id" class="hb-job is-run flex-col xl:flex-row xl:items-center" :class="[j.paused ? 'is-held' : '', S.flash === j.id ? 'hb-flash' : '']" :data-job="j.id" data-run>
     <div class="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 min-w-0">
       <div class="w-full sm:w-40 shrink-0 flex sm:flex-col items-center sm:items-stretch gap-1.5"><div class="flex gap-1.5"><span class="hb-chip font-mono">ID:{{ j.id }}</span><span v-if="j.attempts" class="hb-chip hb-chip-bad" :data-tip-text="t('tip_attempts')">{{ j.attempts }}/3</span></div><div class="hb-job-st" :class="stOf(j)[0]">{{ t(stOf(j)[1]) }}</div></div>
-      <div class="flex-1 min-w-0 space-y-1.5"><button type="button" class="block max-w-full truncate text-left text-sm sm:text-base font-bold text-strong hover:text-accent-text cursor-pointer" @click="open(j)">{{ j.name }}</button><tf-jobline :j="j"></tf-jobline></div></div>
+      <div class="flex-1 min-w-0 space-y-1.5"><button type="button" class="block max-w-full truncate text-left text-sm sm:text-base font-bold text-strong hover:text-accent-text cursor-pointer" @click="open(j)">{{ j.name }}</button><tf-jobline :j="j"></tf-jobline><div v-if="note(j)" class="text-xs break-words" :class="note(j).c">{{ note(j).t }}</div></div></div>
     <div class="w-full xl:w-[30rem] shrink-0 flex flex-col sm:flex-row sm:items-center gap-2.5 pt-2 xl:pt-0 border-t border-line xl:border-0">
       <div class="flex-1 min-w-0 space-y-1.5"><div class="flex items-end justify-between gap-2 flex-wrap"><div class="flex items-center gap-2 min-w-0"><span class="font-mono font-bold" :class="j.paused ? 'text-warn-text' : 'text-ok-text'">{{ live(j).p.toFixed(1) }}%</span><span v-if="j.step" class="hb-chip hb-chip-accent max-w-[15rem]"><span class="truncate">{{ j.step }}</span></span></div>
         <div class="flex items-center gap-1.5"><span class="hb-chip font-mono">{{ dur(live(j).el) }}</span><span v-if="j.eta" class="hb-chip hb-badge-warn !border-transparent font-mono">ETA: {{ dur(live(j).eta) }}</span></div></div>
@@ -118,20 +120,31 @@
         <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 flex-1 min-w-0"><div class="w-full sm:w-40 shrink-0 flex sm:flex-col items-center sm:items-stretch gap-1.5"><div class="flex gap-1.5"><span class="hb-chip font-mono">ID:{{ j.id }}</span><span v-if="j.no" class="hb-chip hb-chip-accent font-mono">#{{ j.no }}</span><span v-if="j.attempts" class="hb-chip hb-chip-bad" :data-tip-text="t('tip_attempts')">{{ j.attempts }}/3</span></div><div class="hb-job-st" :class="stOf(j)[0]">{{ t(stOf(j)[1]) }}</div></div>
           <div class="flex-1 min-w-0 space-y-1.5"><button type="button" class="block max-w-full truncate text-left text-sm sm:text-base font-bold text-ink hover:text-accent-text cursor-pointer" @click="open(j)">{{ j.name }}</button><tf-jobline :j="j"></tf-jobline><div v-if="note(j)" class="text-xs break-words" :class="note(j).c">{{ note(j).t }}</div></div></div></div>
       <div class="flex flex-wrap items-center justify-end gap-1.5 shrink-0"><tf-sq icon="info" :label="t('act_detail')" class="text-accent-text" size="w-5 h-5" @click="open(j)"></tf-sq>
-        <template v-if="j.no"><tf-sq v-for="m in (S.narrow ? [['up', 'arrow-up-thin'], ['down', 'arrow-down-thin']] : [['top', 'chevron-double-up'], ['up', 'arrow-up-thin'], ['down', 'arrow-down-thin'], ['bottom', 'chevron-double-down']])" :key="m[0]" :icon="m[1]" :label="t('mv_' + m[0])" :disabled="busy" @click="act([j.id], m[0])"></tf-sq></template>
+        <div v-if="j.no" class="relative"><tf-sq icon="sort" :label="t('mv_place')" :class="place === j.id ? 'is-on' : ''" :disabled="busy" @click="place = place === j.id ? '' : j.id" data-place-btn></tf-sq><tf-place v-if="place === j.id" :running="active.length" :one="true" :up="i > rest.length - 3 && rest.length > 3" @pick="m => act([j.id], m)" @close="place = ''"></tf-place></div>
         <tf-sq v-if="j.status === 'WAITING' && !S.narrow" icon="pause" :label="t('act_postpone')" :disabled="busy" @click="act([j.id], 'pause')"></tf-sq>
         <tf-sq v-if="j.status !== 'WAITING'" icon="refresh" :label="t('act_requeue')" class="text-ok-line" :disabled="busy" @click="act([j.id], 'requeue')"></tf-sq>
         <tf-sq icon="trash" :label="t('act_delete')" :armed="'del' + j.id" :question="t('q_delete')" class="text-bad-line" :disabled="busy" @click="act([j.id], 'delete', 'del' + j.id)"></tf-sq></div>
     </div>
   </div>
-  <tf-state v-if="loaded && !jobs.length" icon="list" :title="t('q_empty')" :text="t('q_empty_text')"><button type="button" class="hb-btn hb-btn-pri" @click="go('library')"><tf-ico n="film"></tf-ico>{{ t('tab_library') }}</button></tf-state>
+  <tf-state v-if="loaded && !jobs.length" icon="list" :title="t('q_empty')" :text="t('q_empty_text')"><div class="flex justify-center gap-2 flex-wrap"><button type="button" class="hb-btn hb-btn-pri" @click="go('dubs')"><tf-ico n="audio"></tf-ico>{{ t('tab_dubs') }}</button><button type="button" class="hb-btn hb-btn-sec" @click="go('library')"><tf-ico n="film"></tf-ico>{{ t('tab_library') }}</button></div></tf-state>
   <tf-state v-else-if="loaded && !view.length" icon="search" :title="t('nothing_filter')" text=""></tf-state>
   <div v-if="k.sel.length" class="h-24"></div>
   <div v-if="k.sel.length" class="hb-dock"><b class="text-strong text-sm">{{ tn('selected', k.sel.length) }}</b><span class="hb-tb-sep"></span>
-    <tf-sq v-if="some('WAITING', 'PAUSED')" icon="chevron-double-up" :label="t('mv_top')" @click="act(k.sel, 'top')"></tf-sq><tf-sq v-if="some('WAITING', 'PAUSED')" icon="chevron-double-down" :label="t('mv_bottom')" @click="act(k.sel, 'bottom')"></tf-sq>
+    <div v-if="some('WAITING', 'PAUSED')" class="relative"><tf-sq icon="sort" :label="t('mv_place')" :class="place === 'sel' ? 'is-on' : ''" @click="place = place === 'sel' ? '' : 'sel'" data-place-sel></tf-sq><tf-place v-if="place === 'sel'" :running="active.length" up @pick="m => act(k.sel, m)" @close="place = ''"></tf-place></div>
     <tf-sq v-if="some('WAITING')" icon="pause" :label="t('act_postpone')" @click="act(k.sel, 'pause')"></tf-sq><tf-sq v-if="some('PAUSED', 'ERROR', 'CANCELLED')" icon="refresh" :label="t('act_requeue')" class="text-ok-line" @click="act(k.sel, 'requeue')"></tf-sq>
     <tf-sq icon="trash" :label="t('act_delete')" armed="delsel" :question="tn('q_delete_n', k.sel.length)" class="hb-sq-danger" @click="act(k.sel, 'delete', 'delsel')"></tf-sq><tf-sq icon="x" :label="t('unselect')" @click="k.sel = []"></tf-sq></div>
 </div>`,
+  };
+
+  // place in the queue: one menu instead of arrows, as in HB Cluster; on a phone also one step up or down, because nothing is dragged there
+  TF.parts['tf-place'] = {
+    props: { running: Number, up: Boolean, one: Boolean },
+    emits: ['pick', 'close'],
+    computed: { rows() { return [['now', 'play'], ['top', 'chevron-double-up'], ['bottom', 'chevron-double-down'], ...(this.one && this.S.narrow ? [['up', 'arrow-up-thin'], ['down', 'arrow-down-thin']] : [])]; } },
+    mounted() { this.off = e => { if (e.type === 'keydown' ? e.key === 'Escape' : !this.$el.parentElement.contains(e.target)) this.$emit('close'); }; document.addEventListener('pointerdown', this.off); document.addEventListener('keydown', this.off); },
+    beforeUnmount() { document.removeEventListener('pointerdown', this.off); document.removeEventListener('keydown', this.off); },
+    template: `<div class="hb-menu hb-place" :class="up ? 'is-up' : ''" role="menu" data-place><div class="hb-eyebrow px-3 pt-1 pb-1.5">{{ t('mv_place') }}</div>
+      <button v-for="r in rows" :key="r[0]" type="button" role="menuitem" class="hb-menu-item !items-start" @click="$emit('pick', r[0])" :data-place-to="r[0]"><tf-ico :n="r[1]" class="text-accent-text mt-0.5"></tf-ico><span class="min-w-0"><b class="block text-ink">{{ t('mv_' + r[0]) }}</b><span v-if="!['up', 'down'].includes(r[0])" class="block text-xs font-normal text-mute leading-snug">{{ t('mv_' + r[0] + '_d' + (r[0] === 'now' && !running ? '0' : '')) }}</span></span></button></div>`,
   };
 
   // line under the name of a job: where it lies, what will be done, where the result goes
@@ -139,6 +152,7 @@
     props: { j: Object, done: Boolean },
     template: `<div class="space-y-1.5"><div v-if="j.folder" class="text-xs text-mute flex items-center gap-1.5 min-w-0"><tf-ico n="film" c="w-3.5 h-3.5"></tf-ico><span class="truncate">{{ j.folder }}</span></div>
       <div class="flex flex-wrap gap-1.5"><span v-for="x in j.fixes" :key="x" class="hb-chip hb-chip-accent">{{ t('job_' + x) }}</span><span class="hb-chip font-mono">{{ size(j.size_before) }}</span><span class="hb-chip" :class="j.in_place ? 'hb-chip-warn' : ''">{{ t(j.in_place ? 'res_over_s' : 'res_new_s') }}</span><span v-if="j.confirmed" class="hb-dev is-info" :data-tip-text="t('tip_confirmed')">{{ t('confirmed') }}</span></div>
-      <tf-found v-if="!done" :f="j.found" :only="j.fixes"></tf-found></div>`,
+      <template v-if="j.kind === 'dub'"><div v-if="j.found.dub" class="text-xs text-soft flex items-start gap-1.5 min-w-0"><tf-ico n="plus" c="w-3 h-3" class="text-accent-text mt-0.5"></tf-ico><span class="break-words min-w-0">{{ j.found.dub }}</span></div><tf-dub-tracks v-if="!done && j.found.audio" :f="j.found"></tf-dub-tracks></template>
+      <tf-found v-else-if="!done" :f="j.found" :only="j.fixes"></tf-found></div>`,
   };
 })();
