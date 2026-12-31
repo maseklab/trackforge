@@ -7,7 +7,8 @@ C  finished films: scan, repair into a copy and in place, fallback tracks that l
 D  what goes wrong: damaged silence, cancellation, command line
 E  0.35.0-dev.8: the film is read once, progress, unfinished files are not .mkv, silence in the placement of the channels
 F  0.35.0-dev.12: HB Cluster repairs the start of the audio in its workers, which have no numpy – the core from a .zip, numpy
-   forbidden, only FFmpeg, FFprobe and mkvmerge; the result must be the same as with numpy"""
+   forbidden, only FFmpeg, FFprobe and mkvmerge; the result must be the same as with numpy
+G  0.36.0-dev.1: the result into a given file, late originals with nothing left to do"""
 import hashlib
 import json
 import os
@@ -410,6 +411,24 @@ def main():
             and os.path.exists(f) and sha(f) == before and not [x for x in os.listdir(outd) if x.endswith(".part")], f"{r} {os.listdir(outd)}")
     c.check("F4 check_lost=False leaves the search out, otherwise it is done as before", r1.status == "nothing" and r2.status == "fixed"
             and found == [1] and r2.fixed[0]["lost"], f"{r1} {r2} {found}")
+
+    # --- G
+    film, res, ev = m("library_dts.mkv"), os.path.join(outd, "given.mkv"), []
+    g = gap.scan_file(Ctx(), film)
+    c.check("G1 a late DTS without an AC-3 of its language is something to do", len(g.gaps) == 1 and g.settled == [] and g.to_dict()["settled"] == [], str(g))
+    r = gap.fix_file(Ctx(on_event=ev.append), film, out=res)
+    c.check("G2 the result goes into the given file, the unfinished file was announced", r.status == "fixed" and r.out_path == res and os.path.exists(res)
+            and [e["path"].endswith(".part") and not os.path.exists(e["path"]) for e in ev if e["code"] == "file.part"] == [True], f"{r} {ev}")
+    twice = os.path.join(outd, "two_originals.mkv")
+    again = str(next(s.mkv_id for s in gap.starts(Ctx(), film) if s.codec == "dts"))
+    rc = subprocess.run(["mkvmerge", "-q", "-o", twice, film, "--no-video", "--audio-tracks", again, "--no-global-tags", film], stdout=subprocess.DEVNULL).returncode
+    if rc > 1:                                           # 1 = a warning
+        raise RuntimeError(f"mkvmerge {rc}")
+    r2 = gap.fix_file(Ctx(), twice, out=os.path.join(outd, "two_fixed.mkv"))
+    c.check("G4 two late originals of one language: both stay, one AC-3 is added", r2.status == "fixed" and r2.added == 1 and len(r2.kept) == 2
+            and sorted(x["ac3_added"] for x in r2.kept) == [False, True], str(r2))
+    g = gap.scan_file(Ctx(), res)
+    c.check("G3 with the added AC-3 the late DTS is settled: nothing left to do", [x.idx for x in g.gaps] == g.settled and len(g.settled) == 1, str(g))
     return c.done()
 
 

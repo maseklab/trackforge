@@ -253,6 +253,20 @@ def main():
     c.check("K3 progress of the merge only grows, to the end; the unfinished film is not .mkv", r["totals"]["merged"] == 2 and seen == sorted(seen)
             and seen[-1] == 1.0 and len(seen) >= 6 and len(sc.outs) == 2 and all(x.endswith(".part") for x in sc.outs), f"{seen} {sc.outs}")
 
+    # --- a pair that begins late (0.36.0-dev.1): FFprobe reads only the first 5 s, the kind of the DTS is not seen there -----
+    lt = os.path.join(work, "late")
+    os.makedirs(lt)
+    film = os.path.join(lt, "late.mkv")
+    subprocess.run(["mkvmerge", "-q", "-o", film, "--sync", "1:8000", "--sync", "2:8000", os.path.join(src, "pair_h264.mkv")], check=True)
+    f = dts.scan_file(Ctx(), film)
+    c.check("L1 DTS-HD that begins 8 s late is recognised, the pair is found", len(f.pairs) == 1 and f.pairs[0].hd.profile == "DTS-HD MA" and f.pairs[0].core.profile == "DTS", str(f))
+    out, ev = os.path.join(lt, "elsewhere.mkv"), []
+    r = dts.merge_file(Ctx(on_event=ev.append), film, out=out)
+    c.check("L2 merged into the given file, the unfinished file was announced", r.status == "merged" and r.out_path == out and os.path.exists(out)
+            and [e["path"].endswith(".part") and not os.path.exists(e["path"]) for e in ev if e["code"] == "file.part"] == [True], f"{r} {ev}")
+    r = dts.merge_file(Ctx(), film, out=out)
+    c.check("L3 the given file exists already: refused, nothing written", (r.status, r.reason) == ("refused", "output_exists") and sorted(os.listdir(lt)) == ["elsewhere.mkv", "late.mkv"], str(r))
+
     # --- command line ------------------------------------------------------------------------------------------------
     cl = os.path.join(work, "cli")
     os.makedirs(cl, exist_ok=True)

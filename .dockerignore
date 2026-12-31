@@ -1,0 +1,19 @@
+# Only what the image needs; everything else (tests, desktop app, media, notes) stays out also when built from a working copy
+*
+!VERSION
+!LICENSE
+!THIRD-PARTY-NOTICES.md
+!CHANGELOG.md
+!requirements.txt
+!requirements-web.txt
+!package.json
+!package-lock.json
+!tailwind.config.js
+!scripts/build_web.js
+!docker/entrypoint.sh
+!trackforge_core
+!trackforge_web
+!web
+web/vendor
+**/__pycache__
+**/*.pyc

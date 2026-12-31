@@ -1,0 +1,297 @@
+"""The server: pages and their API. A request never waits for a film or a network drive; long work has its own threads and
+processes (library.py, jobs.py)."""
+import time
+from contextlib import asynccontextmanager
+from typing import List, Optional
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config, db, jobs, library, live, logs, settings, signin, storage, texts, tools
+
+STARTED = time.time()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    start()
+    try:
+        yield
+    finally:
+        stop()
+
+
+def start():
+    db.init()
+    settings.load()
+    logs.start()
+    signin.start()
+    logs.say("log_start", config.VERSION)
+    storage.start()
+    tools.start()
+    jobs.QUEUE.start()
+
+
+def stop():
+    logs.say("log_stop")
+    library.CHECK.stop()
+    jobs.QUEUE.stop()
+    storage.stop()
+    signin.stop()
+    logs.wait_written(2.0)
+    db.close()
+
+
+app = FastAPI(title="TrackForge", version=config.VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.middleware("http")(signin.middleware)
+app.include_router(signin.router)
+
+
+@app.middleware("http")
+async def headers(request: Request, call_next):
+    r = await call_next(request)
+    r.headers.setdefault("X-Content-Type-Options", "nosniff")
+    r.headers.setdefault("Referrer-Policy", "same-origin")
+    r.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    if request.url.path.startswith("/api/"):
+        r.headers.setdefault("Cache-Control", "no-store")
+    elif request.url.path.startswith("/static/"):
+        r.headers.setdefault("Cache-Control", "no-cache")
+    return r
+
+
+# --- pages ------------------------------------------------------------------------------------------
+@app.get("/", response_class=HTMLResponse)
+def index():
+    html = (config.WEB / "index.html").read_text(encoding="utf-8")
+    html = html.replace("__V__", config.VERSION).replace("__THEME__", settings.get("theme")).replace("__LANG__", texts.current)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return JSONResponse({"name": "TrackForge", "short_name": "TrackForge", "start_url": "/", "display": "standalone", "background_color": "#090d16",
+                         "theme_color": "#020617", "icons": [{"src": "/static/icons/trackforge.svg", "sizes": "any", "type": "image/svg+xml"}]},
+                        media_type="application/manifest+json")
+
+
+@app.get("/favicon.ico")
+@app.get("/favicon.svg")
+def favicon():
+    return FileResponse(config.WEB / "icons" / "trackforge.svg", media_type="image/svg+xml")
+
+
+app.mount("/static", StaticFiles(directory=config.WEB), name="static")
+
+
+# --- state ------------------------------------------------------------------------------------------
+_cache = {}
+
+
+def _counts():
+    """Counts change only with the library or the queue; the pages ask every other second."""
+    r = live.revs()
+    key = (r["library"], r["queue"], r["done"])
+    if _cache.get("key") != key:
+        _cache.update(key=key, value={"library": library.counts(), "jobs": jobs.numbers()})
+    return _cache["value"]
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "version": config.VERSION}
+
+
+@app.get("/api/state")
+def state(request: Request):
+    c = _counts()
+    return {"version": config.VERSION, "now": time.time(), "started": STARTED, "revs": live.revs(), "settings": settings.all_values(),
+            "library": c["library"], "jobs": c["jobs"], "check": library.CHECK.view, "tools": tools.describe(), "storage": storage.view(),
+            "log_last": logs.last(), "security": signin.SEC.summary(request), "session": bool(signin.SEC.session_for(request)) if signin.SEC.enabled else False,
+            "frozen": sum(1 for v in live.jobs.values() if v.get("paused"))}
+
+
+@app.get("/api/stats")
+def stats():
+    c = _counts()
+    j, st = c["jobs"], c["library"]["states"]
+    return {"version": config.VERSION, "running": j["RUNNING"], "waiting": j["WAITING"], "completed": j["COMPLETED"], "errors": j["ERROR"],
+            "to_fix": st["fix"], "to_check": st["check"], "films": st["all"]}
+
+
+class SettingsData(BaseModel):
+    values: dict = {}
+
+
+@app.post("/api/settings")
+def save_settings(data: SettingsData):
+    done = settings.change(data.values)
+    if done:
+        live.bump("settings")
+        if "lang" in done:
+            live.bump("queue", "library", "done")
+        if "intake" in done:
+            logs.say("log_intake_on" if done["intake"] else "log_intake_off", src="job")
+        jobs.QUEUE.wake()
+    return {"ok": True, "changed": done, "settings": settings.all_values()}
+
+
+@app.post("/api/tools/retry")
+def tools_retry():
+    return {"ok": tools.retry()}
+
+
+# --- library ----------------------------------------------------------------------------------------
+@app.get("/api/library")
+def library_page(state: str = "all", q: str = "", folder: str = "", find: str = "", sort: str = "name", desc: bool = False, offset: int = 0,
+                 limit: int = 100):
+    return library.page(state, q, folder, find, sort, desc, offset, limit)
+
+
+@app.get("/api/library/ids")
+def library_ids(state: str = "all", q: str = "", folder: str = "", find: str = ""):
+    return {"ids": library.ids(state, q, folder, find)}
+
+
+class CheckData(BaseModel):
+    folders: Optional[List[str]] = None
+    again: bool = False
+    films: Optional[List[int]] = None
+
+
+@app.post("/api/library/check")
+def library_check(data: CheckData):
+    if not tools.ready.is_set():
+        raise HTTPException(status_code=409, detail="tools_missing")
+    if not library.CHECK.start(data.folders, data.again, data.films):
+        raise HTTPException(status_code=409, detail="check_running")
+    return {"ok": True}
+
+
+@app.post("/api/library/stop")
+def library_stop():
+    library.CHECK.stop()
+    return {"ok": True}
+
+
+class QueueData(BaseModel):
+    films: List[int] = []
+    in_place: Optional[bool] = None
+    fixes: Optional[List[str]] = None
+    confirm: bool = False
+
+
+@app.post("/api/library/queue")
+def library_queue(data: QueueData):
+    added, skipped = jobs.add(data.films, data.in_place, data.fixes, data.confirm)
+    return {"ok": bool(added), "added": len(added), "jobs": added[:50], "skipped": skipped}
+
+
+class FilmsData(BaseModel):
+    films: List[int] = []
+
+
+@app.post("/api/library/leave")
+def library_leave(data: FilmsData):
+    return {"ok": True, "changed": jobs.leave(data.films)}
+
+
+@app.get("/api/library/{film_id}")
+def library_film(film_id: int):
+    d = library.detail(film_id)
+    if d is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    return d
+
+
+# --- jobs -------------------------------------------------------------------------------------------
+@app.get("/api/queue")
+def queue():
+    return {"rev": live.revs()["queue"], "jobs": jobs.queue_view()}
+
+
+@app.get("/api/done")
+def done(q: str = "", sort: str = "finished", desc: bool = True, offset: int = 0, limit: int = 100):
+    return jobs.done_view(q, sort, desc, offset, limit)
+
+
+class ActionData(BaseModel):
+    ids: List[int] = []
+    action: str = ""
+
+
+ACTIONS = ("cancel", "freeze", "unfreeze", "pause", "requeue", "delete", "top", "up", "down", "bottom")
+
+
+@app.post("/api/jobs/action")
+def job_action(data: ActionData):
+    if data.action not in ACTIONS:
+        raise HTTPException(status_code=400, detail="unknown_action")
+    return {"ok": True, "changed": jobs.act(data.ids, data.action)}
+
+
+class OrderData(BaseModel):
+    ids: List[int] = []
+
+
+@app.post("/api/jobs/order")
+def job_order(data: OrderData):
+    return {"ok": True, "changed": jobs.reorder(data.ids)}
+
+
+@app.get("/api/jobs/{job_id}")
+def job(job_id: int):
+    d = jobs.one(job_id)
+    if d is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    return d
+
+
+class JobData(BaseModel):
+    in_place: Optional[bool] = None
+    fixes: Optional[List[str]] = None
+
+
+@app.post("/api/jobs/{job_id}")
+def job_change(job_id: int, data: JobData):
+    if not jobs.change(job_id, data.in_place, data.fixes):
+        raise HTTPException(status_code=409, detail="job_running")
+    return {"ok": True, "job": jobs.one(job_id)}
+
+
+@app.delete("/api/done")
+def done_clear():
+    from .db import Job, write
+    with write() as s:
+        n = s.query(Job).filter(Job.status == "COMPLETED").delete()
+    live.bump("done")
+    logs.say("log_done_cleared", n, src="job")
+    return {"ok": True, "removed": n}
+
+
+# --- log --------------------------------------------------------------------------------------------
+@app.get("/api/logs")
+def log_tail(after: int = 0):
+    return {"last": logs.last(), "rows": logs.tail(after)}
+
+
+@app.get("/api/logs/history")
+def log_history(days: int = 1, job: int = 0):
+    rows = logs.history(max(1, min(logs.KEEP_DAYS, days)), job)
+    return {"rows": rows[-20000:]}
+
+
+@app.get("/api/logs/download")
+def log_download(days: int = 30):
+    rows = logs.history(max(1, min(logs.KEEP_DAYS, days)))
+    text = "\n".join(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['ts']))} [{r['level']}] {r['msg']}" for r in rows)
+    return PlainTextResponse(text + "\n", headers={"Content-Disposition": 'attachment; filename="trackforge-log.txt"'})
+
+
+@app.delete("/api/logs")
+def log_clear():
+    logs.clear()
+    logs.say("log_cleared")
+    return {"ok": True}

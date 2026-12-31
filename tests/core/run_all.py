@@ -1,4 +1,4 @@
-"""Runs all tests of the core (t01–t09, t13–t15, t17–t19, t21, t23) and the regression of the desktop app on the synthetic set.
+"""Runs all tests of the core (t01–t09, t13–t15, t17–t19, t21, t23), of the web application (t25–t29) and the regression of the desktop app on the synthetic set.
 
   python tests/core/run_all.py --work <folder> [--ref legacy_0.35.0-dev.1.py] [--dts-sample sample.dts] [--only t01,t03]
                                 [--tools set|path]
@@ -23,6 +23,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_probe", "t05_dts", "t06_gui_smoke",
          "t07_measure", "t08_control", "t09_fallback", "t13_toolset", "t14_mux", "t15_clean", "t17_gap", "t18_added", "t19_repair", "t21_subs", "t23_release"]
+WEB = ["t25_server", "t26_queue", "t27_results", "t28_browser", "t29_look"]          # tests/web, the web application
+
+
+def web_missing(test):
+    """Why a test of the web application cannot run here, or ""."""
+    from importlib.util import find_spec
+    need = [] if test == "t29_look" else ["fastapi", "uvicorn", "sqlalchemy"] + (["playwright"] if test == "t28_browser" else [])
+    gone = [m for m in need if find_spec(m) is None]
+    if gone:
+        return "not installed: " + ", ".join(gone) + " (requirements-web.txt, tests/web/requirements.txt)"
+    if test == "t28_browser" and not os.path.exists(os.path.join(REPO, "web", "vendor", "vue.js")):
+        return "web/vendor is not built (npm ci && npm run build)"
+    return ""
 
 
 def annotate(test, fails):
@@ -60,6 +73,7 @@ def main():
     ap.add_argument("--dts-sample")
     ap.add_argument("--only", help="comma separated prefixes, e.g. t01,t05")
     ap.add_argument("--tools", choices=("set", "path"), default="set")
+    ap.add_argument("--shots", help="folder for the pictures of the pages (t28)")
     a = ap.parse_args()
     os.makedirs(a.work, exist_ok=True)
     try:
@@ -72,11 +86,18 @@ def main():
     only = [x.strip() for x in a.only.split(",")] if a.only else None
     extra = ["--work", a.work] + (["--ref", a.ref] if a.ref else []) + (["--dts-sample", a.dts_sample] if a.dts_sample else [])
     total_fail = 0
-    for t in TESTS:
+    for t in TESTS + WEB:
         if only and not any(t.startswith(o) for o in only):
             continue
+        why = web_missing(t) if t in WEB else ""
+        if why:
+            lines.append(f"{t} rc=0 OK=0 FAIL=0 SKIP=1 t=0s | {why}")
+            print(lines[-1], flush=True)
+            continue
         t0 = time.time()
-        r = subprocess.run([sys.executable, os.path.join(HERE, t + ".py")] + extra, capture_output=True, text=True,
+        script = os.path.join(REPO, "tests", "web" if t in WEB else "core", t + ".py")
+        more = ["--shots", a.shots] if a.shots and t == "t28_browser" else []
+        r = subprocess.run([sys.executable, script] + extra + more, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")
         out = r.stdout + r.stderr
         with open(os.path.join(a.work, t + ".txt"), "w", encoding="utf-8") as fh:

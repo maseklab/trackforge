@@ -92,11 +92,11 @@ def output_path(path, suffix=".dts_slouceno"):
     return stem + suffix + (ext or ".mkv")
 
 
-def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_MAX, pairs=None, accept_shifted=False):
+def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_MAX, pairs=None, accept_shifted=False, out=None):
     """Proof → mkvmerge without the separate core(s) → full check → new file or replaced original.
     accept_shifted: False = a file with a shifted core waits (status "waiting", nothing written), True = remove every
-    shifted core, a list of proposals = only these (what the user confirmed). Returns MergeResult (never raises
-    except Cancelled)."""
+    shifted core, a list of proposals = only these (what the user confirmed). out: where the result goes (None = next to
+    the film by suffix, or in place). Returns MergeResult (never raises except Cancelled)."""
     t0 = time.time()
     res = MergeResult(path=path, in_place=in_place)
     tmpdir = None
@@ -116,7 +116,7 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
         res.pairs = [asdict(p) for p in pairs]
         if not ffmpeg_has_bsf(ctx, "dca_core"):
             raise DtsError("ffmpeg_without_dca_core")
-        out_final = path if in_place else output_path(path, suffix)
+        out_final = path if in_place else out or output_path(path, suffix)
         if not in_place and os.path.exists(out_final):
             raise DtsError("output_exists", out_final)
         folder = os.path.dirname(os.path.abspath(path))
@@ -184,6 +184,7 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
             raise DtsError("track_map_failed", f"mkvmerge {len(a_ids)} audio, ffprobe {len(a_idx)}")
         id_of = dict(zip(a_idx, a_ids))
         tmp_mkv = part_path(folder, "dts")
+        ctx.emit("file.part", path=tmp_mkv)
         cmd = [ctx.tools.mkvmerge, "-o", tmp_mkv, "--audio-tracks", "!" + ",".join(str(id_of[i]) for i in core_idx)]
         for p in pairs:
             if p.core.default and not p.hd.default:

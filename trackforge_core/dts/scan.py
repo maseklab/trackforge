@@ -5,7 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ..context import Cancelled
-from ..probe import normalize_lang, safe_float
+from ..probe import FAR, no_profile, normalize_lang, safe_float
 from .model import CORE_PROFILES, MEDIA_EXT, DtsPair, DtsTrack, FileScan
 
 
@@ -116,6 +116,10 @@ def scan_file(ctx, path):
             fs.error = (err.decode("utf-8", "ignore").strip() or f"ffprobe {rc}")[-300:]
             return fs
         d = json.loads(out.decode("utf-8", "ignore") or "{}")
+        if any(no_profile(x) for x in d.get("streams", [])):
+            rc, out, err = ctx.run_raw([cmd[0], *FAR, *cmd[1:]], timeout=PROBE_TIMEOUT)
+            if rc == 0:
+                d = json.loads(out.decode("utf-8", "ignore") or "{}")
         fs.duration = safe_float(d.get("format", {}).get("duration"), 0.0)
         fs.pairs, fs.truehd_ac3 = find_pairs(d.get("streams", []), fs.duration)
     except Cancelled:

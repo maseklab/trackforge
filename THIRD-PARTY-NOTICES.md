@@ -42,3 +42,18 @@ source code (`tf-tools-…-sources.tar`).
 | [SciPy](https://scipy.org/) – only for the tests | BSD-3-Clause |
 
 Their own dependencies are installed by `pip` from PyPI under their respective licenses.
+
+## Docker image
+
+The image `ghcr.io/maseklab/trackforge` is based on Debian (`python:3.12-slim-bookworm`) and contains the unmodified [tool set](#tool-sets)
+of its version, including `LICENSES.md`; the source code is in the release of the same set. It also contains
+[tini](https://github.com/krallin/tini) (MIT) from Debian and these libraries:
+
+| Library | License |
+|---|---|
+| [FastAPI](https://fastapi.tiangolo.com/), [Pydantic](https://docs.pydantic.dev/), [SQLAlchemy](https://www.sqlalchemy.org/) | MIT |
+| [Uvicorn](https://www.uvicorn.org/), [py_webauthn](https://github.com/duo-labs/py_webauthn) (passkeys) | BSD-3-Clause |
+| [Vue.js](https://vuejs.org/), [SortableJS](https://sortablejs.github.io/Sortable/) | MIT |
+| [Tailwind CSS](https://tailwindcss.com/) (build-time, generated CSS) | MIT |
+| [Heroicons](https://heroicons.com/) and [Tabler Icons](https://tabler.io/icons) | MIT |
+| [Inter](https://rsms.me/inter/), [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (fonts; licenses in `web/vendor/fonts`) | SIL OFL 1.1 |

@@ -39,6 +39,16 @@ RE_COMM_TITLE = re.compile(r'(?i)\b(commentary|koment[aá][rř])\b')
 RE_COMM_SUB_TITLE = re.compile(r'(?i)(commentary|koment[aá][rř])')
 
 
+# FFprobe reads only the start of a file (5 MB or 5 s). A track that begins later comes back as plain "dts" or "eac3" without its
+# profile, so DTS-HD MA or Atmos would not be recognised; such a file is read once more and further.
+FAR = ("-probesize", "256M", "-analyzeduration", "90M")
+
+
+def no_profile(stream):
+    """Is the kind of a DTS track missing?"""
+    return stream.get("codec_name") == "dts" and str(stream.get("profile") or "unknown").lower() == "unknown"
+
+
 def safe_float(val, default=0.0):
     try:
         if val is None:

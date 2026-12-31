@@ -310,7 +310,8 @@ Začátek je čas **prvního paketu**; `start_time` z FFprobe u takové stopy hl
 | `keep` | DTS, DTS-HD, TrueHD, Atmos | stopa zůstane i s dírou, přidá se AC-3 640 kb/s od nuly, když jazyk AC-3 nemá |
 
 `gap scan`: `totals` (`files`, `with_gap`, `with_lost`, `errors`), `files[]`: `path`, `size`, `error`, `gaps[]` (`idx`, `lang`,
-`codec`, `profile`, `channels`, `title`, `first_ms`, `method`) a `lost[]` – AC-3 vyrobené do 0.35.0-dev.5 ze stopy s dírou:
+`codec`, `profile`, `channels`, `title`, `first_ms`, `method`), `settled[]` (od 0.36.0: `idx` pozdních stop DTS, TrueHD a Atmos, vedle
+kterých je AC-3 stejného jazyka, není co dělat) a `lost[]` – AC-3 vyrobené do 0.35.0-dev.5 ze stopy s dírou:
 hraje o `shift_ms` dřív (`source` = stopa, ze které vzniklo, `places` = shoda po posunutí / tak, jak je).
 `gap fix`: `totals` a `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
 `in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. Než se výsledek uloží na místo, porovná se zbytek souboru paket po paketu.

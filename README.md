@@ -96,6 +96,7 @@ FFmpeg and MKVToolNix can be used instead (Settings tab).
 
 - **[MKV tags](docs/tags.md)** – the global tags TrackForge writes and keeps (shared with HB Cluster and a future library overview).
 - **[Core & command line](docs/core.md)** – `trackforge_core`: commands, JSON fields, result codes.
+- **[Web application (Docker)](docs/web.md)** – development version: finds and repairs problems of finished films in your library.
 - **[Changelog](CHANGELOG.md)**
 
 ## Privacy

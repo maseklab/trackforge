@@ -1,0 +1,8 @@
+# Web application (trackforge_web), installed into the image
+-r requirements.txt
+fastapi>=0.110.0
+opentelemetry-api<1.46  # FastAPI 0.165 + opentelemetry-api 1.46.0: every request fails with 500; remove after a fix of FastAPI
+uvicorn>=0.27.0
+sqlalchemy>=2.0.0
+pydantic>=2.5.0
+webauthn>=2.2,<3

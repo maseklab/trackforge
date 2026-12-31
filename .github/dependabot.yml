@@ -13,15 +13,53 @@ updates:
       actions:
         patterns: ["*"]
 
-  # Python libraries of the program (requirements.txt) and of the tests (tests/requirements.txt)
+  # Python libraries of the program (requirements.txt, requirements-web.txt) and of the tests
   - package-ecosystem: "pip"
     directories:
       - "/"
       - "/tests"
+      - "/tests/web"
     target-branch: "dev"
+    # The minimums stay as low as they work (Python 3.10 has no newer NumPy than 2.2); a pull request comes only when a new version
+    # does not fit the range any more
+    versioning-strategy: "increase-if-necessary"
     schedule:
       interval: "weekly"
       day: "monday"
     groups:
       python:
         patterns: ["*"]
+    ignore:
+      # Kept back on purpose in requirements-web.txt, the reason is next to it
+      - dependency-name: "opentelemetry-api"
+      - dependency-name: "webauthn"
+        update-types: ["version-update:semver-major"]
+
+  # Libraries of the pages (package.json)
+  - package-ecosystem: "npm"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      web:
+        patterns: ["*"]
+    ignore:
+      # Tailwind CSS 4 and Vue 4 are big changes; moving to them is a separate piece of work
+      - dependency-name: "tailwindcss"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vue"
+        update-types: ["version-update:semver-major"]
+
+  # Base images (Dockerfile)
+  - package-ecosystem: "docker"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    ignore:
+      # A newer Python or Node.js is a step of its own, with all tests
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

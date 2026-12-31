@@ -131,6 +131,9 @@ def main() -> int:
         subprocess.run([sys.executable, str(ROOT / "scripts" / "bump_version.py"), ver], cwd=ROOT, check=True)
         badges.write_all(ver)
         (ROOT / "CHANGELOG.md").write_bytes(changelog)
+        # vrstva s balíčky Debianu se obnoví jen při vydání (opravy zranitelností); dev verze ji berou z mezipaměti
+        image = ROOT / "Dockerfile"
+        image.write_bytes(re.sub(rb"(ARG DEBIAN_REFRESH=)[0-9-]+", rb"\g<1>" + a.date.encode(), image.read_bytes()))
         subprocess.run([sys.executable, str(ROOT / "scripts" / "bump_version.py"), "--check"], cwd=ROOT, check=True)
 
     def commit():

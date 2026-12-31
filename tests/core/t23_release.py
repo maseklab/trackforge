@@ -10,7 +10,7 @@ from tfcheck import REPO, Checker, args
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com",
            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, PYTHONIOENCODING="utf-8")
-PARTS = (".gitattributes", "CHANGELOG.md", "README.md", "README.cs.md", "VERSION", "docs", "legacy", "scripts", "trackforge_core")
+PARTS = ("Dockerfile", ".gitattributes", "CHANGELOG.md", "README.md", "README.cs.md", "VERSION", "docs", "legacy", "scripts", "trackforge_core")
 
 
 def main():
@@ -65,7 +65,7 @@ def main():
     git("commit", "-m", "Development")
     git("remote", "add", "origin", hub)
     git("push", "-q", "origin", "main", "dev")
-    for p in ("CHANGELOG.md", "VERSION", "legacy/TrackForge.py", "scripts/release.py", "trackforge_core/__init__.py"):
+    for p in ("CHANGELOG.md", "Dockerfile", "VERSION", "legacy/TrackForge.py", "scripts/release.py", "trackforge_core/__init__.py"):
         os.remove(os.path.join(tree, p))
     git("checkout", "--", ".")
     start = git("rev-parse", "dev"), git("rev-parse", "main")
@@ -95,6 +95,7 @@ def main():
     c.check("B2 main has one commit more with the whole content of dev", git("rev-list", "--count", "main") == "2" and git("log", "-1", "--format=%s", "main") == f"TrackForge v{ver}"
             and git("rev-parse", "main^{tree}") == git("rev-parse", "dev^{tree}") == git("rev-parse", f"v{ver}^{{tree}}") and "old.txt" not in git("ls-tree", "--name-only", "main"))
     c.check("B3 dev knows about main, nothing is left over", git("merge-base", "main", "dev") == git("rev-parse", "main") and not git("status", "--porcelain"))
+    c.check("B3 the image: version in its label, packages of Debian as of this day", f'image.version="{ver}"' in text("Dockerfile") and f"ARG DEBIAN_REFRESH={date}" in text("Dockerfile"))
     c.check("B4 version, date and badge", text("VERSION").strip() == ver and f"## [{ver}] - {date}\n" in text("CHANGELOG.md") and "Unreleased" not in text("CHANGELOG.md")
             and f"release: v{ver}" in text("docs/badges/release.svg") and script("bump_version.py", "--check")[0] == 0)
     def ends(p):

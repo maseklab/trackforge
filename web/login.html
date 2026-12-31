@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="__LANG__" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>TrackForge</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/vendor/fonts.css?v=__V__">
+  <link rel="stylesheet" href="/static/themes/dark.css?v=__V__">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: rgb(var(--ui-deep)); color: rgb(var(--ui-text));
+      font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    body { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px 16px; }
+    body { flex-direction: column; gap: 18px; }
+    .card { width: 100%; max-width: 400px; background: rgb(var(--ui-card)); border: 1px solid rgb(var(--ui-line)); border-radius: 20px;
+      padding: 32px 28px 24px; box-shadow: 0 20px 50px rgb(var(--ui-shadow) / .45); }
+    .logo { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 26px; }
+    .logo svg { width: 84px; height: 84px; margin-bottom: 14px; }
+    .logo .eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase; color: rgb(var(--ui-ok-text)); margin: 0 0 4px; }
+    .logo h1 { margin: 0; font-size: 26px; font-weight: 900; letter-spacing: -.01em; color: rgb(var(--ui-on-accent)); }
+    .logo p { margin: 6px 0 0; font-size: 13px; color: rgb(var(--ui-mute)); }
+    .brand { display: flex; align-items: center; gap: 7px; font-size: 12px; color: rgb(var(--ui-mute)); }
+    .brand svg { width: 16px; height: 16px; }
+    .brand b { color: rgb(var(--ui-soft)); font-weight: 800; } .brand b span { color: rgb(var(--ui-ok-line)); }
+    label { display: block; font-size: 12px; font-weight: 700; color: rgb(var(--ui-soft)); margin: 0 0 6px; }
+    input[type=password], input[type=text] { width: 100%; min-height: 46px; background: rgb(var(--ui-well)); border: 1px solid rgb(var(--ui-line2));
+      border-radius: 10px; padding: 10px 12px; font-size: 16px; color: rgb(var(--ui-text)); outline: none; }
+    input[type=password]:focus { border-color: rgb(var(--ui-accent-line)); box-shadow: 0 0 0 3px rgb(var(--ui-accent-line) / .18); }
+    .user { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+    .row { display: flex; align-items: center; gap: 10px; margin: 16px 0 18px; font-size: 13px; color: rgb(var(--ui-soft)); cursor: pointer; user-select: none; }
+    .row input { width: 18px; height: 18px; accent-color: rgb(var(--ui-accent-hi)); cursor: pointer; }
+    .hint { font-size: 12px; color: rgb(var(--ui-mute)); margin: -12px 0 18px 28px; line-height: 1.4; }
+    button { width: 100%; min-height: 46px; border: 0; border-radius: 10px; background: rgb(var(--ui-accent)); color: rgb(var(--ui-on-accent));
+      font-size: 15px; font-weight: 800; cursor: pointer; transition: background .15s; }
+    button:hover:not(:disabled) { background: rgb(var(--ui-accent-hi)); }
+    button:disabled { opacity: .55; cursor: default; }
+    .pk { display: none; margin-top: 10px; background: transparent; border: 1px solid rgb(var(--ui-line2)); color: rgb(var(--ui-text)); }
+    .pk:hover:not(:disabled) { background: rgb(var(--ui-line)); }
+    .or { display: none; margin: 14px 0 0; font-size: 12px; color: rgb(var(--ui-mute)); text-align: center; }
+    .err { min-height: 18px; margin: 12px 0 0; font-size: 13px; font-weight: 700; color: rgb(var(--ui-bad-text)); text-align: center; }
+    .foot { margin-top: 20px; padding-top: 14px; border-top: 1px solid rgb(var(--ui-line)); font-size: 12px; color: rgb(var(--ui-mute)); text-align: center; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">
+      <svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M6 16H58M6 48H58M6 32H17M47 32H58" stroke="rgb(var(--ui-logo-b))" stroke-width="5" stroke-linecap="round"/><rect x="23" y="23" width="18" height="18" rx="5" stroke="rgb(var(--ui-logo-b))" stroke-width="4"/><rect x="28" y="28" width="8" height="8" rx="2" fill="rgb(var(--ui-logo-a))"/></svg>
+      <h1>TrackForge</h1>
+      <p id="sub"></p>
+    </div>
+    <form id="f" method="post" action="/api/auth/login" autocomplete="on">
+      <!-- jméno pro správce hesel (prohlížeč pak heslo nabídne uložit a příště vyplní) -->
+      <input class="user" type="text" name="username" autocomplete="username" value="admin" tabindex="-1" aria-hidden="true">
+      <label for="pw" id="pwl"></label>
+      <input id="pw" type="password" name="password" autocomplete="current-password" required autofocus>
+      <label class="row"><input id="rem" type="checkbox" name="remember" checked><span id="reml"></span></label>
+      <div class="hint" id="remh"></div>
+      <button id="btn" type="submit"></button>
+      <div class="or" id="or"></div>
+      <button id="pkbtn" class="pk" type="button"></button>
+      <div class="err" id="err" role="alert"></div>
+    </form>
+    <div class="foot" id="foot"></div>
+  </main>
+  <script>
+    (function () {
+      var T = {
+        en: { sub: 'Sign in to your library', pw: 'Password', rem: 'Remember this device', remh: 'Stay signed in on this device for a year. Do not use on shared computers.',
+              btn: 'Sign in', or: 'or', pk: 'Sign in with a passkey (fingerprint / face)', pkfail: 'Passkey sign-in failed or was cancelled.', bad: 'Wrong password.', wait: 'Too many attempts. Try again in {0} s.', net: 'TrackForge is not reachable. Try again in a moment.',
+              foot: 'Forgot the password? Create an empty file reset_admin_password in the /data folder of TrackForge, wait 10 seconds and reload this page.' },
+        cs: { sub: 'Přihlaste se ke své knihovně', pw: 'Heslo', rem: 'Zapamatovat toto zařízení', remh: 'Na tomto zařízení zůstanete přihlášeni rok. Nepoužívejte na sdíleném počítači.',
+              btn: 'Přihlásit se', or: 'nebo', pk: 'Přihlásit se passkey (otisk prstu / obličej)', pkfail: 'Přihlášení passkey se nepovedlo nebo bylo zrušeno.', bad: 'Nesprávné heslo.', wait: 'Příliš mnoho pokusů. Zkuste to znovu za {0} s.', net: 'TrackForge není dostupný. Zkuste to za chvíli.',
+              foot: 'Zapomenuté heslo? Ve složce /data aplikace TrackForge vytvořte prázdný soubor reset_admin_password, počkejte 10 sekund a obnovte stránku.' }
+      };
+      var lang = (document.documentElement.lang || 'en').slice(0, 2);
+      var t = T[lang] || T.en;
+      document.getElementById('sub').textContent = t.sub;
+      document.getElementById('pwl').textContent = t.pw;
+      document.getElementById('reml').textContent = t.rem;
+      document.getElementById('remh').textContent = t.remh;
+      document.getElementById('btn').textContent = t.btn;
+      document.getElementById('foot').textContent = t.foot;
+      var nextUrl = new URLSearchParams(location.search).get('next') || '/';
+      // jen cesta na tomto webu: ne „//cizi.web“ ani „/\cizi.web“ (prohlížeč z \ udělá /), ne ovládací znaky
+      if (!/^\/(?![\/\\])/.test(nextUrl) || /[\x00-\x1f]/.test(nextUrl)) nextUrl = '/';
+      // ---- PASSKEY (WebAuthn): tlačítko jen když TrackForge pro tuto doménu nějaký passkey má a prohlížeč to umí
+      var b2a = function (s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; var bin = atob(s), u = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; };
+      var a2b = function (buf) { var u = new Uint8Array(buf), s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+      var pkbtn = document.getElementById('pkbtn');
+      pkbtn.textContent = t.pk;
+      document.getElementById('or').textContent = '— ' + t.or + ' —';
+      if (window.PublicKeyCredential && window.isSecureContext) {
+        fetch('/api/auth/status', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
+          if (d && d.passkeys > 0) { pkbtn.style.display = 'block'; document.getElementById('or').style.display = 'block'; }
+        }).catch(function () {});
+      }
+      var f = document.getElementById('f'), err = document.getElementById('err'), btn = document.getElementById('btn');
+      var waitTimer = null;
+      var showWait = function (sec) {
+        sec = Math.max(1, parseInt(sec, 10) || 60);
+        clearInterval(waitTimer);
+        btn.disabled = true; pkbtn.disabled = true;
+        var tick = function () {
+          if (sec <= 0) { clearInterval(waitTimer); waitTimer = null; err.textContent = ''; btn.disabled = false; pkbtn.disabled = false; return; }
+          err.textContent = t.wait.replace('{0}', sec); sec--;
+        };
+        tick(); waitTimer = setInterval(tick, 1000);
+      };
+      var jsonOf = function (r) { return r.json().catch(function () { return {}; }); };
+      pkbtn.addEventListener('click', function () {
+        err.textContent = ''; pkbtn.disabled = true;
+        fetch('/api/auth/passkey/options', { method: 'POST', credentials: 'same-origin' }).then(function (r) {
+          return jsonOf(r).then(function (o) {
+            if (r.status === 429) { var w = new Error('wait'); w.retry = o.retry_after; throw w; }
+            if (!r.ok || !o || !o.options) throw new Error('pk');
+            var pk = o.options; pk.challenge = b2a(pk.challenge);
+            (pk.allowCredentials || []).forEach(function (c) { c.id = b2a(c.id); });
+            return navigator.credentials.get({ publicKey: pk }).then(function (cr) {
+              var body = { challenge_id: o.challenge_id, remember: document.getElementById('rem').checked, credential: {
+                id: cr.id, rawId: a2b(cr.rawId), type: cr.type, clientExtensionResults: {},
+                response: { clientDataJSON: a2b(cr.response.clientDataJSON), authenticatorData: a2b(cr.response.authenticatorData),
+                            signature: a2b(cr.response.signature), userHandle: cr.response.userHandle ? a2b(cr.response.userHandle) : null } } };
+              return fetch('/api/auth/passkey/verify', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            });
+          });
+        }).then(function (r) {
+          if (r && r.ok) { location.replace(nextUrl); return; }
+          if (r && r.status === 429) { return jsonOf(r).then(function (d) { showWait(d.retry_after); }); }
+          pkbtn.disabled = false; err.textContent = t.pkfail;
+        }).catch(function (e) {
+          if (e && e.message === 'wait') { showWait(e.retry); return; }
+          pkbtn.disabled = false; err.textContent = t.pkfail;
+        });
+      });
+      f.addEventListener('submit', function (e) {
+        e.preventDefault();
+        err.textContent = '';
+        btn.disabled = true;
+        fetch('/api/auth/login', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: document.getElementById('pw').value, remember: document.getElementById('rem').checked })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) { return { r: r, d: d }; });
+        }).then(function (x) {
+          if (x.r.ok) {
+            // úspěch: prohlížeč si teď heslo nabídne uložit (formulář s username + current-password)
+            if (window.PasswordCredential) {
+              try { navigator.credentials.store(new PasswordCredential({ id: 'admin', password: document.getElementById('pw').value })).catch(function () {}); } catch (e2) {}
+            }
+            location.replace(nextUrl);
+            return;
+          }
+          if (x.r.status === 429) { showWait(x.d.retry_after); return; }
+          btn.disabled = false;
+          err.textContent = t.bad;
+          document.getElementById('pw').select();
+        }).catch(function () { btn.disabled = false; err.textContent = t.net; });
+      });
+    })();
+  </script>
+</body>
+</html>

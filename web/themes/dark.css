@@ -1,0 +1,53 @@
+/* Theme "dark" – the colours of HB Cluster. A theme is only this list: red green blue by meaning. Pages and ui.css never name a
+   colour themselves. A family (accent, ok, warn, bad) has: the fill, -hi the fill under the mouse, -line a bright border,
+   -text text on a card, -tint a dark background of the same colour. */
+:root, [data-theme="dark"] {
+  color-scheme: dark;
+  /* surfaces */
+  --ui-bg: 9 13 22;            /* page */
+  --ui-deep: 2 6 23;           /* header, bottom bar */
+  --ui-card: 15 23 42;         /* card, table, window */
+  --ui-well: 9 13 22;          /* field, sunken box */
+  --ui-raise: 30 41 59;        /* under the mouse, ordinary button */
+  --ui-raise2: 51 65 85;
+  --ui-line: 30 41 59;         /* border of a card */
+  --ui-line2: 51 65 85;        /* border of a control */
+  --ui-line3: 71 85 105;
+  --ui-shadow: 0 0 0;
+  /* text */
+  --ui-strong: 255 255 255;
+  --ui-text: 241 245 249;
+  --ui-soft: 203 213 225;
+  --ui-mute: 148 163 184;
+  --ui-faint: 116 132 154;
+  --ui-on-accent: 255 255 255;
+  --ui-on-bright: 2 6 23;      /* text on -line fills (yellow labels) */
+  /* the main action, links, waiting */
+  --ui-accent: 2 132 199;
+  --ui-accent-hi: 14 165 233;
+  --ui-accent-line: 56 189 248;
+  --ui-accent-text: 125 211 252;
+  --ui-accent-tint: 8 47 73;
+  /* running, done, all right */
+  --ui-ok: 5 122 85;
+  --ui-ok-hi: 16 185 129;
+  --ui-ok-line: 52 211 153;
+  --ui-ok-text: 110 231 183;
+  --ui-ok-tint: 6 78 59;
+  /* look at this */
+  --ui-warn: 180 83 9;
+  --ui-warn-hi: 217 119 6;
+  --ui-warn-line: 251 191 36;
+  --ui-warn-text: 252 211 77;
+  --ui-warn-tint: 120 53 15;
+  /* error, cannot be undone */
+  --ui-bad: 190 18 60;
+  --ui-bad-hi: 225 29 72;
+  --ui-bad-line: 251 113 133;
+  --ui-bad-text: 253 164 175;
+  --ui-bad-tint: 136 19 55;
+  /* the sign */
+  --ui-logo-a: 56 242 155;
+  --ui-logo-b: 25 224 200;
+  --ui-logo-c: 22 168 232;
+}

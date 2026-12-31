@@ -2,6 +2,14 @@
 All notable changes to TrackForge are documented in this file. The format is based on Keep a Changelog and the
 project uses Semantic Versioning.
 
+## [0.36.0] - Unreleased
+
+### Added
+- **Web application in Docker** (English and Czech, amd64 and arm64): goes through your libraries, shows finished films with a late start of the audio or a spare DTS core, and repairs them in a queue. The result is a new file, or it replaces the film when you say so. See [docs/web.md](docs/web.md).
+
+### Fixed
+- DTS-HD and Atmos tracks that begin more than 5 seconds into the film are recognised, so their spare DTS core is found too.
+
 ## [0.35.1] - 2026-12-31
 
 ### Fixed

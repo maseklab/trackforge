@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, field, replace
 
 from .context import Cancelled, ToolError, part_path
 from .mux import LIMIT_MS, MIN_OUTPUT, TIMELINE_FILTER, TIMELINE_INPUT, ReplaceError, replace_file, temp_folder
-from .probe import get_duration, mkvmerge_info, normalize_lang, safe_float
+from .probe import FAR, get_duration, mkvmerge_info, normalize_lang, safe_float
 
 SCAN_MS = 2000                # the scan of a library reports gaps from here
 FRAME = 1536                  # samples in a frame of AC-3 / E-AC-3
@@ -122,17 +122,22 @@ def starts(ctx, path, only=None):
     ids = [t["id"] for t in mkvmerge_info(ctx, path).get("tracks", []) if t.get("type") == "audio"]
     if len(ids) != len(streams):
         raise GapError("track_map_failed", f"mkvmerge {len(ids)} audio, ffprobe {len(streams)}")
+    first = {s["index"]: first_packet(ctx, path, s["index"]) for s in streams if only is None or s["index"] in only}
+    if any(s.get("codec_name") in ("eac3", "dts") and str(s.get("profile") or "unknown").lower() == "unknown" and ((first.get(s["index"]) or (0,))[0] or 0) > 1000
+           for s in streams):                 # a late track: Atmos and DTS-HD are only seen further in the file
+        far = {s["index"]: s for s in _ffprobe(ctx, path, *FAR, "-show_streams").get("streams", [])}
+        streams = [far.get(s["index"], s) for s in streams]
     out = []
     for s, mkv_id in zip(streams, ids):
-        if only is not None and s["index"] not in only:
+        if s["index"] not in first:
             continue
         tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
         disp = s.get("disposition") or {}
         rate = safe_float(s.get("bit_rate"), 0.0) or safe_float(tags.get("bps"), 0.0)
-        first, size = first_packet(ctx, path, s["index"])
+        at, size = first[s["index"]]
         out.append(Start(path, s["index"], mkv_id, s.get("codec_name", ""), s.get("profile", "") or "", int(s.get("channels") or 2),
                          int(safe_float(s.get("sample_rate"), 48000)), int(rate), normalize_lang(tags.get("language", "und")),
-                         tags.get("title", ""), bool(disp.get("comment")), bool(disp.get("visual_impaired")), first, size,
+                         tags.get("title", ""), bool(disp.get("comment")), bool(disp.get("visual_impaired")), at, size,
                          s.get("channel_layout", "") or ""))
     return out
 
@@ -364,13 +369,14 @@ class FileGaps:
     size: int = 0
     gaps: list = field(default_factory=list)
     lost: list = field(default_factory=list)
+    settled: list = field(default_factory=list)   # idx of gaps with nothing left to do: DTS, TrueHD or Atmos with an AC-3 of its language
     error: str = ""
 
     def to_dict(self):
         def t(s):
             return {"idx": s.idx, "lang": s.lang, "codec": s.codec, "profile": s.profile, "channels": s.channels, "title": s.title,
                     "first_ms": s.first_ms, "method": s.method}
-        return {"path": self.path, "size": self.size, "error": self.error, "gaps": [t(s) for s in self.gaps],
+        return {"path": self.path, "size": self.size, "error": self.error, "settled": self.settled, "gaps": [t(s) for s in self.gaps],
                 "lost": [{**t(x.start), "source": x.source.idx, "shift_ms": x.shift_ms, "places": x.places} for x in self.lost]}
 
 
@@ -435,6 +441,8 @@ def scan_file(ctx, path, min_ms=SCAN_MS):
         r.size = os.path.getsize(path)
         tracks = starts(ctx, path)
         r.gaps = [s for s in tracks if s.first_ms is not None and s.first_ms > min_ms]
+        r.settled = [s.idx for s in r.gaps if s.method == KEEP and any(
+            b.codec in EXT_LIMIT and "atmos" not in b.profile.lower() and (b.lang, b.comment, b.vi) == (s.lang, s.comment, s.vi) for b in tracks)]
         r.lost = find_lost(ctx, path, tracks)
     except (GapError, ToolError, OSError, ValueError, RuntimeError) as e:
         r.error = str(e)[-300:]
@@ -494,11 +502,12 @@ def output_path(path, suffix=".bez_mezery"):
     return stem + suffix + (ext or ".mkv")
 
 
-def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, extra_name=None):
+def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, extra_name=None, out=None):
     """Repairs one finished file: fills the gaps and moves the fallback tracks that lost theirs. The result is a new file, or
     replaces the original after every packet of the rest was compared. check_lost=False: does not look for tracks that lost their
     gap; then numpy is not needed (with True and no numpy the file is left alone, reason needs_numpy). extra_name: the name of an
-    added AC-3 track (None = Compatibility DD and its bit rate). Returns FixResult (raises only Cancelled)."""
+    added AC-3 track (None = Compatibility DD and its bit rate). out: where the result goes (None = next to the film by suffix,
+    or in place). Returns FixResult (raises only Cancelled)."""
     from .dts.merge import _same_packets, _same_video
     from .dts.model import CHECK_TOL_OTHER, CHECK_TOL_VIDEO, VIDEO_NORMALIZE
     from .dts.proof import hash_streams
@@ -510,7 +519,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, e
         if check_lost:
             _numpy()                  # said at once, not only at the first film that needs it
         st = os.stat(path)
-        out = path if in_place else output_path(path, suffix)
+        out = path if in_place else out or output_path(path, suffix)
         if not in_place and os.path.exists(out):
             raise GapError("output_exists", out)
         tracks = starts(ctx, path)
@@ -522,6 +531,15 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, e
         def has_ac3(s):
             return any(b.codec in EXT_LIMIT and "atmos" not in b.profile.lower() and b.lang == s.lang and b.comment == s.comment
                        and b.vi == s.vi and b.idx != s.idx for b in tracks)
+        made = set()
+
+        def ac3_wanted(s):
+            """An added AC-3 is for the language, not for the track: two late originals of one language get it only once."""
+            key = (s.lang, s.comment, s.vi)
+            if s.method != KEEP or not needs(s, moved.get(s.idx, 0)) or has_ac3(s) or key in made:
+                return False
+            made.add(key)
+            return True
         tmp = temp_folder(ctx, "tf_gap_")
 
         def spec(key, s):
@@ -535,7 +553,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, e
         replaced = {s.idx for s in tracks if needs(s, moved.get(s.idx, 0)) and s.method != KEEP}
         also = {"path": path, "specs": [spec(f"o{s['index']}", s) for s in old_s if s["index"] not in replaced]}
         with ctx.span(0.01, 0.45):
-            done = fill(ctx, [(s.idx, s, moved.get(s.idx, 0), not has_ac3(s)) for s in tracks], tmp, also)
+            done = fill(ctx, [(s.idx, s, moved.get(s.idx, 0), ac3_wanted(s)) for s in tracks], tmp, also)
         # a lost shift under the limit needs no silence, only the delay
         small = {s.idx: moved[s.idx] for s in tracks if s.idx in moved and s.idx not in done}
         r.kept = [{"idx": i, "gap_ms": f.gap_ms, "ac3_added": bool(f.extra)} for i, f in done.items() if f.method == KEEP]
@@ -551,6 +569,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, e
         by_id = {s.mkv_id: done[s.idx] for s in tracks if s.idx in done}
         keep = [str(s.mkv_id) for s in tracks if s.idx not in done or done[s.idx].method == KEEP]
         part = part_path(folder, "gap")
+        ctx.emit("file.part", path=part)
         cmd = [ctx.tools.mkvmerge, "-o", part] + (["--audio-tracks", ",".join(keep)] if keep else ["--no-audio"])
         for s in tracks:
             if s.idx in small:

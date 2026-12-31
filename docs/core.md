@@ -313,7 +313,8 @@ is restarted again and again. The start is the time of the **first packet**; FFp
 | `keep` | DTS, DTS-HD, TrueHD, Atmos | the track stays with its gap, AC-3 640 kbit/s from zero is added unless the language has AC-3 |
 
 `gap scan`: `totals` (`files`, `with_gap`, `with_lost`, `errors`), `files[]`: `path`, `size`, `error`, `gaps[]` (`idx`, `lang`,
-`codec`, `profile`, `channels`, `title`, `first_ms`, `method`) and `lost[]` – AC-3 made up to 0.35.0-dev.5 from a track with a
+`codec`, `profile`, `channels`, `title`, `first_ms`, `method`), `settled[]` (since 0.36.0: `idx` of late DTS, TrueHD and Atmos tracks
+with an AC-3 of their language, nothing is left to do) and `lost[]` – AC-3 made up to 0.35.0-dev.5 from a track with a
 gap: it plays `shift_ms` too early (`source` = the track it was made from, `places` = match when moved / as it is).
 `gap fix`: `totals` and `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
 `in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. The rest of the file is compared packet by packet before the result is

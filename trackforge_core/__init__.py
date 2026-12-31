@@ -6,7 +6,7 @@ of any application: tool paths and settings come as parameters (trackforge_core.
 
 Command line:  python -m trackforge_core --help
 """
-__version__ = "0.35.1"  # maintained by scripts/bump_version.py – do not edit by hand
+__version__ = "0.36.0-dev.1"  # maintained by scripts/bump_version.py – do not edit by hand
 SCHEMA = 1                     # version of the JSON output of the command line (raised on incompatible changes)
 
 from .context import Cancelled, Ctx, ToolError, Tools  # noqa: E402

@@ -1,0 +1,272 @@
+name: Build
+
+# The image of the web application, ghcr.io/<owner>/trackforge, for amd64 and arm64:
+#   dev   -> :dev
+#   main  -> :latest and :<version>
+#
+#   web      tests of the web application (tests/web: server, queue, results, browser, look)
+#   build    each platform on its own machine, without emulation: build -> trial (scripts/ci_image_test.py: a film is found
+#            and repaired inside the container) -> upload without a tag
+#   publish  the tags, only when the tests and both platforms passed; otherwise nobody gets anything new
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "legacy/**"
+      - "tools/**"
+      - "tests/core/**"
+      - "LICENSE"
+      - ".github/FUNDING.yml"
+      - ".github/ISSUE_TEMPLATE/**"
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer push to dev cancels the older run. A run from main is never cancelled: a release could stay half published.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/dev' }}
+
+jobs:
+  web:
+    name: Web tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: FFmpeg and MKVToolNix (synthetic films)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg mkvtoolnix
+
+      - name: Python packages and Chromium
+        run: |
+          python -m pip install --quiet --disable-pip-version-check -r requirements-web.txt -r tests/web/requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Libraries of the pages
+        run: |
+          npm ci --no-audit --no-fund
+          npm run --silent build
+
+      - name: Version check, pyflakes
+        run: |
+          python scripts/bump_version.py --check
+          # security.py is the unchanged file of HB Cluster (t25 compares it), its unused names are not a matter of this project
+          find trackforge_web -name '*.py' ! -name security.py -print0 | xargs -0 python -m pyflakes tests/web scripts/ci_image_test.py
+
+      - name: Web tests t25–t29 (tool set)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t25,t26,t27,t28,t29 --shots "$RUNNER_TEMP/shots"
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Web tests"
+            echo '```text'
+            cat "$RUNNER_TEMP/tw/souhrn.txt" 2>/dev/null || echo "No summary - the run did not finish."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the output of the tests and the pictures of the pages
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-tests
+          path: |
+            ${{ runner.temp }}/tw/souhrn.txt
+            ${{ runner.temp }}/tw/t*.txt
+            ${{ runner.temp }}/shots
+          retention-days: 14
+          if-no-files-found: ignore
+
+  build:
+    name: Image (${{ matrix.arch }})
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            machine: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # A short outage of the registry must not end the whole run (docker/login-action tries only once)
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in 1 2 3; do
+            if printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin; then exit 0; fi
+            if [ "$i" -lt 3 ]; then echo "::warning::GHCR login failed (attempt $i of 3), retrying in 20 s"; sleep 20; fi
+          done
+          echo "::error::GHCR login failed 3 times"
+          exit 1
+
+      - name: Image name (lowercase owner)
+        id: img
+        env:
+          OWNER_RAW: ${{ github.repository_owner }}
+        run: echo "name=ghcr.io/${OWNER_RAW,,}/trackforge" >> "$GITHUB_OUTPUT"
+
+      - name: Build for the trial
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          provenance: false
+          tags: trackforge:ci
+          cache-from: type=gha,scope=${{ matrix.arch }}-${{ github.ref_name }}
+
+      - name: FFmpeg and MKVToolNix (a film for the trial)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg mkvtoolnix
+
+      - name: Trial - a film is found and repaired inside the container
+        run: python3 scripts/ci_image_test.py --image trackforge:ci --machine ${{ matrix.machine }} --work "$RUNNER_TEMP/image"
+
+      # Without a tag; the tags are made by the job publish when both platforms passed
+      - name: Upload by digest
+        id: push
+        continue-on-error: true
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          tags: ${{ steps.img.outputs.name }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}-${{ github.ref_name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}-${{ github.ref_name }},ignore-error=true
+
+      - name: Wait 60 s before the second attempt
+        if: steps.push.outcome == 'failure'
+        run: |
+          echo "::warning::upload (${{ matrix.arch }}) failed, second attempt in 60 s"
+          sleep 60
+
+      - name: Upload by digest (second attempt)
+        id: push_retry
+        if: steps.push.outcome == 'failure'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          tags: ${{ steps.img.outputs.name }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}-${{ github.ref_name }}
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.push_retry.outputs.digest || steps.push.outputs.digest }}
+        run: |
+          if [ -z "$DIGEST" ]; then echo "::error::no image digest - the upload did not succeed"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish tags
+    needs: [web, build]
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download the digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in 1 2 3; do
+            if printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin; then exit 0; fi
+            if [ "$i" -lt 3 ]; then echo "::warning::GHCR login failed (attempt $i of 3), retrying in 20 s"; sleep 20; fi
+          done
+          echo "::error::GHCR login failed 3 times"
+          exit 1
+
+      - name: Publish tags (one tag = amd64 + arm64)
+        env:
+          OWNER_RAW: ${{ github.repository_owner }}
+          REF: ${{ github.ref }}
+        run: |
+          image="ghcr.io/${OWNER_RAW,,}/trackforge"
+          version=$(tr -d '[:space:]' < VERSION)
+          case "$REF" in
+            refs/heads/main) tags=(latest "$version") ;;
+            refs/heads/dev)  tags=(dev) ;;
+            *) echo "::notice::no tags for $REF (built and tried only)"; exit 0 ;;
+          esac
+          sources=()
+          for f in "$RUNNER_TEMP"/digests/*; do sources+=("$image@sha256:$(basename "$f")"); done
+          if [ "${#sources[@]}" != 2 ]; then echo "::error::expected 2 digests (amd64 + arm64), got ${#sources[@]}"; exit 1; fi
+          args=()
+          for t in "${tags[@]}"; do args+=(-t "$image:$t"); done
+          for i in 1 2 3; do
+            if docker buildx imagetools create "${args[@]}" "${sources[@]}"; then
+              docker buildx imagetools inspect "$image:${tags[0]}"
+              echo "Published: $image (${tags[*]}), version $version" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$i" -lt 3 ]; then echo "::warning::the tags could not be published (attempt $i of 3), retrying in 20 s"; sleep 20; fi
+          done
+          echo "::error::the tags could not be published"
+          exit 1

@@ -1,0 +1,17 @@
+services:
+  trackforge:
+    image: ghcr.io/maseklab/trackforge:latest   # development versions: :dev
+    container_name: trackforge
+    restart: unless-stopped
+    network_mode: host                          # web on port 8484; TrackForge then sees real addresses (home network without a password)
+    # ports:                                    # without host network: remove network_mode above and use this
+    #   - "8484:8484"
+    environment:
+      - PUID=1000                               # user and group the films belong to: run "id" on the NAS or server
+      - PGID=1000
+      - TZ=UTC                                  # your time zone, e.g. Europe/London
+      # - TRACKFORGE_PORT=8484                  # another port of the web
+    volumes:
+      - ./data:/data                            # database, settings, logs; Portainer / Synology / NAS: an absolute path (e.g. /volume1/docker/trackforge:/data)
+      - /mnt/nas/movies:/media/Movies           # every folder under /media is one library; add as many as you need
+      - /mnt/nas/tv:/media/TV

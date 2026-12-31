@@ -95,6 +95,7 @@ FFmpeg a MKVToolNix (záložka Cesty a Nastavení).
 
 - **[Tagy MKV](docs/cs/tags.md)** – které globální tagy TrackForge zapisuje a zachovává (společné s HB Clusterem a budoucím přehledem knihovny).
 - **[Jádro a příkazová řádka](docs/cs/core.md)** – `trackforge_core`: příkazy, pole JSON, kódy výsledků.
+- **[Webová aplikace (Docker)](docs/cs/web.md)** – vývojová verze: najde a opraví problémy hotových filmů ve vaší knihovně.
 - **[Historie změn](CHANGELOG.md)** (anglicky)
 
 ## Soukromí

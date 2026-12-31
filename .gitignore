@@ -49,3 +49,10 @@ CLAUDE.local.md
 .claude/
 .ai_handoff.md
 Claude outputs/
+
+# Místní odkládací složka (přenosové balíky, podklady, věci ke smazání)
+/_mimo-git/
+
+# Knihovny stránek (staví se při sestavení obrazu: npm ci && npm run build)
+node_modules/
+web/vendor/
