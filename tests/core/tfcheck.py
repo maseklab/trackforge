@@ -187,6 +187,11 @@ def media_env():
     return dict(os.environ, PATH=os.environ.get("TF_MEDIA_PATH") or os.environ.get("PATH", ""))
 
 
+def media_tool(name):
+    """A program of media_env with its whole path: Windows looks for a bare name in the PATH of the calling process, not in the given one."""
+    return shutil.which(name, path=media_env()["PATH"]) or name
+
+
 def _media_version(d):
     try:
         with open(os.path.join(d, "media_version.txt"), encoding="utf-8") as fh:

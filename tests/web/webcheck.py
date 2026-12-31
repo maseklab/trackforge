@@ -14,7 +14,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "core"))
 from tfcheck import (REPO, Checker, args, ensure_clean_media, ensure_dts_media, ensure_dub_media, ensure_gap_media, ensure_measure_media, ensure_roles_media,  # noqa: E402
-                     ensure_subs_media, ensure_sync_media, media_env)
+                     ensure_subs_media, ensure_sync_media, media_env, media_tool)
 
 __all__ = ["REPO", "Checker", "args", "ensure_clean_media", "ensure_dts_media", "ensure_dub_media", "ensure_gap_media", "ensure_measure_media", "ensure_roles_media", "ensure_subs_media", "ensure_sync_media", "media_env", "Client", "Server", "free_port", "long_film"]
 
@@ -157,7 +157,7 @@ def long_film(work, minutes=30):
     if not os.path.exists(p):
         env, sec = media_env(), str(minutes * 60)
         a, b, v = (os.path.join(work, x) for x in ("l_cz.ac3", "l_en.ac3", "l_v.mkv"))
-        ff = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i"]
+        ff = [media_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i"]
         subprocess.run(ff + ["testsrc=size=320x180:rate=24", "-t", sec, "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", v], check=True, env=env)
         for f, hz in ((a, 300), (b, 500)):
             subprocess.run(ff + [f"sine=frequency={hz}:sample_rate=48000", "-t", sec, "-ac", "6", "-c:a", "ac3", "-b:a", "640k", f], check=True, env=env)

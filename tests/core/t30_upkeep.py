@@ -10,7 +10,7 @@ import os
 import shutil
 import subprocess
 
-from tfcheck import Checker, args, ensure_clean_media, ensure_subs_media, media_env
+from tfcheck import Checker, args, ensure_clean_media, ensure_subs_media, media_env, media_tool
 
 from trackforge_core import Ctx, finish, look, plan, upkeep
 from trackforge_core.mux import MuxError
@@ -39,7 +39,7 @@ def make(work):
     with open(chap, "w", encoding="utf-8") as fh:
         fh.write("CHAPTER01=00:00:00.000\nCHAPTER01NAME=One\nCHAPTER02=00:00:20.000\nCHAPTER02NAME=Two\n")
     t = [os.path.join(work, x) for x in ("u_v.mkv", "u_a.thd", "u_b.flac", "u_c.ac3")]
-    ff = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i"]
+    ff = [media_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i"]
     subprocess.run(ff + ["testsrc=size=320x180:rate=24:d=60", "-c:v", "libx265", "-x265-params", "log-level=none", "-preset", "ultrafast", t[0]], check=True, env=env)
     subprocess.run(ff + ["anoisesrc=d=60:a=0.1:seed=3:r=48000", "-ac", "2", "-c:a", "truehd", "-strict", "-2", t[1]], check=True, env=env)
     subprocess.run(ff + ["sine=f=440:d=60:r=48000", "-ac", "2", t[2]], check=True, env=env)

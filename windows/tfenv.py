@@ -62,8 +62,11 @@ def version(app=APP):
 
 # --- the environment ----------------------------------------------------------------------------------
 def base_python():
-    """The Python of this computer, also when asked from inside an environment."""
+    """The Python of this computer, also when asked from inside an environment. One name for one Python: started as python it calls itself
+    python, inside an environment python3.12 – with two names the updating server and the supervisor would each have an environment."""
     p = getattr(sys, "_base_executable", None) or sys.executable
+    if not WIN:
+        return os.path.realpath(p)
     return p[:-len("pythonw.exe")] + "python.exe" if p.lower().endswith("pythonw.exe") else p
 
 
@@ -138,11 +141,20 @@ def make_env(app=APP, say=lambda step, detail="": None):
 
 
 def tidy_envs(keep):
-    """Environments of older versions; keep: the ones in use."""
+    """Environments of older versions; keep: the ones in use. The one of a version that waits stays, and so does one that is being made
+    right now (by the server that prepares an update)."""
     keep = {os.path.normcase(k) for k in keep}
+    if os.path.exists(path_of("app.new/requirements.txt")):
+        keep.add(os.path.normcase(env_dir(path_of("app.new"))))
     for n in os.listdir(home()) if os.path.isdir(home()) else ():
         p = os.path.join(home(), n)
-        if n.startswith("env-") and os.path.normcase(p) not in keep:
+        if not n.startswith("env-") or os.path.normcase(p) in keep:
+            continue
+        try:
+            fresh = time.time() - os.path.getmtime(p) < 3600 and not os.path.exists(os.path.join(p, "ready"))
+        except OSError:
+            continue
+        if not fresh:
             shutil.rmtree(p, ignore_errors=True)
 
 

@@ -88,9 +88,12 @@ def main():
         # --- B
         long_id = s.film("Long")["id"]
 
+        begun = []
+
         def run_to(at, wait=60):
             """Starts the long film and waits until the job is so far; returns its id."""
             i = s.api("/api/library/queue", {"films": [long_id]})[1]["jobs"][0]
+            begun.append(i)
             end = time.time() + wait
             while time.time() < end:
                 j = s.job(i)
@@ -101,7 +104,18 @@ def main():
                 time.sleep(0.05)
             return None
         for at in (0.0, 0.1, 0.4, 0.7, 0.9):
-            i = run_to(at)
+            quick = 0
+            for _ in range(5):
+                i = run_to(at)
+                if i or not os.path.exists(fixed):
+                    quick = 0
+                    break
+                os.remove(fixed)                               # a quick machine: finished between two looks at it; once more
+                s.scan()
+                quick = act([begun[-1]], "delete")
+            if not i and quick:
+                c.skip(f"B1 stopped at {at:.0%}", "the job is finished before it can be caught there")
+                continue
             step = s.job(i).get("step") if i else None
             t = time.time()
             ok = i and act([i], "cancel") == 1 and s.until(lambda x: not x["jobs"]["RUNNING"], 15)

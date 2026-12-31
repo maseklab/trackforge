@@ -71,13 +71,22 @@ class App:
 
     def start(self, *more, wait=400):
         exe = os.path.join(self.root, "TrackForge.exe")
-        cmd = [exe] if WIN and os.path.exists(exe) else [sys.executable, os.path.join(self.root, "app", "windows", "run.pyw")]
+        cmd = [exe] if WIN and os.path.exists(exe) else [self.other_name(), os.path.join(self.root, "app", "windows", "run.pyw")]
         try:
             os.remove(os.path.join(self.home, "running.json"))
         except OSError:
             pass
         self.p = subprocess.Popen(cmd + list(more), env=self.env, cwd=self.dir)
         return self.wait(wait)
+
+    def other_name(self):
+        """The Python of this computer under another name (python -> python3.12): inside an environment it is called by its real one."""
+        if WIN:
+            return sys.executable
+        real, link = os.path.realpath(sys._base_executable), os.path.join(self.dir, "python")
+        if not os.path.lexists(link):
+            os.symlink(real, link)
+        return link
 
     def running(self):
         try:
@@ -348,7 +357,8 @@ def main():
                 (u, s.log()[-900:]))
         s.desk("", {"values": {"auto_update": False}})
         s.desk("/do", {"action": "check"})
-        c.check("E7 pressed by the user it is tried again, alone it would wait a day", bool(s.until(lambda u: u["state"] == "ready")))
+        u = s.until(lambda u: u["state"] == "ready")
+        c.check("E7 pressed by the user it is tried again, alone it would wait a day", bool(u), (s.until(lambda u: True, 5), s.log()[-600:]))
         s.desk("/do", {"action": "quit"})
         s.gone()
         left = sorted(n for n in os.listdir(s.root) if n.startswith("app"))
