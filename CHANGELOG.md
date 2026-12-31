@@ -2,7 +2,7 @@
 All notable changes to TrackForge are documented in this file. The format is based on Keep a Changelog and the
 project uses Semantic Versioning.
 
-## [0.35.0] - Unreleased
+## [0.35.0] - 2026-12-31
 
 The first release. TrackForge grew out of MKV Master Suite, a private tool for adding Czech dubs to movies; the version numbers continue from its version 35. The window is in Czech only for now, the command line speaks English and Czech.
 
