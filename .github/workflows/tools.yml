@@ -1,0 +1,446 @@
+name: Tools
+
+# Vlastní sada nástrojů TrackForge: FFmpeg + FFprobe a MKVToolNix (mkvmerge, mkvpropedit, mkvextract) pro Windows x64,
+# Linux amd64 a Linux arm64 – sestavené / stažené, otestované a zveřejněné jako GitHub pre-release „tools-RRRR.MM.DD“
+# tohoto repozitáře (archiv tf-tools-… na platformu, tools.json se SHA-256, zdroje, licence). Zveřejněním sady se
+# v TrackForge samotném nic nezmění.
+# Logika je ve skriptech scripts/tools/ (upstream.py, build_linux.sh, build_windows.sh, test_toolset.py, sources.py,
+# package.py); tady je jen pořadí jobů. Převzato z HB Clusteru 2.17.0-dev.16 a zúženo.
+#
+# Spuštění:
+#   - každou noc (schedule) – GitHub ho spouští jen ze souboru ve výchozí větvi main, tj. až od vydání 0.35.0.
+#     Noční job jen spustí tenhle workflow na větvi dev (workflow_dispatch) – sady se staví vždy podle skriptů z dev.
+#   - ručně: Actions → Tools → Run workflow, větev dev (volba „force“ = postavit i bez nové verze). Tlačítko GitHub
+#     ukáže taky až od vydání 0.35.0 (workflow_dispatch musí být v main).
+#   - push na dev se změnou scripts/tools/** nebo tohoto souboru (běhy během vývoje 0.35.0, než bude workflow v main).
+# Novou sadu postaví, když vyšla nová verze některého nástroje, skripty scripts/tools se liší od těch, podle kterých
+# vznikla nejnovější sada, nebo při ručním spuštění s „force“. Jinak běh skončí po jobu „check“ (pár sekund).
+# Když něco selže, job „report“ založí issue (nebo do otevřeného přidá komentář); po úspěšném běhu ho zavře.
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build a new tool set even when no tool has a new version"
+        type: boolean
+        default: false
+  push:
+    branches:
+      - dev
+    paths:
+      - "scripts/tools/**"
+      - ".github/workflows/tools.yml"
+
+permissions: {}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+# Sady se nestaví souběžně (další běh počká). Noční spouštěč má vlastní skupinu – jinak by čekal na běh, který sám spouští.
+concurrency:
+  group: ${{ github.event_name == 'schedule' && 'tools-nightly' || 'tools' }}
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    name: Nightly start on dev
+    if: github.event_name == 'schedule'
+    permissions:
+      actions: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Start this workflow on the dev branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: gh workflow run tools.yml --repo "$REPO" --ref dev
+
+  check:
+    name: Check for new versions
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      tag: ${{ steps.plan.outputs.tag }}
+      versions: ${{ steps.plan.outputs.versions }}
+      ffmpeg: ${{ steps.plan.outputs.ffmpeg }}
+      mkvtoolnix: ${{ steps.plan.outputs.mkvtoolnix }}
+      recipe: ${{ steps.plan.outputs.recipe }}
+      suite: ${{ steps.plan.outputs.suite }}
+      digests: ${{ steps.plan.outputs.digests }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Compare upstream versions with the newest tool set
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+          REF: ${{ github.ref }}
+        run: |
+          args=(--event "$EVENT" --ref "$REF")
+          if [ "$FORCE" = "true" ]; then args+=(--force); fi
+          python3 scripts/tools/upstream.py plan "${args[@]}"
+
+  # Linux: nativně na stroji dané architektury, v kontejneru debian:<suite> podle scripts/tools/pins.sh
+  build-linux:
+    name: Build Linux ${{ matrix.arch }}
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux_arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      FFMPEG_VERSION: ${{ needs.check.outputs.ffmpeg }}
+      MKVTOOLNIX_VERSION: ${{ needs.check.outputs.mkvtoolnix }}
+      TFT_DIGESTS: ${{ needs.check.outputs.digests }}
+      SUITE: ${{ needs.check.outputs.suite }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # Kontejner nedostává token GitHubu (otisky příloh zjistil už job check -> TFT_DIGESTS)
+      - name: Build in debian:${{ needs.check.outputs.suite }} (${{ matrix.arch }})
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/out:/out" \
+            -e FFMPEG_VERSION -e MKVTOOLNIX_VERSION -e TFT_DIGESTS -e GITHUB_ACTIONS \
+            -e OUT=/out "debian:$SUITE" bash /src/scripts/tools/build_linux.sh
+
+      - name: Package
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSIONS: ${{ needs.check.outputs.versions }}
+          RECIPE: ${{ needs.check.outputs.recipe }}
+        run: |
+          python3 scripts/tools/package.py platform --platform "${{ matrix.platform }}" --bin "$RUNNER_TEMP/out/bin" \
+            --build-info "$RUNNER_TEMP/out/build-info.json" --tag "$TAG" --versions "$VERSIONS" --recipe "$RECIPE" \
+            --commit "$GITHUB_SHA" --dist "$RUNNER_TEMP/dist"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: set-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload build-info.json
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-info-${{ matrix.platform }}
+          path: ${{ runner.temp }}/out/build-info.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-${{ matrix.platform }}
+          path: ${{ runner.temp }}/out/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  build-windows:
+    name: Build Windows x64
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      FFMPEG_VERSION: ${{ needs.check.outputs.ffmpeg }}
+      MKVTOOLNIX_VERSION: ${{ needs.check.outputs.mkvtoolnix }}
+      TFT_DIGESTS: ${{ needs.check.outputs.digests }}
+      SUITE: ${{ needs.check.outputs.suite }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build in debian:${{ needs.check.outputs.suite }} (MinGW-w64)
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/out:/out" \
+            -e FFMPEG_VERSION -e MKVTOOLNIX_VERSION -e TFT_DIGESTS -e GITHUB_ACTIONS \
+            -e OUT=/out "debian:$SUITE" bash /src/scripts/tools/build_windows.sh
+
+      - name: Package
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSIONS: ${{ needs.check.outputs.versions }}
+          RECIPE: ${{ needs.check.outputs.recipe }}
+        run: |
+          python3 scripts/tools/package.py platform --platform windows --bin "$RUNNER_TEMP/out/bin" \
+            --build-info "$RUNNER_TEMP/out/build-info.json" --tag "$TAG" --versions "$VERSIONS" --recipe "$RECIPE" \
+            --commit "$GITHUB_SHA" --dist "$RUNNER_TEMP/dist"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: set-windows
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload build-info.json
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-info-windows
+          path: ${{ runner.temp }}/out/build-info.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-windows
+          path: ${{ runner.temp }}/out/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Zkouška na stroji GitHubu (Ubuntu) a v čistém Debianu bez dalších knihoven, na obou architekturách
+  test-linux:
+    name: Test Linux ${{ matrix.arch }}
+    needs: [check, build-linux]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux_arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download the archive
+        uses: actions/download-artifact@v8
+        with:
+          name: set-${{ matrix.platform }}
+          path: ${{ runner.temp }}/set
+
+      - name: Test on the runner (Ubuntu 24.04)
+        run: |
+          python3 scripts/tools/test_toolset.py --platform "${{ matrix.platform }}" \
+            --fragment "$RUNNER_TEMP/set/${{ matrix.platform }}.json" --work "$RUNNER_TEMP/test-host"
+
+      - name: Test in a clean debian:${{ needs.check.outputs.suite }}-slim
+        env:
+          SUITE: ${{ needs.check.outputs.suite }}
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/set:/set:ro" -v "$GITHUB_WORKSPACE/scripts/tools:/t:ro" -e LC_ALL=C.UTF-8 \
+            -e PYTHONDONTWRITEBYTECODE=1 "debian:$SUITE-slim" bash -c '
+              set -e
+              echo "Acquire::Retries \"5\";" > /etc/apt/apt.conf.d/80-tft-retries
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends python3 xz-utils > /dev/null
+              python3 /t/test_toolset.py --platform "$1" --fragment "/set/$1.json" --work /tmp/tft-test' _ "${{ matrix.platform }}"
+
+  test-windows:
+    name: Test Windows x64
+    needs: [check, build-windows]
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download the archive
+        uses: actions/download-artifact@v8
+        with:
+          name: set-windows
+          path: ${{ runner.temp }}/set
+
+      - name: Test on Windows
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: python scripts/tools/test_toolset.py --platform windows --fragment "$env:RUNNER_TEMP\set\windows.json" --work "$env:RUNNER_TEMP\test"
+
+  # Zdrojové kódy všeho v sadě (GPL / LGPL): FFmpeg + knihovny přeložené do něj, MKVToolNix, staticx
+  # a zdrojové balíčky Debianu pro knihovny, které staticx přibalil (podle build-info.json obou architektur)
+  sources:
+    name: Collect source code
+    needs: [check, build-linux, build-windows]
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSIONS: ${{ needs.check.outputs.versions }}
+      TFT_DIGESTS: ${{ needs.check.outputs.digests }}
+      SUITE: ${{ needs.check.outputs.suite }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download build-info.json (all platforms)
+        uses: actions/download-artifact@v8
+        with:
+          pattern: build-info-*
+          path: ${{ runner.temp }}/build-info
+
+      - name: Download sources in debian:${{ needs.check.outputs.suite }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sources"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/build-info:/bi:ro" -v "$RUNNER_TEMP/sources:/sources" \
+            -e VERSIONS -e TFT_DIGESTS -e GITHUB_ACTIONS "debian:$SUITE" bash -c '
+              set -e
+              echo "Acquire::Retries \"5\";" > /etc/apt/apt.conf.d/80-tft-retries
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates python3
+              python3 /src/scripts/tools/sources.py collect --dest /sources --versions "$VERSIONS" --build-info /bi/*/build-info.json'
+
+      - name: Upload sources
+        uses: actions/upload-artifact@v7
+        with:
+          name: sources
+          path: ${{ runner.temp }}/sources
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  # Zveřejnění až po všech zkouškách: nejdřív koncept (draft), nahrají se všechny soubory, pak se zveřejní –
+  # nikdo neuvidí sadu bez tools.json. Pre-release: stránka „Latest“ dál ukazuje na vydání TrackForge.
+  publish:
+    name: Publish ${{ needs.check.outputs.tag }}
+    needs: [check, test-linux, test-windows, sources]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSIONS: ${{ needs.check.outputs.versions }}
+      RECIPE: ${{ needs.check.outputs.recipe }}
+      SUITE: ${{ needs.check.outputs.suite }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download the archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: set-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/dist
+
+      - name: Download sources
+        uses: actions/download-artifact@v8
+        with:
+          name: sources
+          path: ${{ runner.temp }}/sources
+
+      - name: Assemble the tool set (tools.json, SHA256SUMS, sources archive)
+        run: |
+          python3 scripts/tools/package.py set --tag "$TAG" --versions "$VERSIONS" --recipe "$RECIPE" --commit "$GITHUB_SHA" \
+            --suite "$SUITE" --fragments "$RUNNER_TEMP"/dist/*.json --sources "$RUNNER_TEMP/sources" \
+            --dist "$RUNNER_TEMP/release" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          ls -la "$RUNNER_TEMP/release"
+
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          # Koncept (draft) po spadlém zveřejnění se smaže – jinak by každý další běh ten den
+          # celou sadu postavil a skončil na „already exists“. Zveřejněné vydání se nikdy nemaže.
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = "true" ]; then
+            echo "::warning::removing the unpublished draft $TAG left by an earlier failed publish"
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          elif [ -n "$draft" ]; then
+            echo "::error::release $TAG already exists"; exit 1
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "$(cat release-title.txt)" --notes-file release-notes.md \
+            ./*.tar.xz ./*.zip ./*-sources.tar tools.json SHA256SUMS
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          echo "### Published [$TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
+
+  # Selhání -> issue (GitHub pošle vlastníkovi repozitáře e-mail); další selhání přidají komentář do téhož issue.
+  # Issue zavře jen běh, který sadu opravdu zveřejnil; issue jen o selhání kontroly verzí
+  # („Tool set check failed“) zavře i úspěšná kontrola. Běh, který nic nestavěl, issue o selhání sestavení nechá
+  # otevřené (dřív ho zavřel hláškou „succeeded“). Zrušený běh nic nehlásí.
+  report:
+    name: Report (issue)
+    needs: [check, build-linux, build-windows, test-linux, test-windows, sources, publish]
+    if: always() && github.event_name != 'schedule'
+    permissions:
+      issues: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Open, update or close the tool set issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          failed=$(python3 -c 'import json,os; d=json.loads(os.environ["NEEDS"]); print(" ".join(k for k,v in d.items() if v.get("result")=="failure"))')
+          cancelled=$(python3 -c 'import json,os; d=json.loads(os.environ["NEEDS"]); print(" ".join(k for k,v in d.items() if v.get("result")=="cancelled"))')
+          res() { python3 -c 'import json,os,sys; d=json.loads(os.environ["NEEDS"]); print((d.get(sys.argv[1]) or {}).get("result",""))' "$1"; }
+          published=$(res publish)
+          checked=$(res check)
+          label="tools-build"
+          t_check="Tool set check failed"
+          t_build="Tool set workflow failed"
+          num="" title=""
+          IFS=$'\t' read -r num title < <(gh issue list --repo "$REPO" --label "$label" --state open --json number,title \
+            --jq '.[0] | select(. != null) | [(.number | tostring), .title] | @tsv' 2>/dev/null || true) || true
+          if [ -n "$failed" ]; then
+            gh label create "$label" --repo "$REPO" --color B60205 --description "Tool set workflow failed" >/dev/null 2>&1 || true
+            body="The tool set workflow failed ($EVENT): **$failed**. Run: $RUN_URL"
+            if [ "$failed" = "check" ]; then t_new="$t_check"; else t_new="$t_build"; fi
+            if [ -n "$num" ]; then
+              gh issue comment "$num" --repo "$REPO" --body "$body"
+              # selhání sestavení v issue o kontrole → název podle závažnějšího (úspěšná kontrola ho pak nezavře)
+              if [ "$t_new" = "$t_build" ] && [ "$title" != "$t_build" ]; then
+                gh issue edit "$num" --repo "$REPO" --title "$t_build" >/dev/null || true
+              fi
+            else
+              gh issue create --repo "$REPO" --label "$label" --title "$t_new" --body "@$OWNER $body"
+            fi
+          elif [ -z "$cancelled" ] && [ -n "$num" ]; then
+            if [ "$published" = "success" ]; then
+              gh issue close "$num" --repo "$REPO" --comment "Run $RUN_URL published a new tool set - closing."
+            elif [ "$checked" = "success" ] && [ "$title" = "$t_check" ]; then
+              gh issue close "$num" --repo "$REPO" --comment "Run $RUN_URL: the version check works again - closing."
+            else
+              echo "::notice::issue #$num stays open - this run did not build or publish a tool set"
+            fi
+          fi

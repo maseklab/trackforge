@@ -2,52 +2,31 @@
 All notable changes to TrackForge are documented in this file. The format is based on Keep a Changelog and the
 project uses Semantic Versioning.
 
-## [0.1.0] - Unreleased
+## [0.35.0] - 2026-12-31
+
+The first release. TrackForge grew out of MKV Master Suite, a private tool for adding Czech dubs to movies; the version numbers continue from its version 35. The window is in Czech only for now, the command line speaks English and Czech.
 
 ### Added
-- Project skeleton: README (English and Czech), roadmap, MIT license.
-- `legacy/TrackForge.py`: the desktop app (Tkinter), built from MKV Master Suite v35. The original v35 is kept for comparison.
-- `tools/check_dub_sync.py`: checks the dub sync in finished MKV files (read only). Dialogue is left out of the measurement (centre channel / L−R), the result is a constant delay or a drift with a confidence level.
-- `tools/check_dub_sync.py --deep` / `--recheck`: second pass for films that could not be verified: five measurements (no centre, L−R, full mix, bass, speech timing) over longer windows; a point counts only where methods agree. Long runs save progress and can `--resume`.
-- `tools/fix_dub_sync.py`: fixes the delay (lossless) or drift (re-encoded with the same codec) into a copy, removes extra tracks and measures the copy again.
-- `tests/synthetic`: generator of test media with a known correct answer and a headless runner for the legacy app.
-
-- Desktop app: new tab "Fallback tracks": convert selected audio tracks (DTS, DTS-HD MA, TrueHD, FLAC, PCM…) to AC3 or E-AC3 with a chosen bitrate, optional stereo downmix and track name; each new track is placed right after its source, into a copy or in place.
-
-- Desktop app: "My conventions" settings applied after every mux, after fallback tracks and in the junk cleaner (also as a separate button): Default flag off on all tracks, track names removed (optionally kept only where a language has several tracks and the name tells them apart, e.g. dubbing actors), audio order original → Czech → others, within a language from the highest bitrate. Forced / hearing impaired / commentary flags are never changed.
-
-- Desktop app: new tab "Commentary and AD": finds commentary and audio description tracks among the audio tracks of a file or a whole folder. Besides the track name and flags, every other track of a language is compared by ear with the main track (same mix / audio description = same film plus extra speech in pauses / commentary = film turned down with someone talking over it). Tracks whose name does not match the sound are reported. Proposals are pre-checked; checked tracks can be removed losslessly (into a copy `.bez_komentaru.mkv` or in place) or only get the right flags.
-- `tools/track_roles.py`: the same detection from the command line, read only, optional CSV report.
-
-- Desktop app, tabs 1 and 2: new panel "Resulting MKV" – a preview of the output tracks in their final order. Order is changed by dragging, each track can be left out, renamed, and get the Default / Forced / Commentary / Visual impaired / Hearing impaired flags; "Back to my conventions" restores the default. The mux uses exactly what the preview shows. A "listen" button checks commentary and audio description tracks by ear and leaves them out of the output (can be put back). In the batch tab the preview replaces the track summary and is applied to every episode by track signature; it is saved with the queue.
-
-- Desktop app, preview "Resulting MKV": one button "Analyse tracks (audio + subtitles)". Subtitles: forced (few captions, or the PGS forced flag), SDH (text: sound descriptions and speaker names; PGS: same timing as the plain track with clearly more captions) and commentary (by label). A PGS track that also contains forced-flagged captions offers an extracted forced track ("Extracted") that is placed in the mux where the preview says, for any language. Audio and subtitles of both files are analysed at the same time; audio windows run in parallel.
-- Forced PGS extraction without Java: own PGS filter (`tools/sub_roles.py`, also used by the post-processing and the Auto Forced PGS tab); BDSup2Sub is only a fallback. Checked against official forced tracks (same captions and timing).
-- Quick forced guess straight after loading, from the caption counts stored in the MKV header.
-
-- Desktop app, tab 1: the second (dub) file is now optional. Without it the tab remuxes the good file by the preview (order, names, flags, analysis, extracted forced subtitles) and runs the usual post-processing. "Add file" in the preview adds external subtitles (SRT, ASS, SUP) or audio, in both modes: language guessed from the file name, manual delay in ms, non-UTF-8 subtitles read as Windows-1250; external subtitles are analysed together with the others (forced / SDH, forced extraction from SUP).
-- Analysis shows progress (percent per file, elapsed time) and can be cancelled while a file is being read.
-
-- Image subtitles (PGS and DVD VobSub) show after the analysis whether they contain forced captions: "forced: none", "forced: 12 of 830 → can be extracted" or "all forced", plus a summary line in the log. DVD subtitles are now analysed too (forced command in the SPU control sequence) and forced captions can be extracted from them like from PGS.
-- Audio tracks without a stated bitrate (DTS-HD MA, TrueHD, FLAC without mkvmerge statistics) show an estimate (≈ kb/s) from four short windows copied without decoding.
-
-- MKV tags (see `docs/tagy.md`): the result takes its global tags only from the good source, read before the mux (nothing from the dub source). The cleaner keeps global tags starting with `ENCODING_`, `AUDIO_SYNC_`, `SUB_SYNC_` and the track statistics (bitrate in MediaInfo), and drops the rest; with the cleaner off the good source's global tags stay unchanged. After a sync TrackForge writes `AUDIO_SYNC_CHECK` / `SUB_SYNC_CHECK` = `verified` (confirmed by the control measurement) or `manual` (set or accepted by a person) and `AUDIO_SYNC_DATE` / `SUB_SYNC_DATE` (UTC, same format as `ENCODING_DATE`). `tools/fix_dub_sync.py` writes the same tags into its corrected copies. `tools/mkv_tags.py` shows what cleaning would keep and drop.
-
-- Batch tab: the analysis engine settings (number of points, radar mode) are now visible there; they are shared with tab 1 and saved in the configuration. The episode list and the result preview are separated by a bar that can be dragged to change their height; the position is remembered.
+- **Sync of a dub:** takes audio and subtitles from another copy of the same movie, finds the delay and the difference in tempo (PAL 25 fps against 23.976 / 24 fps) and adds the tracks to the good film without touching its picture and its own tracks. Works for single films, for whole seasons in a batch, and by hand for difficult cases.
+- **Checks its own result:** the finished sync is measured at many short places of the whole film, by music and effects, not by dialogue. A result that cannot be confirmed is refused, and the log says whether the dub drifts, jumps, or only cannot be measured.
+- **Good film with another mix of the original:** the dub is then checked against the original in its own file; when the sound of the two files does not agree at all, the pictures are compared, also with other black bars or HDR against SDR.
+- **Repair of a badly timed dub without encoding:** a constant offset is added; an AC-3 or E-AC-3 dub that drifts or jumps gets whole frames left out or silent ones put in, in quiet places, and is measured again. When the exact place of a jump cannot be found, the log says which part to listen to and the result is not marked as verified. Another cut of the film (a jump over 1 s) is refused.
+- **Safe for Plex:** a dub delayed by more than 0.5 s gets silence in front instead of an empty start, which sends Plex transcoding into an endless restart. A new tab finds and repairs finished films with this problem.
+- **Preview of the result:** order, names and flags of the tracks before the mux; tracks can be left out, external subtitles and audio added, and a film can be put in order without a second copy.
+- **Commentary and audio description** are recognised by comparing their sound with the main track, not only by name, and can be removed or get the right flags.
+- **Subtitles:** forced, SDH and commentary tracks are recognised by their content; forced captions are taken out of Blu-ray (PGS) and DVD subtitles without Java; ASS becomes clean SRT; duplicate and empty tracks are removed.
+- **Duplicate DTS cores:** finds films with the DTS core stored a second time next to DTS-HD, shows how much space it takes and removes the copy only after a bit-exact proof.
+- **Clean-up of finished films:** junk names, covers and attachments, own conventions for order, names and Default flags, AC3 / E-AC3 fallback tracks for DTS, TrueHD and FLAC, and a check of the finished file.
+- **MKV tags:** encoding details (`ENCODING_*`, as HB Cluster writes them) and the statistics of the tracks stay; TrackForge adds how and when the sync was verified (`AUDIO_SYNC_*`, `SUB_SYNC_*`), see [docs/tags.md](docs/tags.md).
+- **Own tools:** the app downloads one exact, tested set of FFmpeg and MKVToolNix for every version, so the results are the same everywhere. It can be switched off and your own tools used instead.
+- **Command line and Python package:** `python -m trackforge_core` with JSON output for everything that measures and analyses, for repairs of the start of the audio and for DTS cores, see [docs/core.md](docs/core.md).
+- **Library check:** `tools/check_dub_sync.py` measures the sync of finished films without changing them, `tools/fix_dub_sync.py` corrects them into a copy.
 
 ### Fixed (compared to MKV Master Suite v35)
-- PAL dubs (25 fps against 23.976 / 24 fps): the dub is now stretched before it is compared, so the sync is found
-  reliably instead of by chance.
-- 25 → 24 and 25 → 23.976 are no longer confused; the closest conversions are checked by measurement.
-- A jump in the delay (different cut) is detected and refused instead of being stretched or silently ignored.
-- New check of the finished sync at 8 points across the whole movie; unconfirmed results are refused in batch mode.
-- An FFmpeg error is no longer treated as success; unmeasurable windows no longer count as a 0.000 s delay.
-- Removing duplicate or empty subtitles no longer turns a cover image attachment into a video track; such existing
-  tracks are removed by the junk cleaner.
-- The junk cleaner no longer fails completely when a track has the Default flag set.
-- A track name containing "ma" is no longer taken as lossless audio.
-- Commentary, visual impaired and hearing impaired flags are read from mkvmerge correctly (they were looked up under wrong keys).
-- Commentary tracks are no longer pre-selected for the output and can never be chosen as the reference track for the sync (audio description had too small a penalty: a 6-channel AD track could still win).
-- The batch used the radar settings from tab 1 without showing them anywhere.
-- The cleaner no longer deletes all tags (`--tags all:`): it used to remove the encoding information and the track statistics too, so MediaInfo lost the bitrate after cleaning.
-- "My conventions" keep the name of commentary and audio description tracks and put them after the other tracks of the language.
+- The source films are never changed or overwritten, a failed or cancelled job leaves no unfinished files behind, and *Storno* (cancel) waits until a header of a film is written, so it cannot damage it.
+- 25 → 24 and 25 → 23.976 fps are no longer confused, and a missing scene is recognised instead of being stretched or ignored.
+- An error of FFmpeg is no longer taken as success or as an empty track, and a result without video or sound is noticed.
+- Removing subtitles no longer turns a cover image into a video track; existing ones are cleaned up.
+- The clean-up no longer deletes all tags and statistics, so MediaInfo keeps showing the bitrate.
+- Fallback AC3 tracks play in sync with their source, are made also for DTS-HD MA with statistics, and are not skipped because of a commentary in AC3.
+- Commentary and audio description are never used as the reference track for the sync, and their flags are read correctly.

@@ -1,0 +1,414 @@
+# Jádro TrackForge (`trackforge_core`)
+
+[← README](../../README.cs.md) · [English](../core.md)
+
+Výpočetní část TrackForge jako balík v Pythonu bez okna. Stejný kód používá desktopová aplikace, příkazová řádka
+i [HB Cluster](https://github.com/maseklab/hb-cluster), takže se jejich výsledky nemohou rozejít.
+
+- **Bez okna a bez nastavení:** jádro nečte nastavení žádné aplikace. Cesty k nástrojům a volby dostává (`Ctx`, `Tools`).
+- **Jen numpy.** Vzájemná korelace a převzorkování jsou napsané v numpy (desktopová aplikace dřív používala SciPy;
+  výsledky se shodují až na zaokrouhlení desetinných čísel). Vyplnění začátku zvuku funguje i bez numpy, viz `gap fix`.
+- **Jen relativní importy:** balík funguje i jako kopie pod jiným názvem.
+- **Verze uvnitř:** `trackforge_core.__version__` (stejná jako aplikace), verze formátu JSON `trackforge_core.SCHEMA`.
+
+## Příkazová řádka
+
+```
+python -m trackforge_core [volby] <příkaz> ...
+
+  probe SOUBOR...                       stopy souborů tak, jak je čte desktopová aplikace
+  roles CESTA... [--no-audio]           komentáře a zvukový popis mezi zvukovými stopami
+  subs CESTA...                         forced, SDH a komentáře mezi titulky, forced titulky uvnitř PGS (čte celé soubory)
+  solve DOBRÝ DABING [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
+                [--add IDX...] [--keep-good IDX...] [--no-fps] [--repair SLOŽKA]
+                                        tempo a posun dabingu + ověření po celé délce filmu
+  verify DOBRÝ DABING --tempo T --delay D [--mode classic|envelope] [--rule anchors|legacy]
+                [--add IDX...] [--keep-good IDX...]
+                                        ověření zadaného tempa a posunu
+  dts scan CESTA... [--report SLOŽKA] [--all]   jádra DTS: kolik souborů, jak velké, kolik místa se ušetří
+  dts verify CESTA...                   jádra DTS: úplný důkaz a kontrolní stopa u posunutého jádra (čte celé soubory)
+  dts merge CESTA... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
+                                        jádra DTS: odebrat samostatné jádro po důkazu a kontrole
+  gap scan CESTA... [--min 2.0] [--all]  zvuk, který začíná pozdě (Plex), a záložní AC-3 se ztraceným posunem
+  gap fix CESTA... [--min 2.0] [--in-place] [--suffix .bez_mezery]
+                                        doplní začátek tichem
+  tools status                          je sada nástrojů této verze na disku? (nikam se nepřipojuje)
+  tools install [--file ARCHIV]         stáhne sadu nástrojů (nebo ji vezme ze souboru), ověří ji a přepne na ni
+
+solve / verify:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprobe), jinak se vyberou samy
+                 --rule                         anchors (výchozí) nebo legacy (8 oken po 40 s jako do 0.35.0-dev.2)
+                 --add IDX...                   stopy z DABINGU, které se přidají: každá se ověří proti DOBRÉMU
+                 --keep-good IDX...             stopy, které z DOBRÉHO zůstanou (stopa stejného jazyka se ověří
+                                                proti přidávané); výchozí všechny zvukové stopy DOBRÉHO
+                 --no-fps                       nepoužít snímkování videí (solve)
+                 --repair SLOŽKA                přidávaná stopa AC-3 / E-AC-3, která plave nebo skáče, se bez převodu
+                                                opraví do této složky (solve)
+roles / subs / dts: --no-recursive                 jinak se ve složkách hledají .mkv i v podsložkách
+Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak sada nástrojů,
+                                                jinak PATH)
+                 --tools auto|set|path          které nástroje: sada, když je stažená / jen sada / nikdy sada
+                 --tools-dir SLOŽKA             složka se sadami nástrojů
+                 --lang cs|en (textová pole), --progress (procenta a kroky na stderr), --pretty, --out SOUBOR,
+                 --temp SLOŽKA, --workers N
+```
+
+Filmy zapisuje jen `dts merge` a `gap fix`; `tools install` zapisuje jen do složky se sadami nástrojů; všechny ostatní příkazy jen
+čtou.
+
+**Výstup je vždy jeden objekt JSON** na stdout (UTF-8), i po chybě:
+
+| Pole | Význam |
+|---|---|
+| `tool`, `version`, `schema`, `command` | `trackforge_core`, verze jádra, verze tohoto formátu (zvyšuje se jen při nekompatibilní změně), příkaz |
+| `ok` | `true` = příkaz proběhl (odmítnutí jako `refused_cut` je normální výsledek); `false` = chyba |
+| `error` | když je `ok` `false`: `code` (`not_found` = zadaný soubor nebo složka neexistuje, `cancelled`, `unexpected` nebo druh chyby: `ToolError`, `ProbeError`, `ValueError`, `OSError`…) a `message` |
+| `tools` | které nástroje se použily: `source` (`set`, `own`), `set`, `wanted` (sada této verze), `verified` (`true`, jen když je všech pět programů ze sady této verze) a `versions` – verze programů |
+| `events` | `solve` a `verify`: průběh měření jako kódy a čísla (viz níže) |
+
+**Návratový kód:** 0 = příkaz proběhl, 1 = chyba, 2 = chybné argumenty, 130 = zrušeno (Ctrl+C zastaví i běžící nástroj).
+
+### `tools`
+
+Každá verze jádra má přesně danou jednu sadu nástrojů (`trackforge_core/toolset.json`): FFmpeg, FFprobe, `mkvmerge`,
+`mkvextract` a `mkvpropedit`, sestavené a vyzkoušené v tomto repozitáři. `install` stáhne archiv pro daný systém, ověří
+SHA-256 archivu i každého programu, nechá všech pět programů udělat malou zkušební práci a teprve pak na sadu přepne.
+Když cokoli selže, nic se nezmění a zůstane poslední funkční sada. Na disku zůstávají dvě nejnovější sady.
+
+`toolset`: `state` (`ready` = sada této verze, `older` = jen poslední funkční sada, `missing`, `unsupported` = pro tento
+systém sada není), `wanted`, `set`, `dir`, `root`, `versions`, `tools` (cesty). Kódy chyb: `toolset_platform`,
+`toolset_network`, `toolset_checksum`, `toolset_file` (zadaný soubor není sada této verze), `toolset_archive`,
+`toolset_trial` (nové programy se nespustily), `toolset_space`, `toolset_disk`, `toolset_missing` (`--tools set` bez
+sady).
+
+Složka: `%LOCALAPPDATA%\TrackForge\tools`, na Linuxu `~/.local/share/trackforge/tools`; jiná přes `--tools-dir` nebo
+proměnnou `TRACKFORGE_TOOLS_DIR`. Bez internetu stačí zkopírovat archiv `tf-tools-…` z vydání a použít
+`tools install --file`.
+
+### `probe`
+
+`files[]`: `path`, `duration`, `audio[]` (`idx` = index ffprobe, `mkv_id`, `lang_raw` (sjednocený: cze, eng, slo…),
+`title_raw`, `codec`, `channels`, `bit_rate`, `bit_rate_est` (odhad u bezztrátových stop bez statistik),
+`is_default`, `is_ad`, `is_comm`), `subs[]` (`idx`, `mkv_id`, `lang_raw`, `title_raw`, `codec`, `forced`,
+`is_default`, `is_sdh`, `is_comm`, `frames`), `mkv_v` (ID skutečných videostop podle mkvmerge, bez obrázků obalu).
+
+### `roles`
+
+`files[]`: `path`, `duration`, `note` (`fewer_than_two_audio_tracks` nebo `null`) a `tracks[]` s `idx`, `mkv_id`,
+`lang`, `codec`, `channels`, `title` a:
+
+| Pole | Hodnoty |
+|---|---|
+| `role` | `main` (hlavní), `same` (stejný mix), `commentary` (komentář), `ad` (popis pro nevidomé), `score` (jen hudba), `other` (jiný dabing nebo mix), `unknown` |
+| `label_role` / `audio_role` | role podle označení (příznak, název) / podle zvuku, nebo `null` |
+| `confidence` | `certain`, `high`, `medium`, `by_label`, `none` (jistá, vysoká, střední, podle názvu, -) |
+| `mismatch` | označení a zvuk si odporují |
+| `propose_remove` | navrženo k odebrání (komentář, popis pro nevidomé) |
+| `reason` | `label_confirmed`, `label_but_sounds_like`, `label_but_same`, `label_unclear`, `label_unverified`, `unlabeled_by_audio`, `audio`, `only_track_of_language`, `not_measured` |
+| `audio_reason` | `main_of_language`, `audio_same`, `audio_ad`, `audio_commentary`, `audio_other`, `audio_failed` |
+| `metrics` | `match` (% úseků po 100 ms, které zní jako hlavní stopa), `extra` (% s řečí navíc), `lag_ms`, `points` |
+| `text` | totéž jednou větou v jazyce `--lang` |
+
+### `subs` (od 0.35.0-dev.10)
+
+`files[]`: `path` a `tracks[]` s `idx`, `mkv_id`, `lang`, `codec`, `title`, označením `forced`, `sdh`, `comment` a:
+
+| Pole | Hodnoty |
+|---|---|
+| `role` / `label` | `full` (plné), `forced`, `sdh`, `commentary`, `unknown` / role podle označení, nebo `null` |
+| `confidence` | `certain`, `high`, `medium`, `label` (jen podle označení), `none` |
+| `mismatch` | označení říká něco jiného, nebo zvláštní stopa označení nemá |
+| `n`, `n_forced` | počet titulků, z toho se značkou forced (PGS, VobSub) |
+| `forced` | `none`, `some`, `all`, `unknown`, u textových titulků prázdné |
+| `extractable` | forced je jen část titulků: dají se vytáhnout jako samostatná stopa |
+| `why`, `note`, `text`, `forced_text` | důvod jako kód s čísly, jak sedí označení, obojí jako věty podle `--lang` |
+
+### `solve` a `verify`
+
+Model synchronizace je `t_dobrý = delay + t_dabing / tempo` (sekundy; kladný posun pustí dabing později).
+
+`solve` vrací `status`:
+
+| `status` | Význam |
+|---|---|
+| `verified` | ověření po celé délce filmu prošlo, stejně jako kontrola každé přidávané stopy |
+| `unverified` | ověření neprošlo: výsledek odmítnout, nebo nechat rozhodnout člověka; `message.reason` říká proč (viz níže, `added` = přidávaná stopa nesedí, `track`, `lang`, `verdict`, `where` a neúspěšné kontroly v `message.checks`); `message.refined` = `true`, když je posun medián několika jednoznačných míst, která se shodují (lepší návrh než radar) |
+| `optical_unverified` | optický režim (střihy v obraze), zvukem neověřeno |
+| `refused_cut` | skok v posunu (jiný sestřih); `message`: `offset_before`, `offset_after`, `around_pct` |
+| `refused_parts` | málo souhlasných měření; `message`: `valid`, `points` |
+
+Dále `tempo`, `delay`, `drift`, `source` (`prescan` = standardní převod snímkování, `radar`), `candidate`
+(`1:1`, `25>23.976`, `24>23.976`, `25>24`, `23.976>25`, `24>25`, `23.976>24`, `nonstandard`), `method`,
+`verification`, `radar` (`all`, `valid`, `win_sec`, `points`, `kind`, `cut_suspect`), `durations`, `pair` (`good`,
+`bad`, `lang`, `lang_bad`), `rule`, `fps` (`good`, `bad` nebo `null`) a `added[]` (`idx`, `lang`, `same_lang_good`).
+
+`relation` říká, podle čeho jsou soubory srovnané: `sound` (zvuk) nebo `picture` (obraz, viz *Přidávaný dabing*). `added_tracks[]` je to,
+co se ví o každé přidávané stopě:
+
+| Pole | Význam |
+|---|---|
+| `track`, `lang`, `ok` | index ffprobe v souboru s dabingem, jazyk, zda se smí použít |
+| `verdict` | `fits` (sedí), `offset` (stálý posun), `drifts` (plave), `jumps` (skáče), `contradiction` (rozpor), `unmeasurable` (nejde změřit) |
+| `via` | `direct` = změřeno proti kvalitnímu filmu, `dub_file` = přes originál z jejího souboru |
+| `extra` | sekundy, které se u téhle stopy přičtou k `delay` |
+| `where` | proti čemu je vidět plavání nebo skok: `good` (kvalitní film), nebo `own` (originál z jejího souboru) |
+| `repaired`, `path`, `delay_ms` | opravená stopa a její posun ve filmu (místo `delay` a `extra`) |
+| `inserted`, `dropped`, `edits[]`, `share` | vložené tiché a vynechané rámce, místa (`t`, `frames`, `level` v dB), podíl míst do 40 ms po opravě |
+| `unsure[]` | úseky (`from`, `to` v sekundách kvalitního filmu, `jump` v s), kde je místo skoku jen odhad a je potřeba je poslechnout; `ok` je pak `false`, stopa je `repaired` a `status` zůstane `unverified` |
+| `repair_error`, `repair_detail` | proč se neopravila: `format`, `tempo`, `few_places`, `hole`, `cut`, `too_many`, `read_error`, `frames`, `check`, `tool` |
+
+`verification` (`verify` ho vrací přímo): `passed` a `checks[]`:
+
+| Pole | Význam |
+|---|---|
+| `role` | `reference` = dvojice, na které se synchronizace měřila; `added` = přidávaná stopa proti referenční stopě kvalitního souboru; `dub_vs_dub` = proti stopě stejného jazyka, která z kvalitního souboru zůstane; `added_vs_bad_ref` = proti originálu z jejího souboru; `picture` = obraz obou souborů |
+| `rule` | `anchors`, `anchors_added`, `anchors_own`, `picture` nebo `legacy` |
+| `passed`, `reason` | proč neprošlo: `few_anchors`, `jump`, `inconsistent`, `drift`, `spread`, `offset` (viz Měření); u obrazu `no_picture`, `few_places`, `picture_differs` |
+| `replaced` | `true` = neprošla nebo nic neřekla, ale stopa se ověřila jinak |
+| `ok`, `measured`, `total` | jednoznačná místa, která se shodují / jednoznačná místa / změřená místa (`legacy`: body v toleranci / změřené body) |
+| `median`, `tol` | medián odchylky od modelu u míst, která se shodují (s), tolerance kolem něj |
+| `jumps[]` | `pct`, `t`, `before`, `after`, `size` (s), `n_before`, `n_after`, `consistent` (obě části se uvnitř shodují) |
+| `limits` | meze pravidla, změřený `drift` (s) a `long_window` / `long_used`, když se použila dlouhá okna |
+| `track` | index ffprobe kontrolované stopy dabingu |
+| `points[]` | `pct`, `t_good`, `window`, `offset` (odchylka od modelu v sekundách nebo `null`), `quality`, `psr`, `method` (měřený signál: `no_center`, `side`, `full`, `noise`, `…+wave` = zpřesněno průběhem vlny), `counted`, `note` (`low_psr`, `read_error`, `silence`, `before_start`), `extra` (všechny signály místa) |
+
+Události (`events[]`, pole `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
+`prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (u přidávaných stop
+s popiskem `added`, `corrected` s přičteným posunem, `repaired`), `added.result`, `picture.start`, `repair.start`, `repair.read`,
+`repair.curve`, `repair.check`, `repair.result`, `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`,
+`tempo.same_fps`, `tempo.candidates`, `tempo.nonstandard`, `tempo.fallback_1to1`, `candidate`, `solve.chosen`.
+Desktopová aplikace z přesně těchto událostí skládá svůj log.
+
+### `dts scan`, `dts verify`, `dts merge`
+
+DTS-HD MA a HRA v sobě nesou klasické jádro DTS. HandBrake a některé ripovací programy umí to jádro zapsat i jako
+samostatnou stopu, takže je v souboru dvakrát. Sloučení samostatnou kopii odebere; přehrávače, které DTS-HD neumí,
+najdou jádro uvnitř DTS-HD.
+
+1. **Párování** (stejné pravidlo jako HB Cluster): stejný jazyk; jádro 5.1 patří k DTS-HD 5.1 nebo 7.1, stereo DTS
+   (komentář) nikdy k 5.1 / 7.1; každé DTS-HD dostane nejvýš jedno jádro. Při více možnostech rozhodne sousední stopa
+   a stejný počet rámců.
+2. **Důkaz** (jedno úplné čtení): každý rámec samostatného jádra musí být bit po bitu stejný jako jádro uvnitř DTS-HD
+   (bitstream filtr FFmpeg `dca_core`), ve stejném pořadí a ve stejném čase (±3 ms: MKV ukládá celé milisekundy a každou
+   stopu zaokrouhluje zvlášť; rámec DTS trvá 10,67 ms). Jádro smí být kratší. Lišit se smí
+   jen na krajích: nejvýš 2 rámce navíc na samém začátku, 6 na samém konci (64 ms) a jiný obsah úplně posledního rámce (`last_differs`;
+   od 0.35.0-dev.14) – konec stopy program, který soubor vytvořil, často ořízne nebo doplní. Jádro se stejným zvukem v jiném, stále stejně posunutém čase se ohlásí i s posunem
+   (`core_shifted`), s posunem, který se po filmu mění po částech – třeba když v jedné ze stop chybí rámec –, i s částmi
+   a jejich posuny (`core_segments`). Cokoli jiného nebo chyba čtení jádro odmítne.
+2b. **Posunuté jádro** (`core_shifted`, `core_segments`): jediný návrh je **odebrat samostatné jádro**. DTS-HD se nikdy
+   neposouvá: hraje dál jako dosud a přehrávač bez DTS-HD dostane jádro zevnitř DTS-HD, ve stejném čase jako DTS-HD.
+   V DTS-HD smí chybět nejvýš 2 rámce jádra (21 ms), jinak je to `core_differs`. Odebrání vždy čeká na potvrzení
+   (`--accept-shifted`; okenní aplikace: tlačítko u souboru) – do té doby soubor čeká (`waiting`) a nic se nezapíše.
+   Když přehrávače teď začínají jádrem, aplikace upozorní, že se časování zvuku změní o ten posun. **Kontrolní stopa**
+   je jen informace: jiná stopa téhož jazyka v souboru (AC-3, E-AC-3, TrueHD…, ne komentář ani popis; přednostně 5.1),
+   proti které se DTS-HD i jádro změří na 16 místech po 20 s (kotvy měření níže). Nikdo neví, z čeho vznikla – AC-3
+   vyrobené z jádra nebo z DTS-HD jen opakuje časování svého zdroje –, proto o ničem nerozhoduje; když hraje s jádrem
+   a ne s DTS-HD, aplikace doporučí zkontrolovat synchronizaci filmu. Místa musí zopakovat posun známý z důkazu
+   (±2 ms); její vlastní stálý posun (surové AC-3: +5,3 ms kodéru) se změří a odečte tam, kde jádro a DTS-HD souhlasí,
+   jinde se toleruje do 6 ms.
+3. **Sloučení** přes mkvmerge, jen ověřená jádra: když má soubor víc dvojic a projdou jen některé, ostatní jádra zůstanou
+   (`skipped`). Všechno ostatní zůstane: obraz, ostatní zvuk, titulky, kapitoly, přílohy, globální tagy, názvy
+   a příznaky stop. Pokud bylo výchozí stopou jádro, dostane příznak Default stopa DTS-HD.
+4. **Kontrola** (jedno úplné čtení výsledku): každá ponechaná stopa rámec po rámci stejná jako v originálu (obraz po
+   odstranění sad parametrů, které mkvmerge může přidat; do prvního snímku H.265 i SEI, které je bajt po bajtu v hlavičce stopy –
+   tam ho nechává HandBrake; od 0.35.0-dev.15; časy zvuku a titulků se smí lišit zaokrouhlením do 5,5 ms,
+   nikdy posunem celé stopy), kapitoly (jejich čísla se smí změnit, jen když je HandBrake očísloval 1, 2, 3…), přílohy, globální tagy, názvy a příznaky stop.
+5. **Výsledek:** nový soubor `<název>.dts_slouceno.mkv` vedle originálu. S `--in-place` se originál nahradí – až po
+   prošlé kontrole, přes dočasný soubor ve stejné složce a po kontrole volného místa. `--in-place` nepoužívejte
+   u souborů, které ještě sdílíte (torrenty): změní se jejich obsah.
+
+`dts scan` čte jen hlavičky souborů. `totals`: `files`, `bytes`, `files_with_pairs`, `pairs`, `bytes_with_pairs`,
+`saving`, `saving_estimated_files`, `frames_mismatch_pairs`, `frames_unknown_pairs`, `errors`, `groups` (podsložky),
+`truehd_ac3_files`, `truehd_ac3_bytes` (TrueHD + AC3 se jen hlásí: TrueHD v MKV jádro AC3 nenese, takže není co
+slučovat). `files[]` (s páry nebo chybou, `--all` = všechny): `path`, `size`, `duration`, `saving`, `error`,
+`truehd_ac3`, `pairs[]` (`hd`, `core` (stopa: `idx`, `lang`, `channels`, `profile`, `bit_rate`, `frames`, `bytes`,
+`default`, `title`), `saving`, `saving_estimated`, `frames_equal`, `frames_diff`). `--report SLOŽKA` zapíše
+`dts_report.md`, `dts_report.csv` a `dts_report.json`.
+
+`dts verify`: `files[]` s `path`, `pairs`, `ok`, `error`, `proof[]`, `control[]` a `proposals[]`. `proof[]`: `hd`,
+`core`, `ok`, `verdict` (`ok`, `core_shifted`, `core_segments`, `core_differs`), `matched`, `mismatched`,
+`core_frames`, `hd_frames`, `lead_extra`, `trail_extra`, `interior_missing`, `hd_extra`, `found_pct` (% rámců jádra,
+jejichž obsah je kdekoli v DTS-HD), `not_found` (počet ostatních), `shift_ms` (stálý posun, čas jádra − čas DTS-HD,
+kladný = samostatné jádro hraje později; `null` = bez posunu nebo jiný zvuk), `segments` (`start`, `end` v s jádra,
+`shift_ms`, `frames`) a `cover_pct`. `control[]` (u `core_shifted` / `core_segments`): `hd`, `core`, `lang`, `track`
+(index nebo `null`), `codec`, `channels`, `finding` (`agrees_hd` – hraje s DTS-HD, `agrees_core` – hraje s jádrem,
+`unclear`, `few_points`, `unreliable`, `no_track`), `bias_ms` / `bias_known` (vlastní posun kontrolní stopy),
+`hd_ms` / `core_ms` (o kolik později stopa hraje než kontrolní stopa, po odečtení jejího posunu), `measured`, `agree`,
+`places[]`, `seconds`. `proposals[]`: `action` (`remove_core`), `hd`, `core`, `lang`, `shift_ms`, `segments`,
+`not_found`, `plays_core` (přehrávače teď začínají jádrem), `track`, `finding`.
+
+`dts merge`: `scan_totals`, `totals` (`files`, `merged`, `partial`, `waiting`, `refused`, `errors`, `saved`)
+a `results[]`: `path`, `status` (`merged` – i když se odebrala jen některá jádra –, `waiting` – odebrání posunutého
+jádra čeká na potvrzení, nic se nezapsalo –, `nothing`, `refused`, `error`, `cancelled`), `reason`, `detail`,
+`out_path`, `in_place`, `size_before`, `size_after`, `saved`, `pairs`, `proof`, `control`, `proposals` (čekající),
+`applied` (provedené), `default_moved`, `skipped` (jádra, která v souboru zůstala: `hd`, `core`, `lang`, `reason`,
+`shift_ms`, `segments`), `seconds`. Důvody: `no_pairs`, `probe_failed`, `ffmpeg_without_dca_core`, `output_exists`,
+`no_space`, `read_error`, `core_differs`, `needs_confirmation`, `track_map_failed`, `mux_failed`,
+`read_error_output`, `check_streams`, `check_packets`, `check_meta`, `check_chapters`, `check_tags`,
+`check_attachments`, `source_changed`, `tool_failed`, `os_error`. Z Pythonu: `dts.merge_file(ctx, cesta,
+accept_shifted=…)` – `True` = každé posunuté jádro, seznam = jen tyto návrhy (nové měření musí vyjít přesně stejně).
+
+## Z Pythonu
+
+```python
+from trackforge_core import Ctx, Tools
+from trackforge_core import dts, roles, sync
+from trackforge_core.measure import Track
+
+ctx = Ctx(tools=Tools.find(ffmpeg=r"C:\ffmpeg\bin\ffmpeg.exe"), cancel=lambda: stop_requested,
+          progress=lambda x: print(f"{x:.0%}"), on_event=print)
+tracks, result, duration = roles.analyze_file(ctx, "film.mkv")
+dobry, dabing = Track("dobry.mkv", 1, 6, "eng"), Track("dabing.mkv", 1, 2, "cze")
+sol = sync.solve_sync(ctx, dobry, dabing, dur_dobry, dur_dabing, sync.SolveOptions(mode="envelope"),
+                      fps=(23.976, 25.0), added=[(Track("dabing.mkv", 2, 2, "slo"), None)])
+report = dts.scan(ctx, ["/filmy"])
+```
+
+Zrušení vyvolá `trackforge_core.Cancelled` a zastaví běžící nástroj; selhání nástroje vyvolá `ToolError`.
+
+### Skládání výsledného filmu (od 0.35.0-dev.6)
+
+`trackforge_core.mux` vyrobí výsledné MKV ze seznamu stop v pořadí výstupu: stopy kvalitního souboru, stopy dabingu
+(posunuté bezztrátově, nebo natažené na jiné tempo a převedené do AC-3 640 kb/s) a samostatné soubory (externí titulky
+a zvuk). Na nic se neptá: jestli se ořízne konec (`overhang`, `can_trim`) a jestli se smí změnit tempo, rozhoduje volající.
+V příkazové řádce zatím není.
+
+```python
+from trackforge_core import fallback, mux
+job = mux.Job(good="dobry.mkv", dub="dabing.mkv", out="film.mkv", video_ids=stopy_dobry["mkv_v"],
+              tempo=sol.tempo, delay_ms=round(sol.delay * 1000), stretch=sol.drift >= 0.2,
+              items=[mux.Item(mux.GOOD, "audio", stopy_dobry["audio"][0]),
+                     mux.Item(mux.DUB, "audio", stopy_dabing["audio"][0], mux.Flags(default=False, name="Čeština")),
+                     mux.Item(2, "subs", {"lang_raw": "cze"}, path="film.srt", delay_ms=0)])
+sol.apply(job.items)      # vlastní posuny a opravené stopy dabingu (od 0.35.0-dev.9; opravuje repair.repair_added)
+mux.run(ctx, job)
+fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film.mkv")   # t: z fallback.candidates
+```
+
+- Zdroje se jen čtou. Výstup, který je zároveň vstupem, se odmítne (`output_is_source`).
+- Výsledek vzniká vedle výstupu pod dočasným názvem a na místo se přesune až hotový; po chybě nebo zrušení nic nezbude
+  a starší výsledek zůstane.
+- Převedený zvuk (natažený dabing, záložní stopa) začíná v nule časové osy MKV: stopa, která začíná později, dostane
+  ticho, co leží před nulou, se odřízne. Nová stopa proto nepotřebuje vlastní posun.
+- Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`; selhání nástroje vyvolá
+  `ToolError`. Události: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
+
+### `gap scan`, `gap fix` a začátek zvuku (od 0.35.0-dev.7)
+
+Posun v kontejneru nechá díru: před prvním zvukem nejsou žádné pakety. Plex při převodu (DASH) drží jen posledních
+5 segmentů, takže u díry několika sekund první segment zmizí dřív, než zvuk začne, a převod se spouští pořád dokola.
+Začátek je čas **prvního paketu**; `start_time` z FFprobe u takové stopy hlásí 0.
+
+`mux.run` vyplní každou díru nad 0,5 s (`mux.LIMIT_MS`), `gap fix` opraví hotové soubory:
+
+| `method` | Stopy | Co se stane |
+|---|---|---|
+| `join` | AC-3, E-AC-3 bez Atmosu | tiché rámce stejného formátu před nezměněnou stopu, zbytek pod jeden rámec je posun; porovná se každý paket, jinak `encode` |
+| `encode` | FLAC, PCM (porovnané vzorek po vzorku), AAC; MP3 a ostatní do AC-3 | převod s tichem na začátku |
+| `keep` | DTS, DTS-HD, TrueHD, Atmos | stopa zůstane i s dírou, přidá se AC-3 640 kb/s od nuly, když jazyk AC-3 nemá |
+
+`gap scan`: `totals` (`files`, `with_gap`, `with_lost`, `errors`), `files[]`: `path`, `size`, `error`, `gaps[]` (`idx`, `lang`,
+`codec`, `profile`, `channels`, `title`, `first_ms`, `method`) a `lost[]` – AC-3 vyrobené do 0.35.0-dev.5 ze stopy s dírou:
+hraje o `shift_ms` dřív (`source` = stopa, ze které vzniklo, `places` = shoda po posunutí / tak, jak je).
+`gap fix`: `totals` a `results[]`: `path`, `status` (`fixed`, `nothing`, `refused`, `error`), `reason`, `detail`, `out_path`,
+`in_place`, `fixed[]`, `kept[]`, `added`, `seconds`. Než se výsledek uloží na místo, porovná se zbytek souboru paket po paketu.
+
+Z Pythonu bez numpy (od 0.35.0-dev.12): `gap.starts(ctx, cesta)` a `gap.fix_file(ctx, cesta, in_place=True, check_lost=False)`.
+`check_lost=False` vynechá hledání stop AC-3, které ztratily posun – jen to numpy potřebuje. S výchozím `True` bez numpy zůstane
+soubor beze změny (`status` `error`, `reason` `needs_numpy`). `extra_name="…"` (od 0.35.0-dev.14) určí název přidané stopy AC-3; jinak se jmenuje
+`Compatibility DD` se skutečným datovým tokem (640 kb/s, stereo a mono 256). Stačí FFmpeg, FFprobe a mkvmerge.
+
+Od 0.35.0-dev.8 se film čte jednou pro kontrolu i všechny stopy `join`, jednou ho čte mkvmerge a jednou se čte výsledek
+(`encode` a přidané AC-3 ho čtou znovu). Rozepsaný výsledek se jmenuje `_gap_tmp_….part`. Události: `gap.start`, `gap.read`, `gap.fill`,
+`gap.merge`, `gap.check`, `gap.done`; `gap.join_failed` a `gap.copy_failed` jsou varování.
+
+### Titulky (od 0.35.0-dev.10)
+
+`trackforge_core.subs` pozná, co jsou titulkové stopy zač, a vytáhne forced titulky z PGS a VobSub (`filter_forced`), bez Javy.
+`trackforge_core.subs_fix` upravuje hotový film; každá funkce vrací `Result` (`status` `nothing`, `unchanged`, `changed` nebo
+`failed`, `reason`, `removed`, `added`) a v příkazové řádce není:
+
+| Funkce | Co dělá |
+|---|---|
+| `ass_to_srt` | ASS / SSA → čisté SRT na stejné místo ve filmu; ASS, jehož SRT už film má, se jen odebere |
+| `dedup` | odebere stopy jednoho jazyka se stejnými slovy (text), nebo se stejným počtem a velikostí paketů (obrázky) |
+| `drop_empty` | odebere stopy beze slov nebo bez paketů |
+| `add_forced` | přidá forced stopu vytaženou z českých PGS, když ji film nemá |
+
+Film se nahradí jen novým souborem, který má přesně ty stopy, co mít má (`check_streams`). Stopa, která nejde přečíst, zůstane.
+Události: `subs.duplicate`, `subs.unreadable`, `subs.empty`, `subs.full`, `subs.ass_found`, `subs.ass_failed`, `subs.ass_empty`,
+`subs.ass_known`, `subs.ass_converted`, `subs.forced_found`, `subs.forced_try`, `subs.forced_unread`, `subs.forced_reader`,
+`subs.forced_count`, `subs.forced_none`.
+
+### Úklid, zvyklosti a tagy (od 0.35.0-dev.6)
+
+`trackforge_core.clean` pracuje s jedním hotovým souborem a mění ho na místě; remux (odebrání nebo přeřazení stop) vzniká
+vedle něj a na místo se přesune až hotový. Nic se nepřevádí. V příkazové řádce zatím není.
+
+| Funkce | Co dělá | Vrací |
+|---|---|---|
+| `clean(ctx, path, title, tags, attachments, default_flags, global_tags)` | název, tagy (viz [Tagy MKV](tags.md)), přílohy (fonty zůstanou u titulků ASS), obaly uložené jako video, příznaky Default | `Cleaned`; `error` = mkvpropedit selhal, hlavička zůstala |
+| `apply_style(ctx, path, Style(order, names, clear_title, clear_default))` | pořadí zvuku podle jazyka a datového toku, názvy stop (`keep`, `drop`, `distinct`), příznaky Default | `Styled` |
+| `check(ctx, path, expected_duration, expect_audio)` | může to být hotový film (jen hlavičky) | `Checked`: `ok`, `problem` = `missing`, `duration`, `no_video`, `no_audio` |
+| `drop_tracks(ctx, path, video, audio, subs, out)` | odebere stopy (ID z mkvmerge), do `out` nebo na místě | cestu, `None` = není co odebrat |
+
+`trackforge_core.tags`: `read`, `write_global`, `result_tags(source_tags, audio, subs, filtered)` – globální tagy výsledku
+z tagů kvalitního zdroje a nového stavu synchronizace (`Origin(changed, status)`). Tagy, které nejde přečíst, jsou `None`
+a pak se nemění.
+
+## Měření (od 0.35.0-dev.3)
+
+**Přesné čtení.** Každý měřený úsek se čte na časové ose kontejneru, tak jak ji vidí `mkvmerge --sync`: FFmpeg skočí
+o pár sekund dřív a přebytek se po dekódování odřízne (samotný skok může skončit o desítky ms vedle, v MKV bez videa
+i o ~200 ms), počítá se se začátkem souboru (stopa s CodecDelay ho posune o −5,333 ms) a stopa, která začíná později,
+dostane na začátek ticho (rozhoduje první paket, ne `start_time`). Začátky se čtou z JSON ffprobe; když z něj první
+paket nevyjde, ffmpeg zkopíruje první paket s jeho původním časem (textový výstup ffprobe se mezi verzemi FFmpeg liší).
+
+**Kotvy.** Ověření měří mnoho krátkých oken (20 s, jedno na 40 s filmu, 24 až 60) a počítají se jen místa
+s jednoznačnou shodou: PSR (špička minus medián lomeno směrodatnou odchylkou korelace mimo ±0,3 s) 8 a víc; šum má
+3–5. Každé místo porovná několik signálů po 200 hodnotách za sekundu a vyhraje ten nejjednoznačnější:
+
+| Signál | Co | Kdy |
+|---|---|---|
+| `no_center` | všechny kanály kromě středového (dialogy) | 5.1 / 7.1 v obou souborech |
+| `side` | L − R | stereo se stereofonním obsahem v obou souborech |
+| `full` | všechny kanály | stejný jazyk, nebo když nic jiného není |
+| `noise` | energie 1,5–3,9 kHz × spektrální plochost: smích, potlesk | vždy |
+
+Když se průběhy vlny vítězného signálu shodují (stejná nahrávka, r ≥ 0,4, jedna zřetelná špička), místo se zpřesní na
+zlomek milisekundy (`…+wave`). Když krátká okna najdou málo jednoznačných míst (mono sitcom s hudbou jen na začátku
+a na konci), stejná místa se změří ještě okny po 60 s a počítá se jednoznačnější výsledek.
+
+| Pravidlo | Projde, když |
+|---|---|
+| `anchors` (referenční dvojice) | aspoň 5 jednoznačných míst, z nich 75 % do ±40 ms od jejich mediánu, aspoň ve 2 třetinách filmu, medián do 0,5 s, žádný skok nad 150 ms (od 60 ms se hlásí), žádný drift nad 40 ms po filmu (špatné tempo); medián zpřesní posun |
+| `anchors_added` (přidávaná stopa) | totéž s aspoň 3 místy a mediánem do 80 ms (synchronizace už je známá) |
+| `legacy` | 8 oken po 40 s, 80 / 120 ms, aspoň 75 % změřených bodů (jako do 0.35.0-dev.2) |
+
+**Rozhodnutí.** Stejné snímkování obou videí znamená žádný převod: 0. fáze se vynechá a zkouší se jen 1:1. Když
+neprojde žádný kandidát tempa, návrhem zůstane 1:1 – nikdy jiné tempo. Převod snímkování, který 0. fáze našla, ale
+nepotvrdila, zůstane návrhem, když ani radar nic neověří. Každá stopa přidávaná z dabingu se ověří, až projde
+referenční dvojice; když některá nesedí, výsledek je `unverified`.
+
+### Přidávaný dabing (od 0.35.0-dev.9)
+
+Přímé měření přidávané stopy proti kvalitnímu filmu rozhoduje vždy, když říká něco jednoznačného. Teprve potom přijdou na řadu
+další cesty:
+
+1. **Jiný mix originálu.** Když má kvalitní film jiný mix, nemá s ním přidávaný dabing skoro nic společného. Dabing se pak měří proti
+   referenční stopě svého souboru (pravidlo `anchors_own`: aspoň 6 jednoznačných míst ve všech třetinách filmu). O souborech už se
+   ví, že k sobě sedí, takže dabing → originál z jeho souboru → kvalitní film. Dabing, který už tam plave nebo skáče, neprojde.
+   Neprojde ani takový, u kterého se pár jednoznačných míst proti kvalitnímu filmu shodne na jiném posunu.
+2. **Stejný posun po celém filmu.** Když se jednoznačná místa ve všech třetinách filmu shodují, patří posun k této jedné stopě
+   (`extra`). Stopa se s ním změří znovu. Titulkům a ostatním stopám zůstane společný posun.
+3. **Rozhodčí je obraz.** Když se referenční stopy obou souborů neshodují, porovná se obraz na 8 místech po 6 s (když to nestačí, na
+   dalších 8): bez černých pruhů, náhledy 32×18 v šedi se srovnaným jasem a kontrastem. Aspoň 4 jednoznačná místa v obou půlkách
+   filmu se musí shodnout na snímek přesně. Obraz říká jen to, jak k sobě sedí soubory; dabing se vždy měří ještě zvukem
+   a přičte se mu i malý posun, který proti kvalitnímu filmu má (od 15 ms).
+
+**Oprava bez převodu.** Dabing, který plave nebo skáče, jde opravit, když je v AC-3 nebo E-AC-3 bez Atmosu a nemění se mu tempo. Obě stopy
+se jednou dekódují od začátku do konce a posun se změří v úsecích po 16 s každé 4 s. V tichých místech se pak vynechají celé rámce
+(32 ms), nebo se vloží tiché; skok se srovná tam, kde nastal – místo se hledá
+podle zvukových vln bez středového kanálu. Kde je slyšet jen řeč a na špatné straně by mohly být víc než 4 s, je úsek v `unsure`
+a výsledek není ověřený. Všechny ostatní rámce zůstanou, jak byly. Hotová stopa se znovu
+změří po celém filmu: aspoň 90 % míst do 40 ms, jinak se nepoužije. Skok nad 1 s je jiný sestřih a neopravuje se; chybějící
+scény se nedoplňují.

@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a problem with TrackForge (English or Czech)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For **security vulnerabilities**, please do not open a public issue – use **Security → Report a vulnerability** instead (see `SECURITY.md`).
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected part
+      options:
+        - Sync of a dub (tab 1 or the batch)
+        - Commentary, audio description, subtitles
+        - Clean-up, fallback tracks, tags
+        - DTS cores
+        - Start of the audio (Plex)
+        - Installation, tool set
+        - Command line (trackforge_core)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: TrackForge version
+      description: Shown in the title of the window, or in the file `VERSION`.
+      placeholder: "0.35.0"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: System and Python
+      placeholder: "Windows 11, Python 3.13"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: What you did, what happened and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: The log from the window. Remove anything private (names of folders, films).
+      render: text
+
+  - type: textarea
+    id: media
+    attributes:
+      label: Tracks of the files
+      description: For a wrong or refused sync the output of `mkvmerge -J film.mkv` for both files helps. Please do not attach pieces of films.
+      render: text

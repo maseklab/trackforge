@@ -10,17 +10,17 @@ Typy oprav:
 
 Použití:
   1) podle reportu z check_dub_sync.py (jen vybrané filmy):
-     python fix_dub_sync.py --report D:\\MasekLab\\TrackForge\\reports\\dub_sync_report.json --only "Hot Rock" "Chaos Theory"
+     python fix_dub_sync.py --report D:\\TrackForge\\reports\\dub_sync_report.json --only "Film A" "Film B"
   2) ručně:
-     python fix_dub_sync.py --file "Y:\\Video Done\\Film (2000).mkv" --offset 3=-170
-     python fix_dub_sync.py --file "Y:\\Video Done\\Film (2000).mkv" --drop 4 --offset 3=-170
+     python fix_dub_sync.py --file "D:\\Filmy\\Film (2000).mkv" --offset 3=-170
+     python fix_dub_sync.py --file "D:\\Filmy\\Film (2000).mkv" --drop 4 --offset 3=-170
      python fix_dub_sync.py --file "..." --keep-one-cz
 
   --offset IDX=MS  : změřený posun stopy IDX (index z reportu, např. [3]) v ms; oprava ho odečte
   --drift IDX=A,B  : rozjíždění: posun A ms na začátku filmu a B ppm (z reportu)
   --out-dir        : kam uložit kopie (výchozí: podsložka "_TrackForge_opraveno" vedle filmu)
 
-Tagy kopie (viz docs/tagy.md): globální tagy originálu (ENCODING_* …) zůstanou. Po opravě posunu se zapíše
+Tagy kopie (viz docs/tags.md): globální tagy originálu (ENCODING_* …) zůstanou. Po opravě posunu se zapíše
 AUDIO_SYNC_CHECK = verified (kontrola kopie potvrdila, že všechny CZ stopy sedí) nebo manual (ruční oprava
 bez kontroly, --file s --no-verify) a AUDIO_SYNC_DATE. Když kontrola nic nepotvrdí, dřívější AUDIO_SYNC_* zmizí.
 """
@@ -146,7 +146,8 @@ def fix_file(path, offsets, drifts, drops, keep_one_cz, out_dir, tools, verify=T
             sr = t["sample_rate"]
             af = f"aresample=async=1:first_pts=0,asetrate={sr * (1.0 + b):.6f},aresample={sr}"
             print(f"   stopa [{idx}]: přepočet rozjíždění {b_ppm:+.1f} ppm, kodek {t['codec']} -> {codec}…")
-            run([ffmpeg, "-v", "error", "-y", "-i", path, "-map", f"0:{idx}", "-af", af, *enc, new_file], "Převod stopy")
+            # -copyts: bez něj FFmpeg odečte začátek souboru a stopa ze souboru, který nezačíná v nule, by se posunula
+            run([ffmpeg, "-v", "error", "-y", "-copyts", "-i", path, "-map", f"0:{idx}", "-af", af, *enc, new_file], "Převod stopy")
             new_inputs.append((to_mkv[idx], new_file, t, round(-a_ms / (1.0 + b))))
 
         cmd = [mkvmerge, "-o", out_path]

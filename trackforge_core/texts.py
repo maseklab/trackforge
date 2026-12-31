@@ -1,0 +1,692 @@
+"""Texts for the codes the core returns (Czech and English).
+
+The core itself works with codes and numbers. These texts serve the desktop app (Czech, word for word as since
+0.1.0-dev.1) and the command line (--lang cs | en). Applications may also use their own translations of the codes.
+"""
+
+ROLE_TEXT = {
+    "cs": {
+        "main": "hlavní stopa",
+        "same": "stejný mix",
+        "commentary": "komentář",
+        "ad": "popis pro nevidomé",
+        "score": "jen hudba",
+        "other": "jiný dabing / mix",
+        "unknown": "nelze určit",
+    },
+    "en": {
+        "main": "main track",
+        "same": "same mix",
+        "commentary": "commentary",
+        "ad": "audio description",
+        "score": "music only",
+        "other": "different dub / mix",
+        "unknown": "cannot tell",
+    },
+}
+
+CONFIDENCE_TEXT = {
+    "cs": {"certain": "jistá", "high": "vysoká", "medium": "střední", "by_label": "podle názvu", "none": "-"},
+    "en": {"certain": "certain", "high": "high", "medium": "medium", "by_label": "by label", "none": "-"},
+}
+
+# Audio verdict of one track compared with the main track of its language
+_AUDIO_WHY = {
+    "cs": {
+        "main_of_language": "hlavní stopa jazyka",
+        "audio_same": "zní stejně jako hlavní stopa (jiný formát, kopie, fallback); {m}",
+        "audio_ad": "stejný film + řeč navíc v pauzách; {m}",
+        "audio_commentary": "film je potlačený a přes něj mluví někdo jiný; {m}",
+        "audio_other": "jiný zvuk se stejnou stavbou (jiný dabing nebo jiný mix); {m}",
+        "audio_failed": "zvuk se nepodařilo změřit",
+        "": "",
+    },
+    "en": {
+        "main_of_language": "main track of the language",
+        "audio_same": "sounds the same as the main track (other format, copy, fallback); {m}",
+        "audio_ad": "same film + extra speech in the pauses; {m}",
+        "audio_commentary": "the film is turned down and somebody else talks over it; {m}",
+        "audio_other": "different sound with the same structure (another dub or mix); {m}",
+        "audio_failed": "the sound could not be measured",
+        "": "",
+    },
+}
+
+_METRICS = {
+    "cs": "shoda s hlavní stopou {match:.0f} %, řeč navíc {extra:.0f} %",
+    "en": "match with the main track {match:.0f} %, extra speech {extra:.0f} %",
+}
+
+_FINAL = {
+    "cs": {
+        "label_confirmed": "{label} a zvuk to potvrzuje; {why}",
+        "label_but_sounds_like": "{label}, ale zní spíš jako {audio}; {why}",
+        "label_but_same": "{label}, ale zní stejně jako hlavní stopa – nejspíš chybný název; {why}",
+        "label_unclear": "{label}; zvuk to jasně nepotvrdil (možná tichý komentář nebo jiný mix); {why}",
+        "label_unverified": "{label}; zvukem neověřeno ({why_or_nothing})",
+        "unlabeled_by_audio": "NEOZNAČENO, podle zvuku {audio}; {why}",
+        "audio": "{why}",
+        "only_track_of_language": "jediná stopa jazyka",
+        "not_measured": "neměřeno",
+        "_label": "označeno jako {role}",
+        "_nothing": "není s čím porovnat",
+    },
+    "en": {
+        "label_confirmed": "{label} and the sound confirms it; {why}",
+        "label_but_sounds_like": "{label}, but it sounds more like {audio}; {why}",
+        "label_but_same": "{label}, but it sounds the same as the main track – probably a wrong name; {why}",
+        "label_unclear": "{label}; the sound did not confirm it clearly (maybe a quiet commentary or another mix); {why}",
+        "label_unverified": "{label}; not verified by sound ({why_or_nothing})",
+        "unlabeled_by_audio": "NOT LABELED, by sound {audio}; {why}",
+        "audio": "{why}",
+        "only_track_of_language": "the only track of its language",
+        "not_measured": "not measured",
+        "_label": "labeled as {role}",
+        "_nothing": "nothing to compare with",
+    },
+}
+
+# Standard frame-rate conversions (codes of trackforge_core.sync.STANDARD_TEMPOS)
+TEMPO_NAMES = {
+    "cs": {
+        "1:1": "1:1 (Stejné FPS)",
+        "25>23.976": "25 -> 23.976 FPS (Zpomalení)",
+        "24>23.976": "24 -> 23.976 FPS (Zpomalení)",
+        "25>24": "25 -> 24 FPS (Zpomalení)",
+        "23.976>25": "23.976 -> 25 FPS (Zrychlení)",
+        "24>25": "24 -> 25 FPS (Zrychlení)",
+        "23.976>24": "23.976 -> 24 FPS (Zrychlení)",
+        "nonstandard": "Nestandardní tempo",
+    },
+    "en": {
+        "1:1": "1:1 (same FPS)",
+        "25>23.976": "25 -> 23.976 FPS (slow-down)",
+        "24>23.976": "24 -> 23.976 FPS (slow-down)",
+        "25>24": "25 -> 24 FPS (slow-down)",
+        "23.976>25": "23.976 -> 25 FPS (speed-up)",
+        "24>25": "24 -> 25 FPS (speed-up)",
+        "23.976>24": "23.976 -> 24 FPS (speed-up)",
+        "nonstandard": "non-standard tempo",
+    },
+}
+
+
+def _lang(lang):
+    return lang if lang in ROLE_TEXT else "cs"
+
+
+def role_text(role, lang="cs"):
+    return ROLE_TEXT[_lang(lang)].get(role, role)
+
+
+def confidence_text(code, lang="cs"):
+    return CONFIDENCE_TEXT[_lang(lang)].get(code, code)
+
+
+def tempo_name(code, lang="cs"):
+    return TEMPO_NAMES[_lang(lang)].get(code, code)
+
+
+def audio_why(code, metrics, lang="cs"):
+    """Text of the audio verdict (the part after 'označeno jako …')."""
+    lg = _lang(lang)
+    tpl = _AUDIO_WHY[lg].get(code or "", "")
+    if "{m}" in tpl:
+        m = _METRICS[lg].format(match=metrics["match"] * 100, extra=metrics["extra"] * 100)
+        return tpl.format(m=m)
+    return tpl
+
+
+def reason_text(result, lang="cs"):
+    """Full reason of a role result (trackforge_core.roles) – the same sentence the desktop app showed."""
+    lg = _lang(lang)
+    f = _FINAL[lg]
+    why = audio_why(result.get("audio_reason") or "", result.get("metrics") or {}, lg)
+    label = f["_label"].format(role=role_text(result["label"], lg)) if result.get("label") else ""
+    audio = role_text(result["audio"], lg) if result.get("audio") else ""
+    code = result.get("reason") or ""
+    tpl = f.get(code, code)
+    return tpl.format(label=label, why=why, audio=audio, why_or_nothing=why or f["_nothing"])
+
+
+# Verification by anchors (trackforge_core.verify, 0.35.0-dev.3): why a check failed, measured signals, roles
+VERIFY_REASON = {
+    "cs": {
+        "few_anchors": "málo jednoznačných míst ({measured} z {total}, potřeba aspoň {need})",
+        "inconsistent": "jednoznačná místa se neshodují (sedí {ok} z {measured})",
+        "spread": "jednoznačná místa jen v jedné části filmu",
+        "offset": "zbytkový posun {median:+.0f} ms je nad mezí {limit:.0f} ms",
+        "jump": "skok v posunu {size:+.0f} ms kolem {pct:.0f} % filmu",
+        "drift": "posun se po filmu mění o {drift:.0f} ms (špatné tempo)",
+        "added": "přidávaná stopa nesedí",
+        "no_picture": "v jednom ze souborů není video",
+        "few_places": "obraz jde jednoznačně porovnat jen na {measured} z {total} míst",
+        "picture_differs": "obraz se na různých místech filmu rozchází různě (jiný sestřih)",
+    },
+    "en": {
+        "few_anchors": "too few clear places ({measured} of {total}, at least {need} needed)",
+        "inconsistent": "the clear places do not agree ({ok} of {measured} fit)",
+        "spread": "clear places only in one part of the film",
+        "offset": "residual offset {median:+.0f} ms is above the limit of {limit:.0f} ms",
+        "jump": "a jump in the offset of {size:+.0f} ms around {pct:.0f} % of the film",
+        "drift": "the offset changes by {drift:.0f} ms along the film (wrong tempo)",
+        "added": "an added track does not fit",
+        "no_picture": "one of the files has no video",
+        "few_places": "the pictures can be clearly compared only at {measured} of {total} places",
+        "picture_differs": "the pictures differ by another offset at different places (another cut)",
+    },
+}
+
+SIGNAL_NAME = {
+    "cs": {"no_center": "bez středu", "side": "L−R", "full": "celý mix", "noise": "šum / smích"},
+    "en": {"no_center": "without centre", "side": "L−R", "full": "whole mix", "noise": "noise / laughter"},
+}
+
+CHECK_ROLE = {
+    "cs": {"reference": "společná stopa", "added": "přidávaná stopa × kvalitní soubor",
+           "dub_vs_dub": "přidávaná stopa × stopa stejného jazyka",
+           "added_vs_bad_ref": "přidávaná stopa × originál z jejího souboru", "picture": "obraz obou souborů"},
+    "en": {"reference": "reference track", "added": "added track × good file",
+           "dub_vs_dub": "added track × track of the same language",
+           "added_vs_bad_ref": "added track × original of its own file", "picture": "pictures of both files"},
+}
+
+# What is known about an added track (trackforge_core.added): {where} = against what it was seen
+ADDED_VERDICT = {
+    "cs": {
+        "fits": "sedí",
+        "offset": "je celá posunutá stejně, ale ani po přičtení posunu nesedí",
+        "drifts": "plave: posun se {where} po filmu plynule mění",
+        "jumps": "skáče: posun se {where} mění skokem",
+        "contradiction": "sedí na originál ze svého souboru, ale proti kvalitnímu filmu jednoznačná místa ukazují jiný posun",
+        "unmeasurable": "nejde změřit (málo jednoznačných míst) – může sedět, ale nic to nepotvrdilo",
+    },
+    "en": {
+        "fits": "fits",
+        "offset": "has the same offset all along, but does not fit even with the offset added",
+        "drifts": "drifts: its offset changes slowly along the film {where}",
+        "jumps": "jumps: its offset changes in steps {where}",
+        "contradiction": "fits the original of its own file, but clear places against the good film show another offset",
+        "unmeasurable": "cannot be measured (too few clear places) – it may fit, but nothing confirmed it",
+    },
+}
+ADDED_WHERE = {"cs": {"good": "proti kvalitnímu filmu", "own": "už proti originálu ze svého souboru"},
+               "en": {"good": "against the good film", "own": "even against the original of its own file"}}
+ADDED_VIA = {
+    "cs": {"direct": "přímo proti kvalitnímu filmu",
+           "dub_file": "přes originál ze svého souboru (kvalitní film má jiný mix, přímo se měřit nedá)"},
+    "en": {"direct": "directly against the good film",
+           "dub_file": "over the original of its own file (the good film has another mix and cannot be measured directly)"},
+}
+
+
+REPAIR_ERROR = {
+    "cs": {
+        "format": "bez převodu umím opravit jen AC-3 a E-AC-3 bez Atmosu ({detail})",
+        "tempo": "dabing se zároveň natahuje na jiné tempo, to dohromady zatím neumím",
+        "few_places": "posun se dá spolehlivě změřit jen na {detail} místech",
+        "hole": "{detail} minut v kuse se posun nedá změřit",
+        "cut": "posun skočí o {detail} s – to je jiný sestřih, ten zatím neopravuji",
+        "too_many": "bylo by potřeba {detail} zásahů, to už není jen posunutý dabing",
+        "read_error": "chyba při čtení stopy",
+        "frames": "nová stopa nesouhlasí s původní rámec po rámci",
+        "check": "opravená stopa při kontrole neseděla ({detail}), proto ji nepoužívám",
+        "tool": "nástroj selhal ({detail})",
+    },
+    "en": {
+        "format": "only AC-3 and E-AC-3 without Atmos can be repaired without encoding ({detail})",
+        "tempo": "the dub also gets another tempo, both together cannot be done yet",
+        "few_places": "the offset can be measured only at {detail} places",
+        "hole": "the offset cannot be measured for {detail} minutes in a row",
+        "cut": "the offset jumps by {detail} s – that is another cut of the film, which is not repaired yet",
+        "too_many": "{detail} changes would be needed, that is not just a badly timed dub",
+        "read_error": "error while reading the track",
+        "frames": "the new track does not agree with the original one frame by frame",
+        "check": "the repaired track did not fit when measured again ({detail}), so it is not used",
+        "tool": "a tool failed ({detail})",
+    },
+}
+
+
+def repair_error_text(result, lang="cs"):
+    """Why a track could not be repaired (dict of AddedTrack). Empty = it was not tried."""
+    code = result.get("repair_error")
+    return REPAIR_ERROR[_lang(lang)].get(code, code).format(detail=result.get("repair_detail") or "") if code else ""
+
+
+def unsure_text(result, lang="cs"):
+    """Stretches of a repaired track that have to be heard, because the place of a jump is a guess there (dict of AddedTrack)."""
+    def at(t):
+        return f"{int(t) // 3600}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
+    places = ", ".join(f"{at(x['from'])}–{at(x['to'])} ({x['jump'] * 1000:+.0f} ms)" for x in result.get("unsure") or [])
+    if not places:
+        return ""
+    return (f"přesné místo skoku tu nejde určit, poslechněte si: {places}" if _lang(lang) == "cs" else
+            f"the exact place of a jump cannot be found here, listen to: {places}")
+
+
+def added_text(result, lang="cs"):
+    """One sentence about an added track (dict of AddedTrack): how it was verified, or what is wrong with it."""
+    lg = _lang(lang)
+    if result.get("repaired"):
+        what = (result.get("inserted") or 0, result.get("dropped") or 0, len(result.get("edits") or []), (result.get("share") or 0) * 100)
+        more = unsure_text(result, lg)
+        return (("opravena bez převodu: {2} zásahů ({0} tichých rámců vloženo, {1} vynecháno), při kontrole sedí na {3:.0f} % míst" if lg == "cs" else
+                 "repaired without encoding: {2} changes ({0} silent frames in, {1} frames out), it fits at {3:.0f} % of the places")
+                .format(*what)) + (f"; {more}" if more else "")
+    if not result.get("ok"):
+        return ADDED_VERDICT[lg].get(result.get("verdict"), "?").format(where=ADDED_WHERE[lg].get(result.get("where"), ""))
+    out = ("sedí, ověřeno " if lg == "cs" else "fits, verified ") + ADDED_VIA[lg].get(result.get("via"), "")
+    if result.get("extra"):
+        ms = result["extra"] * 1000
+        out += f"; má vlastní stálý posun, přičítám {ms:+.0f} ms" if lg == "cs" else f"; it has an offset of its own, {ms:+.0f} ms is added"
+    return out
+
+
+def signal_name(method, lang="cs"):
+    """Measured signal of an anchor ("no_center+wave" = refined by the waveform)."""
+    base, _, wave = (method or "").partition("+")
+    txt = SIGNAL_NAME[_lang(lang)].get(base, base)
+    return txt + (" + vlna" if wave and _lang(lang) == "cs" else " + wave" if wave else "")
+
+
+def check_role_text(role, lang="cs"):
+    return CHECK_ROLE[_lang(lang)].get(role, role)
+
+
+def verify_reason_text(check, lang="cs"):
+    """Why a check failed (check = dict of CheckResult). Empty for a passed check."""
+    code = check.get("reason")
+    if not code:
+        return ""
+    tpl = VERIFY_REASON[_lang(lang)].get(code, code)
+    jumps = check.get("jumps") or [{}]
+    j = max(jumps, key=lambda x: abs(x.get("size", 0.0)))
+    lim = check.get("limits") or {}
+    need = lim.get("min_points") or 0
+    limit = lim.get("max_median") or 0.0
+    return tpl.format(measured=check.get("measured", 0), total=check.get("total", 0), need=need, ok=check.get("ok", 0),
+                      median=(check.get("median") or 0.0) * 1000, limit=limit * 1000, size=j.get("size", 0.0) * 1000,
+                      pct=j.get("pct", 0.0) * 100, drift=(lim.get("drift") or 0.0) * 1000)
+
+
+# DTS cores (trackforge_core.dts): reasons why a file was not merged, and phases of the merge
+DTS_REASON = {
+    "cs": {
+        "no_pairs": "nic ke sloučení",
+        "probe_failed": "soubor nejde přečíst",
+        "ffmpeg_without_dca_core": "FFmpeg neumí vytáhnout jádro DTS (chybí filtr dca_core) – aktualizujte FFmpeg",
+        "output_exists": "výstupní soubor už existuje",
+        "no_space": "na disku není dost volného místa",
+        "read_error": "chyba při čtení originálu – zkuste to později znovu",
+        "core_differs": "samostatné jádro není přesná kopie jádra v DTS-HD",
+        "needs_confirmation": "čeká na potvrzení – odebrání posunutého jádra",
+        "track_map_failed": "nesouhlasí seznam stop (mkvmerge × ffprobe)",
+        "mux_failed": "mkvmerge nevytvořil výstup",
+        "read_error_output": "chyba při čtení výsledku",
+        "check_streams": "výsledek má jiné stopy",
+        "check_packets": "výsledek se liší od originálu",
+        "check_meta": "výsledek má jiné názvy nebo příznaky stop",
+        "check_chapters": "výsledek má jiné kapitoly",
+        "check_tags": "výsledek má jiné globální tagy",
+        "check_attachments": "výsledek má jiné přílohy",
+        "source_changed": "originál se mezitím změnil",
+        "tool_failed": "nástroj selhal",
+        "os_error": "chyba souboru",
+        "cancelled": "přerušeno",
+    },
+    "en": {
+        "no_pairs": "nothing to merge",
+        "probe_failed": "the file cannot be read",
+        "ffmpeg_without_dca_core": "FFmpeg cannot extract the DTS core (bitstream filter dca_core missing) – update FFmpeg",
+        "output_exists": "the output file already exists",
+        "no_space": "not enough free space on the disk",
+        "read_error": "error while reading the original – try again later",
+        "core_differs": "the separate core is not an exact copy of the core inside DTS-HD",
+        "needs_confirmation": "waiting for a confirmation – removal of a shifted core",
+        "track_map_failed": "track lists do not agree (mkvmerge × ffprobe)",
+        "mux_failed": "mkvmerge did not write the output",
+        "read_error_output": "error while reading the result",
+        "check_streams": "the result has different tracks",
+        "check_packets": "the result differs from the original",
+        "check_meta": "the result has different track names or flags",
+        "check_chapters": "the result has different chapters",
+        "check_tags": "the result has different global tags",
+        "check_attachments": "the result has different attachments",
+        "source_changed": "the original changed meanwhile",
+        "tool_failed": "a tool failed",
+        "os_error": "file error",
+        "cancelled": "cancelled",
+    },
+}
+
+DTS_PHASE = {
+    "cs": {"proof": "ověřuji jádro (čtu celý soubor)", "control": "porovnávám DTS-HD i jádro s kontrolní stopou (jiná stopa téhož jazyka)",
+           "mux": "skládám bez samostatného jádra (mkvmerge)", "check": "kontroluji výsledek (čtu celý soubor)"},
+    "en": {"proof": "proving the core (reading the whole file)",
+           "control": "comparing DTS-HD and the core with the control track (another track of the same language)",
+           "mux": "writing without the separate core (mkvmerge)", "check": "checking the result (reading the whole file)"},
+}
+
+# The control track of a shifted DTS core (CLAUDE.md 8.6): information for the confirmation, it decides nothing
+DTS_CONTROL = {
+    "cs": {
+        "agrees_hd": "hraje shodně s DTS-HD, jádro ne (jen informace – mohla vzniknout z DTS-HD)",
+        "agrees_core": "hraje shodně s jádrem, ne s DTS-HD – buď vznikla ze stejného staršího zvuku jako jádro, nebo je mimo "
+                       "DTS-HD: po odebrání zkontrolujte synchronizaci filmu",
+        "unclear": "nehraje jednoznačně ani s DTS-HD, ani s jádrem",
+        "few_points": "málo míst s jasnou shodou",
+        "unreliable": "měření neopakuje posun známý z rámců – nedá se na něj spolehnout",
+        "no_track": "v souboru není jiná stopa téhož jazyka",
+    },
+    "en": {
+        "agrees_hd": "plays with DTS-HD, the core does not (information only – it may have been made from DTS-HD)",
+        "agrees_core": "plays with the core, not with DTS-HD – either it was made from the same older sound as the core, or "
+                       "DTS-HD is out of sync: check the sync of the film after the removal",
+        "unclear": "clearly plays with neither DTS-HD nor the core",
+        "few_points": "too few places with a clear match",
+        "unreliable": "the measurement does not repeat the shift known from the frames – not trusted",
+        "no_track": "no other track of the same language in the file",
+    },
+}
+
+
+def dts_reason_text(code, lang="cs"):
+    return DTS_REASON[_lang(lang)].get(code or "", code or "")
+
+
+def dts_phase_text(code, lang="cs"):
+    return DTS_PHASE[_lang(lang)].get(code or "", code or "")
+
+
+def dts_control_text(control, lang="cs"):
+    """The control track in one sentence, from MergeResult.control or a proposal (track, finding)."""
+    cs = _lang(lang) == "cs"
+    txt = DTS_CONTROL[_lang(lang)].get(control.get("finding") or "", control.get("finding") or "")
+    if control.get("track") is None:
+        return ("kontrolní stopa: " if cs else "control track: ") + txt
+    return (f"kontrolní stopa [{control['track']}] " if cs else f"control track [{control['track']}] ") + txt
+
+
+def dts_core_shift_text(prop, lang="cs"):
+    """How the separate core plays against DTS-HD: 'hraje o 69 ms dřív než DTS-HD' / 'od 30:35 hraje o 11 ms dřív než
+    DTS-HD (do té doby stejně)'; more changes: their number and the range."""
+    cs = _lang(lang) == "cs"
+    segs = sorted(prop.get("segments") or [], key=lambda g: g["start"])
+    if prop.get("shift_ms") is not None:
+        sh = dts_shift_text(prop["shift_ms"], lang)
+        return f"hraje {sh} než DTS-HD" if cs else f"plays {sh} than DTS-HD"
+    if len(segs) == 2 and abs(segs[0]["shift_ms"]) < 0.5:
+        t = segs[1]["start"]
+        at = f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{int(t % 60):02d}" if t >= 3600 else f"{int(t // 60)}:{int(t % 60):02d}"
+        sh = dts_shift_text(segs[1]["shift_ms"], lang)
+        return (f"od {at} hraje {sh} než DTS-HD (do té doby stejně)" if cs else
+                f"from {at} it plays {sh} than DTS-HD (the same until then)")
+    lo, hi = min(g["shift_ms"] for g in segs), max(g["shift_ms"] for g in segs)
+    rng = f"{lo:+.0f} … {hi:+.0f} ms"
+    return (f"je proti DTS-HD posunuté, posun se po filmu mění ({len(segs)} částí, {rng})" if cs else
+            f"is shifted against DTS-HD and the shift changes along the film ({len(segs)} parts, {rng})")
+
+
+def dts_proposal_text(prop, lang="cs"):
+    """The proposal in one sentence (state in the list, the confirmation, the log)."""
+    head = f"odebrat jádro [{prop['core']}]" if _lang(lang) == "cs" else f"remove the core [{prop['core']}]"
+    return f"{head} – {dts_core_shift_text(prop, lang)}"
+
+
+def dts_proposal_notes(prop, lang="cs"):
+    """What to know before the confirmation: [(warning?, sentence)]."""
+    cs = _lang(lang) == "cs"
+    out = []
+    if prop.get("plays_core"):
+        shifts = [prop["shift_ms"]] if prop.get("shift_ms") is not None else [g["shift_ms"] for g in prop.get("segments") or []]
+        ms = max(shifts, key=abs) if shifts else 0.0
+        upto = "" if len(shifts) == 1 else ("až " if cs else "up to ")
+        sh = dts_shift_text(-ms, lang)
+        out.append((True, f"přehrávač teď jako první vybírá jádro; po odebrání zahraje DTS-HD, takže zvuk bude hrát {upto}{sh} než dosud"
+                    if cs else f"players start with the core now; after the removal they play DTS-HD, so the sound will be {upto}{sh} than before"))
+    if prop.get("not_found"):
+        n = prop["not_found"]
+        out.append((True, f"v DTS-HD chybí {n} z rámců jádra ({n * 10.67:.0f} ms zvuku)" if cs else
+                    f"{n} of the core frames missing in DTS-HD ({n * 10.67:.0f} ms of sound)"))
+    out.append((prop.get("finding") == "agrees_core", dts_control_text(prop, lang)))
+    return out
+
+
+def dts_segments_text(segments, duration, lang="cs"):
+    """'0–50 % stejně, 50–100 % o 10,7 ms dřív' – the shift of the core against DTS-HD by parts of the film."""
+    cs = _lang(lang) == "cs"
+    parts = []
+    segs = sorted(segments or [], key=lambda g: g["start"])
+    for k, g in enumerate(segs):
+        a = 0.0 if k == 0 else g["start"]
+        b = duration if k == len(segs) - 1 else g["end"]
+        rng = f"{100.0 * a / duration:.0f}–{100.0 * b / duration:.0f} %" if duration else f"{a:.0f}–{b:.0f} s"
+        sh = g["shift_ms"]
+        if abs(sh) < 0.5:
+            val = "stejně" if cs else "same time"
+        else:
+            val = dts_shift_text(sh, lang)
+        parts.append(f"{rng} {val}")
+    return ", ".join(parts)
+
+
+def dts_shift_text(shift_ms, lang="cs"):
+    """'o 69 ms později' / '69 ms later': how the separate core plays against the same sound in DTS-HD."""
+    v = abs(float(shift_ms))
+    num = f"{v:.0f}" if v >= 20 or abs(v - round(v)) < 0.05 else f"{v:.1f}"
+    if _lang(lang) == "cs":
+        return f"o {num.replace('.', ',')} ms " + ("později" if shift_ms > 0 else "dřív")
+    return f"{num} ms " + ("later" if shift_ms > 0 else "earlier")
+
+
+# ---------------------------------------------------------------------------------------------------
+# The tool set (trackforge_core.toolset)
+
+_TOOLSET_STEP = {
+    "cs": {"download": "stahuji", "check": "ověřuji kontrolní součet", "unpack": "rozbaluji", "trial": "zkouším spustit"},
+    "en": {"download": "downloading", "check": "checking the SHA-256", "unpack": "unpacking", "trial": "starting for a trial"},
+}
+
+_TOOLSET_ERROR = {
+    "cs": {
+        "platform": "pro tento systém sada není, použijte vlastní FFmpeg a MKVToolNix",
+        "network": "sadu se nepodařilo stáhnout",
+        "checksum": "stažený soubor je poškozený nebo jiný (nesedí kontrolní součet), nic se nezměnilo",
+        "file": "soubor není sada nástrojů této verze TrackForge pro tento systém",
+        "archive": "archiv sady nejde rozbalit",
+        "trial": "nové nástroje se nepodařilo spustit, nic se nezměnilo",
+        "space": "na disku není dost místa, potřeba je aspoň",
+        "disk": "chyba při zápisu na disk",
+        "missing": "sada nástrojů není nainstalovaná (tools install)",
+    },
+    "en": {
+        "platform": "there is no set for this system, use your own FFmpeg and MKVToolNix",
+        "network": "the set could not be downloaded",
+        "checksum": "the downloaded file is damaged or different (SHA-256 does not match), nothing has changed",
+        "file": "the file is not the tool set of this version of TrackForge for this system",
+        "archive": "the archive of the set cannot be unpacked",
+        "trial": "the new tools did not start, nothing has changed",
+        "space": "not enough space on the disk, needed at least",
+        "disk": "error while writing to the disk",
+        "missing": "the tool set is not installed (tools install)",
+    },
+}
+
+
+def toolset_step(code, lang="cs"):
+    return _TOOLSET_STEP[lang].get(code, code)
+
+
+def toolset_error(code, detail="", lang="cs"):
+    text = _TOOLSET_ERROR[lang].get(code, code)
+    if not detail:
+        return text
+    return f"{text} {detail}" if code == "space" else f"{text} ({detail})"
+
+
+MUX_ERRORS = {
+    "output_is_source": {"cs": "Výsledek nejde uložit přes zdrojový soubor. Zvolte jiný název nebo složku.",
+                         "en": "The result cannot be written over a source file. Choose another name or folder."},
+    "no_output": {"cs": "Nástroj nevytvořil výstupní soubor.", "en": "The tool did not write the output file."},
+    "stretch_failed": {"cs": "FFmpeg nevytvořil zvukovou stopu s upraveným tempem.",
+                       "en": "FFmpeg did not write the audio track with the new tempo."},
+    "audio_gap": {"cs": "Zvuková stopa ve výsledku začíná příliš pozdě, Plex by film nepřevedl.",
+                  "en": "An audio track of the result begins too late, Plex could not transcode the film."},
+    "gap_failed": {"cs": "Začátek zvukové stopy se nepodařilo doplnit tichem.",
+                   "en": "The start of an audio track could not be filled with silence."},
+    "no_video": {"cs": "V souboru nejde najít obraz (mkvmerge).", "en": "No video was found in the file (mkvmerge)."},
+}
+
+
+def mux_error_text(code, detail="", lang="cs"):
+    """trackforge_core.mux.MuxError as a sentence."""
+    text = MUX_ERRORS.get(code, {}).get(lang) or code
+    return f"{text} ({detail})" if detail else text
+
+
+STEPS = {
+    "gap.read": {"cs": "čtu celý film", "en": "reading the whole film"},
+    "gap.fill": {"cs": "doplňuji ticho", "en": "filling with silence"},
+    "gap.merge": {"cs": "zapisuji nový soubor", "en": "writing the new file"},
+    "gap.check": {"cs": "kontroluji výsledek (čtu celý soubor)", "en": "checking the result (reading the whole file)"},
+    "dts.scan.again": {"cs": "nenačetl se včas, zkouším znovu", "en": "not read in time, trying again"},
+}
+
+
+def step_text(ev, lang="cs"):
+    """An event of a long job as a short line for a terminal, "" = nothing to show."""
+    code, lang = ev.get("code"), _lang(lang)
+    if code == "dts.merge.phase":
+        return dts_phase_text(ev.get("phase"), lang)
+    text = STEPS.get(code, {}).get(lang, "")
+    if code == "gap.fill":
+        text += f" [{ev['idx']}] {ev['lang']} {ev['codec']}"
+    return text
+
+
+def scan_error_text(error, lang="cs"):
+    """FileScan.error of the DTS analysis as a sentence."""
+    if error == "timeout":
+        return ("nenačetl se do 2 minut – pomalý nebo přerušený síťový disk, zkuste ho analyzovat znovu" if _lang(lang) == "cs"
+                else "not read within 2 minutes – slow or broken network drive, analyse it again")
+    return error
+
+
+GAP_METHODS = {
+    "join": {"cs": "bezztrátově (ticho před původní stopu)", "en": "lossless (silence before the untouched track)"},
+    "encode": {"cs": "převod s tichem", "en": "encoded with silence"},
+    "keep": {"cs": "originál zůstane, vedle něj AC-3 od nuly", "en": "the original stays, AC-3 from zero next to it"},
+    "delay": {"cs": "jen posun", "en": "delay only"},
+}
+GAP_REASONS = {
+    "output_exists": {"cs": "výstupní soubor už existuje", "en": "the output file exists"},
+    "no_space": {"cs": "málo místa na disku", "en": "not enough space"},
+    "needs_numpy": {"cs": "chybí numpy, bez něj nejde hledat ztracený posun", "en": "numpy is missing, a lost delay cannot be looked for"},
+    "track_map_failed": {"cs": "stopy ffprobe a mkvmerge si neodpovídají", "en": "tracks of ffprobe and mkvmerge do not match"},
+    "join_differs": {"cs": "spojená stopa se liší od původní", "en": "the joined track differs from the original"},
+    "seam": {"cs": "přechod z ticha do filmu se nedekóduje čistě", "en": "the change from silence to the film does not decode cleanly"},
+    "encode_failed": {"cs": "převod stopy se nepovedl", "en": "the track could not be encoded"},
+    "no_output": {"cs": "mkvmerge nevytvořil soubor", "en": "mkvmerge did not write the file"},
+    "check_streams": {"cs": "kontrola: nesedí počet stop", "en": "check: the number of tracks differs"},
+    "check_packets": {"cs": "kontrola: ostatní stopy nejsou stejné jako v originálu", "en": "check: the other tracks differ from the original"},
+    "read_error_output": {"cs": "kontrola: výsledek nejde přečíst", "en": "check: the result cannot be read"},
+    "gap_left": {"cs": "stopa i po opravě začíná pozdě", "en": "a track still begins late"},
+    "source_changed": {"cs": "původní soubor se mezitím změnil", "en": "the original changed meanwhile"},
+    "tool_failed": {"cs": "nástroj skončil chybou", "en": "a tool failed"},
+    "os_error": {"cs": "chyba čtení nebo zápisu", "en": "read or write error"},
+}
+
+
+def gap_method_text(code, lang="cs"):
+    return GAP_METHODS.get(code, {}).get(lang) or code
+
+
+def gap_reason_text(code, lang="cs"):
+    return GAP_REASONS.get(code, {}).get(lang) or code
+
+
+# Subtitles (trackforge_core.subs): roles, how sure they are, the reasons and forced captions of picture tracks
+SUBS_ROLE = {
+    "cs": {"forced": "forced", "sdh": "pro neslyšící (SDH)", "commentary": "komentář", "full": "plné titulky", "unknown": "nelze určit"},
+    "en": {"forced": "forced", "sdh": "for the deaf (SDH)", "commentary": "commentary", "full": "full subtitles", "unknown": "cannot be told"},
+}
+SUBS_CONFIDENCE = {
+    "cs": {"certain": "jistá", "high": "vysoká", "medium": "střední", "label": "podle názvu", "none": "-"},
+    "en": {"certain": "certain", "high": "high", "medium": "medium", "label": "by the label", "none": "-"},
+}
+SUBS_WHY = {
+    "cs": {
+        "all_flagged": "všech {n} titulků má značku forced",
+        "few": "jen {n} titulků ({rate:.1f} za minutu)",
+        "other_times": "jen {overlap:.0f} % titulků časově sedí na dialogy plné stopy",
+        "sound_cues": "{share:.0f} % titulků obsahuje popisy zvuků / jména mluvčích",
+        "more_captions": "stejné časy jako plná stopa a o {more:.0f} % titulků víc",
+        "full": "{n} titulků ({rate:.1f} za minutu)",
+        "dvd_needs_mkvextract": "DVD titulky jdou rozebrat jen s mkvextract",
+        "unreadable": "titulky se nepodařilo přečíst",
+        "unknown_format": "tento formát titulků se nerozebírá",
+        "_extract": "; obsahuje {n_forced} titulků se značkou forced → lze vytáhnout",
+        "unconfirmed_sdh": "označeno jako SDH, obsahem nepotvrzeno; {why}",
+        "unconfirmed_commentary": "označeno jako komentář (obsahem titulků to ověřit nejde); {why}",
+        "differs": "označeno jako {label}, obsahem spíš {content}; {why}",
+    },
+    "en": {
+        "all_flagged": "all {n} captions have the forced flag",
+        "few": "only {n} captions ({rate:.1f} per minute)",
+        "other_times": "only {overlap:.0f} % of the captions fit the dialogue of the full track",
+        "sound_cues": "{share:.0f} % of the captions describe sounds or name the speaker",
+        "more_captions": "the times of the full track and {more:.0f} % more captions",
+        "full": "{n} captions ({rate:.1f} per minute)",
+        "dvd_needs_mkvextract": "DVD subtitles can be analysed only with mkvextract",
+        "unreadable": "the subtitles could not be read",
+        "unknown_format": "this format of subtitles is not analysed",
+        "_extract": "; {n_forced} captions have the forced flag → they can be taken out",
+        "unconfirmed_sdh": "labelled as SDH, the content does not confirm it; {why}",
+        "unconfirmed_commentary": "labelled as commentary (the content of subtitles cannot confirm it); {why}",
+        "differs": "labelled as {label}, the content is rather {content}; {why}",
+    },
+}
+SUBS_FORCED = {
+    "cs": {"unknown": "forced: neověřeno", "none": "forced: žádné", "all": "celá forced ({n_forced})", "some": "forced: {n_forced} z {n} → lze vytáhnout"},
+    "en": {"unknown": "forced: not checked", "none": "forced: none", "all": "all forced ({n_forced})", "some": "forced: {n_forced} of {n} → can be taken out"},
+}
+
+
+def subs_role_text(role, lang="cs"):
+    return SUBS_ROLE[_lang(lang)].get(role, role)
+
+
+def subs_confidence_text(code, lang="cs"):
+    return SUBS_CONFIDENCE[_lang(lang)].get(code, code)
+
+
+def subs_forced_text(result, lang="cs"):
+    """Does a picture track have forced captions? Empty for text subtitles."""
+    return SUBS_FORCED[_lang(lang)].get(result.get("forced") or "", "").format(n=result["n"], n_forced=result["n_forced"])
+
+
+def subs_reason_text(result, lang="cs"):
+    """Why a subtitle track has its role (result of trackforge_core.subs.analyze)."""
+    lg = _lang(lang)
+    w, t = result["why"], SUBS_WHY[lg]
+    out = t.get(w["code"], w["code"]).format(n=result["n"], rate=w.get("rate", 0.0), overlap=w.get("overlap", 0.0) * 100,
+                                             share=w.get("share", 0.0) * 100, more=w.get("more", 0.0) * 100)
+    if result.get("extractable"):
+        out += t["_extract"].format(n_forced=result["n_forced"])
+    if result.get("note"):
+        out = t[result["note"]].format(why=out, label=subs_role_text(result["label"], lg), content=subs_role_text(result.get("content"), lg))
+    return out
+
+
+# Changes of the subtitles (trackforge_core.subs_fix): why the film stayed as it was
+SUBS_FIX = {
+    "cs": {"probe_failed": "soubor nejde přečíst", "track_map_failed": "seznam titulků z ffprobe a mkvmerge nesouhlasí",
+           "mux_failed": "chyba mkvmerge ({detail})", "check_streams": "nový soubor má jiné stopy, než má mít ({detail})"},
+    "en": {"probe_failed": "the file cannot be read", "track_map_failed": "the subtitles listed by ffprobe and mkvmerge do not agree",
+           "mux_failed": "mkvmerge error ({detail})", "check_streams": "the new file has other tracks than it should have ({detail})"},
+}
+
+
+def subs_fix_text(reason, detail="", lang="cs"):
+    return SUBS_FIX[_lang(lang)].get(reason, reason or "").format(detail=detail)

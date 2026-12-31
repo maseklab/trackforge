@@ -7,10 +7,10 @@ Měří se ruchy a hudba, které má dabing obvykle stejné jako originál. Ře�
 Soubory se jen čtou, nic se v nich nemění.
 
 Použití:
-  python check_dub_sync.py "Y:\\Video Done" --out D:\\MasekLab\\TrackForge\\reports
-  python check_dub_sync.py "Y:\\Filmy" --since-days 60 --jobs 3
-  python check_dub_sync.py "Y:\\Video Done" --only "Hot Rock" "Chaos Theory" --points 16
-  python check_dub_sync.py "Y:\\Filmy" --out reports\\filmy --jobs 3 --resume   (dlouhý běh: navazuje po přerušení)
+  python check_dub_sync.py "D:\\Filmy" --out D:\\TrackForge\\reports
+  python check_dub_sync.py "D:\\Filmy" --since-days 60 --jobs 3
+  python check_dub_sync.py "D:\\Filmy" --only "Film A" "Film B" --points 16
+  python check_dub_sync.py "D:\\Filmy" --out reports\\filmy --jobs 3 --resume   (dlouhý běh: navazuje po přerušení)
   python check_dub_sync.py --recheck reports\\filmy\\dub_sync_report.json --deep --out reports\\filmy_hloubkova
      (hloubková kontrola jen filmů NELZE OVĚŘIT / NEJISTÉ: basy, časování řeči, L−R, bez středu, plný mix)
 
@@ -53,10 +53,23 @@ SK_CODES = {"slo", "slk", "sk"}
 VERDICT_ORDER = ["K OPRAVĚ", "NEJISTÉ", "NELZE OVĚŘIT", "CHYBA", "SEDÍ", "BEZ CZ"]
 
 
+def tool_from_set(name):
+    """Nástroj ze sady TrackForge této verze, když je stažená (aplikací nebo „python -m trackforge_core tools install“)."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        from trackforge_core import toolset
+        st = toolset.status()
+        return getattr(st.tools, name) if st.state == "ready" else None
+    except Exception:
+        return None
+    finally:
+        sys.path.pop(0)
+
+
 def find_tool(name, explicit=None):
     if explicit:
         return explicit
-    found = shutil.which(name)
+    found = tool_from_set(name) or shutil.which(name)
     if found:
         return found
     here = os.path.dirname(os.path.abspath(__file__))

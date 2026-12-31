@@ -1,0 +1,3 @@
+# Tests: SciPy writes the WAV files of the synthetic set and is compared with the numpy code of the core
+-r ../requirements.txt
+scipy>=1.10

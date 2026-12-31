@@ -1,0 +1,2 @@
+# Desktop app (legacy/TrackForge.py), trackforge_core and tools/
+numpy>=1.24
