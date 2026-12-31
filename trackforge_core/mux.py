@@ -8,9 +8,11 @@ result is written into a temporary file next to the output and moved into place 
 
 Model as in sync: t_good = delay + t_dub / tempo.
 """
+import errno
 import os
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field, replace
 
 from .context import part_path
@@ -21,6 +23,7 @@ STRETCH_CODEC, STRETCH_BITRATE = "ac3", "640k"
 LIMIT_MS = 500                # a gap at the start of an audio track up to here is an ordinary delay (gap.py)
 TRIM_FROM = 2.0               # seconds the dub may reach past the picture without a word
 TEXT_SUBS = (".srt", ".ass", ".ssa")
+REPLACE_TRIES, REPLACE_WAIT = 10, 0.5      # another program (Plex, antivirus) often lets go of the film in a moment
 
 # The audio is decoded on the timeline of the MKV: silence is put in front of a track that starts later, what lies before
 # zero is cut. Without -copyts FFmpeg subtracts the start of the file, without first_pts it drops the start of the track.
@@ -29,11 +32,19 @@ TIMELINE_FILTER = "aresample=async=1:first_pts=0"
 
 
 class MuxError(Exception):
-    """code: output_is_source, no_output, stretch_failed, no_video, audio_gap (a track still begins late), gap_failed"""
+    """code: output_is_source, no_output, stretch_failed, no_video, audio_gap (a track still begins late), gap_failed,
+    replace_failed (ReplaceError)"""
 
     def __init__(self, code, detail=""):
         self.code, self.detail = code, detail
         super().__init__(f"{code}: {detail}" if detail else code)
+
+
+class ReplaceError(MuxError, OSError):
+    """code replace_failed: the finished file could not take its place; what was there before stays untouched."""
+
+    def __init__(self, detail=""):
+        super().__init__("replace_failed", detail)
 
 
 @dataclass
@@ -140,15 +151,53 @@ def check_output(out, *sources):
 
 
 def replace_file(src, dst):
-    """Moves a finished file into place, also between disks."""
+    """Moves a finished file into place, also between disks. The older file at dst is never deleted beforehand: it is replaced
+    in one step, or it stays as it was and ReplaceError is raised (typically on Windows, when another program has it open)."""
     if not os.path.exists(src):
         raise FileNotFoundError(src)
+    copy = None
     try:
-        os.replace(src, dst)
+        try:
+            _swap(src, dst)
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            copy = part_path(os.path.dirname(os.path.abspath(dst)), "move")      # another disk: first a copy next to dst
+            shutil.copy2(src, copy)
+            if os.path.getsize(copy) != os.path.getsize(src):
+                raise OSError(errno.EIO, "incomplete copy", copy) from e
+            _swap(copy, dst)
+            copy = None
+            _forget(src)
+    except OSError as e:
+        raise ReplaceError(str(e)) from e
+    finally:
+        if copy:
+            _forget(copy)
+
+
+def _swap(src, dst):
+    """os.replace, tried again for a while when the access is denied."""
+    size = os.path.getsize(src)
+    for n in range(REPLACE_TRIES):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if n == REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_WAIT)
+        except FileNotFoundError:
+            # a network disk may report an error although it has moved the file: the name of src is used only once
+            if n and not os.path.exists(src) and os.path.exists(dst) and os.path.getsize(dst) == size:
+                return None
+            raise
+
+
+def _forget(path):
+    try:
+        os.remove(path)
     except OSError:
-        if os.path.exists(dst):
-            os.remove(dst)
-        shutil.move(src, dst)
+        pass
 
 
 def late_tracks(ctx, path):

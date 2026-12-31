@@ -1,6 +1,7 @@
 """Shared helpers of the core tests: OK / FAIL / SKIP lines and a summary (as the HB Cluster tests), paths,
 loading the desktop app headless (also the frozen reference 0.35.0-dev.1) and synthetic media."""
 import argparse
+import contextlib
 import importlib.util
 import os
 import shutil
@@ -42,6 +43,25 @@ class Checker:
     def done(self):
         print(f"== {self.name}: OK={self.ok} FAIL={self.fail} SKIP={self.skipped} t={time.time() - self.t0:.0f}s", flush=True)
         return 1 if self.fail else 0
+
+
+@contextlib.contextmanager
+def denied(film, waits=0.0):
+    """As on Windows when another program has the film open: nothing can be moved to its name (deleting it may still work)."""
+    from trackforge_core import mux
+    real = os.replace, shutil.move, getattr(mux, "REPLACE_WAIT", None)
+
+    def no(fn):
+        def moved(src, dst, *a, **k):
+            if os.path.abspath(dst) == os.path.abspath(film):
+                raise PermissionError(13, "The process cannot access the file because it is being used by another process", dst)
+            return fn(src, dst, *a, **k)
+        return moved
+    os.replace, shutil.move, mux.REPLACE_WAIT = no(real[0]), no(real[1]), waits
+    try:
+        yield
+    finally:
+        os.replace, shutil.move, mux.REPLACE_WAIT = real
 
 
 def args(desc, extra=None):

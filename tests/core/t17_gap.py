@@ -18,7 +18,7 @@ import sys
 import zipfile
 
 import t14_mux as t14
-from tfcheck import REPO, Checker, args, cli, ensure_gap_media, media_env
+from tfcheck import REPO, Checker, args, cli, denied, ensure_gap_media, media_env
 
 from trackforge_core import gap, mux
 from trackforge_core.context import Cancelled, Ctx, ToolError
@@ -401,6 +401,13 @@ def main():
         r2 = gap.fix_file(Ctx(), without("library_lost"), suffix=".f4")
     finally:
         gap.find_lost = real_lost
+    f = os.path.join(outd, "open.mkv")
+    shutil.copy(m("library.mkv"), f)
+    before = sha(f)
+    with denied(f):
+        r = gap.fix_file(Ctx(), f, in_place=True)
+    c.check("F5 the film is open in another program at the end: said so, the film stays byte for byte, nothing left behind", (r.status, r.reason) == ("error", "replace_failed")
+            and os.path.exists(f) and sha(f) == before and not [x for x in os.listdir(outd) if x.endswith(".part")], f"{r} {os.listdir(outd)}")
     c.check("F4 check_lost=False leaves the search out, otherwise it is done as before", r1.status == "nothing" and r2.status == "fixed"
             and found == [1] and r2.fixed[0]["lost"], f"{r1} {r2} {found}")
     return c.done()

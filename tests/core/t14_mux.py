@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from tfcheck import Checker, Var, args, ensure_mux_media, load_suite, make_app, ref_mux_legacy, REPO
+from tfcheck import Checker, Var, args, denied, ensure_mux_media, load_suite, make_app, ref_mux_legacy, REPO
 
 from trackforge_core import fallback, mux
 from trackforge_core.context import Cancelled, Ctx
@@ -389,6 +389,18 @@ def main():
     c.check("C6 trimming: how far the dub reaches, never with FLAC", abs(mux.overhang(40, 46, 0.96, -0.8) - 7.1167) < 1e-3
             and mux.can_trim([{"codec": "ac3"}]) and not mux.can_trim([{"codec": "ac3"}, {"codec": "FLAC"}])
             and mux.timecode(3723.4567) == "01:02:03.457")
+
+    # 0.35.1: the film (or the older result) is open in another program at the very end
+    err, there = [], (packets(out), packets(f), sorted(os.listdir(cdir)), sorted(os.listdir(outd)))
+    for film, fn in ((out, lambda: mux.run(Ctx(), job(out, delay_ms=500))),
+                     (f, lambda: fallback.add_tracks(Ctx(), f, [fallback.Spec(new.get_tracks(f)["audio"][0])], f))):
+        try:
+            with denied(film):
+                fn()
+        except mux.ReplaceError as e:
+            err.append(e.code)
+    c.check("C7 the film is open in another program: an error, the film stays as it was, nothing left behind", err == ["replace_failed"] * 2
+            and os.path.exists(out) and os.path.exists(f) and (packets(out), packets(f), sorted(os.listdir(cdir)), sorted(os.listdir(outd))) == there, f"{err} {os.listdir(cdir)}")
     subprocess.Popen = _Popen
     return c.done()
 

@@ -13,7 +13,7 @@ import threading
 import time
 
 import t14_mux as t14
-from tfcheck import REPO, Checker, Var, args, ensure_clean_media, ref_mux_legacy
+from tfcheck import REPO, Checker, Var, args, denied, ensure_clean_media, ref_mux_legacy
 
 from trackforge_core import clean, tags
 from trackforge_core.context import Cancelled, Ctx, ToolError, Tools
@@ -261,6 +261,16 @@ def main():
     c.check("C7 tools/fix_dub_sync.py, drift in a file that starts 1 s later: the track keeps its place (5.994 s)",
             t14.near(got, 6 / 1.001, 0.012), str(got))
     c.check("C7 and the sync status is in the tags", "<Name>AUDIO_SYNC_CHECK</Name>" in raw_tags(out) and "manual" in raw_tags(out))
+    f = os.path.join(outd, "open.mkv")
+    shutil.copy(os.path.join(d, "junk.mkv"), f)
+    before, code = t14.packets(f), None
+    try:
+        with denied(f):
+            clean.drop_tracks(Ctx(), f, subs=[t["id"] for t in clean.mkvmerge_info(Ctx(), f)["tracks"] if t["type"] == "subtitles"][:1])
+    except clean.MuxError as e:
+        code = e.code
+    c.check("C10 the film is open in another program: an error, the film stays as it was, nothing left behind", code == "replace_failed"
+            and os.path.exists(f) and t14.packets(f) == before and not [x for x in os.listdir(outd) if x.endswith(".part")], f"{code} {os.listdir(outd)}")
     subprocess.Popen = t14._Popen
     return c.done()
 

@@ -292,7 +292,10 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
   or a cancellation nothing is left behind and an older result stays.
 - Encoded audio (stretched dub, fallback) starts at zero of the timeline of the MKV: a track that starts later gets
   silence, what lies before zero is cut. The new track therefore needs no delay of its own.
-- Errors: `mux.MuxError` with `code` `output_is_source`, `no_output`, `stretch_failed`, `no_video`; a failed tool raises
+- A finished file takes its place in one step (`mux.replace_file`, since 0.35.1). The older file is never deleted beforehand; when it cannot be
+  replaced (another program has it open), `mux.ReplaceError` (`code` `replace_failed`, a `MuxError` and an `OSError`) is raised after about 5 s
+  and it stays as it was. `gap fix` and the changes of subtitles report it as `reason` `replace_failed`.
+- Errors: `mux.MuxError` with `code` `output_is_source`, `no_output`, `stretch_failed`, `no_video`, `replace_failed`; a failed tool raises
   `ToolError`. Events: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
 
 ### `gap scan`, `gap fix` and the start of the audio (since 0.35.0-dev.7)

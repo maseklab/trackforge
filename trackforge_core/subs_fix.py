@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 
 from . import clean, gap, subs
 from .context import ToolError, part_path
-from .mux import MuxError, replace_file, temp_folder
+from .mux import MuxError, ReplaceError, replace_file, temp_folder
 from .probe import ProbeError, ffprobe_json, mkvmerge_info, normalize_lang, probe_tracks
 
 TIMES = re.compile(r"^\d{2}:\d{2}:\d{2}[,\.]\d{3}\s*-->")
@@ -105,6 +105,8 @@ def _drop(ctx, res, tag):
     try:
         clean.drop_tracks(ctx, res.path, subs=[t["mkv_id"] for t in res.removed], tag=tag)
         res.status = "changed"
+    except ReplaceError as e:
+        res.status, res.reason, res.detail, res.removed = "failed", e.code, e.detail[-300:], []
     except (ToolError, MuxError, OSError) as e:
         res.status, res.reason, res.detail, res.removed = "failed", "mux_failed", str(e)[-300:], []
     return res
@@ -288,6 +290,8 @@ def _merge(ctx, res, cmd, new, info, n_subs):
         else:
             replace_file(new, res.path)
             res.status = "changed"
+    except ReplaceError as e:
+        res.status, res.reason, res.detail = "failed", e.code, e.detail[-300:]
     except (ToolError, OSError) as e:
         res.status, res.reason, res.detail = "failed", "mux_failed", str(e)[-300:]
     if res.status == "failed":

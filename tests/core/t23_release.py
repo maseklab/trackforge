@@ -105,7 +105,7 @@ def main():
     c.check("B4 line ends: CRLF in the folder, LF in the history", all(map(ends, ("CHANGELOG.md", "VERSION", "legacy/TrackForge.py"))) and b"\r" not in blob)
     c.check("B5 nothing was pushed", git("ls-remote", "origin", "refs/heads/main").split()[0] == start[1] and not git("ls-remote", "--tags", "origin"))
     rc, out = script("release_notes.py", f"v{ver}")
-    c.check(f"B6 text of the release ({len(out.split())} words)", rc == 0 and "### Added" in out and "### Installation" in out and "## [" not in out and len(out) < 100_000, out[-300:])
+    c.check(f"B6 text of the release ({len(out.split())} words)", rc == 0 and ("### Added" in out or "### Fixed" in out) and "### Installation" in out and "## [" not in out and len(out) < 100_000, out[-300:])
     c.check("B7 a version without a section has no text", script("release_notes.py", "v9.9.9")[0] != 0)
     rc, out = script("release.py", ver, "--offline", "--apply")
     c.check("B8 the same version cannot be released again", rc != 0 and "už je vydaná" in out, out)
