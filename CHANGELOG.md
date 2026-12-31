@@ -2,7 +2,7 @@
 All notable changes to TrackForge are documented in this file. The format is based on Keep a Changelog and the
 project uses Semantic Versioning.
 
-## [0.35.1] - Unreleased
+## [0.35.1] - 2026-12-31
 
 ### Fixed
 - **An overwritten film cannot be lost any more.** When a repair was allowed to overwrite the film and the finished file could not take its place, typically on Windows with the film open in another program, the original was deleted before the new file was there; when moving failed as well, both were gone. This concerned the start of the audio, the clean-up, fallback tracks and subtitles, not DTS cores. The original is now replaced in one step or stays as it was: the program tries for a few seconds and then says that another program probably has the film open.
