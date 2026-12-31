@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from t14_mux import info, meta, packets
-from tfcheck import REPO, Checker, args, cli, ensure_subs_media, load_suite, make_app, ref_subs_legacy
+from tfcheck import REPO, Checker, args, cli, denied, ensure_subs_media, load_suite, make_app, ref_subs_legacy
 
 STEPS = [("deduplicate_subtitles_in_mkv", "dups", 3), ("deduplicate_subtitles_in_mkv", "roles", 0), ("deduplicate_subtitles_in_mkv", "pgs_none", 0),
          ("clean_single_mkv_subtitles", "dups", 1), ("clean_single_mkv_subtitles", "roles", 0),
@@ -140,6 +140,13 @@ def main():
         shutil.copyfile(m("ass"), f)
         r = what(broken, f)
         c.check(f"C3 {what.__name__}: FFmpeg fails = nothing changes", r.status == "unchanged" and packets(f) == size[1], str(r))
+    for name, what in (("ass", subs_fix.ass_to_srt), ("empty", subs_fix.drop_empty)):
+        shutil.copyfile(m(name), f)
+        was = packets(f)
+        with denied(f):
+            r = what(ctx, f)
+        c.check(f"C5 {what.__name__}: the film is open in another program = it stays as it was", (r.status, r.reason, r.removed) == ("failed", "replace_failed", [])
+                and os.path.exists(f) and packets(f) == was and not [x for x in os.listdir(outd) if ".part" in x], str(r))
     r = subs_fix.drop_empty(ctx, os.path.join(d, "media_version.txt"))
     c.check("C4 not a film: a reason, no exception", (r.status, r.reason) == ("failed", "probe_failed"), str(r))
     return c.done()

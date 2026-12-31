@@ -289,7 +289,10 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
   a starší výsledek zůstane.
 - Převedený zvuk (natažený dabing, záložní stopa) začíná v nule časové osy MKV: stopa, která začíná později, dostane
   ticho, co leží před nulou, se odřízne. Nová stopa proto nepotřebuje vlastní posun.
-- Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`; selhání nástroje vyvolá
+- Hotový soubor se dostane na své místo jedním krokem (`mux.replace_file`, od 0.35.1). Starší soubor se nikdy nemaže předem; když ho nejde
+  nahradit (má ho otevřený jiný program), po zhruba 5 s přijde `mux.ReplaceError` (`code` `replace_failed`, je to `MuxError` i `OSError`)
+  a zůstane, jak byl. `gap fix` a úpravy titulků to hlásí jako `reason` `replace_failed`.
+- Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`, `replace_failed`; selhání nástroje vyvolá
   `ToolError`. Události: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
 
 ### `gap scan`, `gap fix` a začátek zvuku (od 0.35.0-dev.7)

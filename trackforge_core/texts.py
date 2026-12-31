@@ -535,6 +535,8 @@ MUX_ERRORS = {
                   "en": "An audio track of the result begins too late, Plex could not transcode the film."},
     "gap_failed": {"cs": "Začátek zvukové stopy se nepodařilo doplnit tichem.",
                    "en": "The start of an audio track could not be filled with silence."},
+    "replace_failed": {"cs": "Hotový soubor nejde uložit na své místo, nejspíš ho má otevřený jiný program. Původní soubor zůstal beze změny.",
+                       "en": "The finished file could not take its place, another program probably has it open. The older file was left as it was."},
     "no_video": {"cs": "V souboru nejde najít obraz (mkvmerge).", "en": "No video was found in the file (mkvmerge)."},
 }
 
@@ -594,6 +596,8 @@ GAP_REASONS = {
     "gap_left": {"cs": "stopa i po opravě začíná pozdě", "en": "a track still begins late"},
     "source_changed": {"cs": "původní soubor se mezitím změnil", "en": "the original changed meanwhile"},
     "tool_failed": {"cs": "nástroj skončil chybou", "en": "a tool failed"},
+    "replace_failed": {"cs": "nový soubor nejde uložit na místo filmu, nejspíš ho má otevřený jiný program",
+                       "en": "the new file could not take the place of the film, another program probably has it open"},
     "os_error": {"cs": "chyba čtení nebo zápisu", "en": "read or write error"},
 }
 
@@ -682,9 +686,11 @@ def subs_reason_text(result, lang="cs"):
 # Changes of the subtitles (trackforge_core.subs_fix): why the film stayed as it was
 SUBS_FIX = {
     "cs": {"probe_failed": "soubor nejde přečíst", "track_map_failed": "seznam titulků z ffprobe a mkvmerge nesouhlasí",
-           "mux_failed": "chyba mkvmerge ({detail})", "check_streams": "nový soubor má jiné stopy, než má mít ({detail})"},
+           "mux_failed": "chyba mkvmerge ({detail})", "check_streams": "nový soubor má jiné stopy, než má mít ({detail})",
+           "replace_failed": "nový soubor nejde uložit na místo filmu, nejspíš ho má otevřený jiný program; film zůstal beze změny ({detail})"},
     "en": {"probe_failed": "the file cannot be read", "track_map_failed": "the subtitles listed by ffprobe and mkvmerge do not agree",
-           "mux_failed": "mkvmerge error ({detail})", "check_streams": "the new file has other tracks than it should have ({detail})"},
+           "mux_failed": "mkvmerge error ({detail})", "check_streams": "the new file has other tracks than it should have ({detail})",
+           "replace_failed": "the new file could not take the place of the film, another program probably has it open; the film was left as it was ({detail})"},
 }
 
 

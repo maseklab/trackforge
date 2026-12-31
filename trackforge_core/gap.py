@@ -21,7 +21,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, replace
 
 from .context import Cancelled, ToolError, part_path
-from .mux import LIMIT_MS, MIN_OUTPUT, TIMELINE_FILTER, TIMELINE_INPUT, replace_file, temp_folder
+from .mux import LIMIT_MS, MIN_OUTPUT, TIMELINE_FILTER, TIMELINE_INPUT, ReplaceError, replace_file, temp_folder
 from .probe import get_duration, mkvmerge_info, normalize_lang, safe_float
 
 SCAN_MS = 2000                # the scan of a library reports gaps from here
@@ -624,6 +624,9 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, e
         return r
     except ToolError as e:
         r.reason, r.detail = "tool_failed", str(e)[-500:]
+        return r
+    except ReplaceError as e:
+        r.reason, r.detail = e.code, e.detail[-500:]
         return r
     except (OSError, ValueError, RuntimeError) as e:
         r.reason, r.detail = "os_error", str(e)[-500:]

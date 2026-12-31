@@ -1,6 +1,7 @@
 """t01 – units of the core without media: package rules, numpy instead of scipy, roles rules, DTS pairing and proof,
 interfaces for later versions, texts. Fast (seconds)."""
 import ast
+import errno
 import os
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ import numpy as np
 from tfcheck import REPO, Checker, args
 
 import trackforge_core
-from trackforge_core import dsp, dts, roles, texts
+from trackforge_core import dsp, dts, mux as mux_core, roles, texts
 from trackforge_core.measure import Point, Signal, channel_mixes
 from trackforge_core.sync import added_pairs
 from trackforge_core.verify import RULE_ADDED, RULE_ANCHORS, Rule, anchor_points, find_drift, find_jumps
@@ -280,6 +281,95 @@ def main():
     c.check("E19 chapters: new numbers only instead of 1, 2, 3; times and names always the same", mg._same_chapters(ch(1, 2, 3), ch(77, -5, 9)) and mg._same_chapters(ch(7, 9), ch(7, 9))
             and not mg._same_chapters(ch(7, 9), ch(7, 8)) and not mg._same_chapters(ch(1, 2), ch(7, 8)[::-1]) and not mg._same_chapters(ch(1, 2), ch(7, 8, 9))
             and mg._same_chapters([], []) and not mg._same_chapters([], ch(7)))
+
+    # --- G: a finished film takes its place (0.35.1) -------------------------------------------------------------------
+    real = os.replace, shutil.move, shutil.copy2, os.remove, mux_core.REPLACE_WAIT
+    box = tempfile.mkdtemp(prefix="tf_replace_")
+    film, part = os.path.join(box, "film.mkv"), os.path.join(box, "_gap_tmp_1.part")
+
+    def put(**patch):
+        """(error, what is in the folder, how many times it was tried) after replace_file with some calls replaced"""
+        for n, t in ((film, "old film"), (part, "new film")):
+            with open(n, "w", encoding="ascii") as fh:
+                fh.write(t)
+        tried, err = [], None
+        os.replace = lambda s, d: tried.append(1) or patch.get("replace", lambda n, s, d: real[0](s, d))(len(tried), s, d)
+        shutil.move = patch.get("move", real[1])
+        shutil.copy2 = patch.get("copy", real[2])
+        try:
+            mux_core.replace_file(part, film)
+        except OSError as e:
+            err = e
+        finally:
+            os.replace, shutil.move, shutil.copy2 = real[:3]
+        left = {}
+        for n in os.listdir(box):
+            with open(os.path.join(box, n), encoding="ascii") as fh:
+                left[n] = fh.read()
+            os.remove(os.path.join(box, n))
+        return err, left, len(tried)
+
+    def deny(*_a):
+        raise PermissionError(errno.EACCES, "Access is denied")
+
+    def other_disk(n, s, d):
+        if s == part:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real[0](s, d)
+
+    def full(s, d, **_k):
+        with open(d, "w", encoding="ascii") as fh:
+            fh.write("new")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def lost_answer(n, s, d):
+        if n == 1:
+            real[0](s, d)
+        return deny() if n == 1 else real[0](s, d)
+    mux_core.REPLACE_WAIT = 0
+    both, new = {"film.mkv": "old film", "_gap_tmp_1.part": "new film"}, {"film.mkv": "new film"}
+    try:
+        err, left, n = put()
+        c.check("G1 the new film replaces the old one at once", (err, left, n) == (None, new, 1), f"{err!r} {left}")
+        err, left, n = put(replace=deny, move=deny)
+        c.check("G2 the film is open elsewhere: tried several times, then an error; the old film is untouched, the new one is not lost here",
+                isinstance(err, mux_core.ReplaceError) and err.code == "replace_failed" and left == both and n == mux_core.REPLACE_TRIES, f"{err!r} {left} {n}")
+        c.check("G2 the error is said in both languages", all("Access is denied" in x and len(x) > 60 for x in (
+            texts.mux_error_text(err.code, err.detail, "cs"), texts.mux_error_text(err.code, err.detail, "en"), texts.subs_fix_text(err.code, err.detail, "cs"),
+            texts.subs_fix_text(err.code, err.detail, "en"))) and texts.gap_reason_text(err.code, "cs") != err.code, str(err))
+        err, left, n = put(replace=lambda n, s, d: deny() if n < 3 else real[0](s, d), move=deny)
+        c.check("G3 the other program lets go of it in a moment: done", (err, left, n) == (None, new, 3), f"{err!r} {left} {n}")
+        err, left, n = put(replace=other_disk, move=deny)
+        c.check("G4 from another disk: a copy next to the film first, nothing left behind", (err, left) == (None, new), f"{err!r} {left}")
+        err, left, n = put(replace=other_disk, copy=full, move=deny)
+        c.check("G5 from another disk without space: the old film is untouched, the unfinished copy is gone", isinstance(err, mux_core.ReplaceError) and left == both, f"{err!r} {left}")
+        err, left, n = put(replace=lambda n, s, d: other_disk(n, s, d) if s == part else deny(), move=deny)
+        c.check("G6 from another disk and the film is open: the same", isinstance(err, mux_core.ReplaceError) and left == both, f"{err!r} {left}")
+        err, left, n = put(replace=lost_answer, move=deny)
+        c.check("G7 a network disk moved the file and reported an error: done", (err, left) == (None, new), f"{err!r} {left}")
+        if os.name == "nt":
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileW.restype = ctypes.c_void_p
+            k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            for share, name in ((1, "reading only"), (3, "reading and writing"), (7, "everything, also deleting")):
+                for n, t in ((film, "old film"), (part, "new film")):
+                    with open(n, "w", encoding="ascii") as fh:
+                        fh.write(t)
+                h, err = k32.CreateFileW(film, 0x80000000, share, None, 3, 0, None), None
+                try:
+                    mux_core.replace_file(part, film)
+                except OSError as e:
+                    err = e
+                finally:
+                    k32.CloseHandle(h)
+                left = {x: open(os.path.join(box, x), encoding="ascii").read() for x in os.listdir(box)}
+                c.check(f"G8 Windows, the film is really open ({name}): the old film or the whole new one, never nothing"
+                        f" – {'replaced' if err is None else 'left as it was'}", left == (new if err is None else both) and h not in (None, ctypes.c_void_p(-1).value), f"{err!r} {left}")
+    finally:
+        os.replace, shutil.move, shutil.copy2, os.remove, mux_core.REPLACE_WAIT = real
+        shutil.rmtree(box, ignore_errors=True)
 
     # --- command line -------------------------------------------------------------------------------------------------
     r = subprocess.run([sys.executable, "-m", "trackforge_core", "--help"], cwd=REPO, capture_output=True, text=True)
