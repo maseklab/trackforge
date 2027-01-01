@@ -2,6 +2,7 @@
 never stops the server. The rules are those of HB Cluster: an interrupted job returns to the top of the queue by itself and
 after the third failure it ends as an error; only the unfinished files of the job are removed, never anything else."""
 import os
+import re
 import shutil
 import threading
 import time
@@ -11,7 +12,7 @@ from sqlalchemy import func
 from trackforge_core import texts as core_texts
 from trackforge_core.context import PART_NAME
 
-from . import config, dubs, library, live, logs, reading, settings, texts, tools
+from . import bench, config, dubs, library, live, logs, reading, settings, texts, tools
 from .db import ACTIVE, Film, Job, read, write
 from .proc import Proc, progress_view
 
@@ -24,6 +25,42 @@ CLEAN_DAYS = 30
 def out_name(path, lang):
     stem, ext = os.path.splitext(path)
     return stem + SUFFIX[lang] + ext
+
+
+def free_name(path, lang):
+    """The same for the page Tools, where one film can be repaired several times: film.fixed.mkv, film.fixed-2.mkv, …"""
+    stem, ext = os.path.splitext(path)
+    stem, n = re.sub(rf"(?:{'|'.join(re.escape(x) for x in SUFFIX.values())})(?:-\d+)?$", "", stem), 1
+    while True:
+        out = f"{stem}{SUFFIX[lang]}{'' if n == 1 else f'-{n}'}{ext}"
+        if not os.path.exists(out):
+            return out
+        n += 1
+
+
+def add_rows(rows, in_place=None):
+    """Jobs of the page Tools: rows = [(film, {"fixes", "opts", "drop", "accept"})] (bench.prepare). Returns (added job ids, how many films have a job already)."""
+    in_place = settings.get("in_place") if in_place is None else bool(in_place)
+    added, twice = [], 0
+    with write() as s:
+        busy = {i for (i,) in s.query(Job.film_id).filter(Job.status.in_(ACTIVE), Job.film_id != 0).all()}
+        pos = (s.query(func.max(Job.pos)).filter(Job.status.in_(ACTIVE)).scalar() or 0) + 1
+        for f, w in rows:
+            if f.id in busy:
+                twice += 1
+                continue
+            j = Job(film_id=f.id, path=f.path, folder=f.folder, name=f.name, pos=pos, fixes=w["fixes"], opts=w["opts"], drop=w["drop"], accept=w["accept"], in_place=in_place,
+                    created=time.time(), findings=bench.card(f, w), size_before=f.size)
+            s.add(j)
+            s.flush()
+            added.append(j.id)
+            busy.add(f.id)
+            pos += 1
+    if added:
+        logs.say("log_jobs_added", len(added), src="job")
+        live.bump("queue", "library")
+        QUEUE.wake()
+    return added, twice
 
 
 def add(film_ids, in_place=None, fixes=None, confirm=False, drop=None):
@@ -131,8 +168,16 @@ class Running(Proc):
 
 def task_of(j):
     """What the process gets to do."""
-    task = dubs.task_of(j) if j.kind == "dub" else {"kind": "fix", "path": j.path, "fixes": j.fixes, "in_place": j.in_place, "accept": j.accept or [],
-                                                    "out": out_name(j.path, settings.get("lang")), **library.task_for(j.film_id, j.fixes, j.drop)}
+    tool = (j.opts or {}).get("tool")
+    if j.kind == "dub":
+        task = dubs.task_of(j)
+    else:
+        task = {"kind": "fix", "path": j.path, "fixes": j.fixes, "in_place": j.in_place, "accept": j.accept or [], "out": (free_name if tool else out_name)(j.path, settings.get("lang")),
+                **library.task_for(j.film_id, j.fixes, j.drop if not tool else j.drop or [])}
+    if tool:
+        with read() as s:
+            f = s.get(Film, j.film_id)
+        task.update(finish=bench.finish(f, j.opts).__dict__, strict=bool(j.opts.get("tracks") or j.opts.get("mark")))
     if (task.get("finish") or {}).get("text"):
         task["finish"]["text_to"] = reading.job_folder(j.id)
     return task
@@ -411,8 +456,8 @@ class Queue:
             j.out_path, j.size_after, j.parts, j.placing, j.info = r.get("out_path") or "", r.get("size_after") or 0, [], {}, ""
             j.size_before = r.get("size_before") or j.size_before
             f = s.get(Film, j.film_id) if j.film_id else None
-            name, in_place, fixed, kind, dub_id, out, fixes = j.name, j.in_place, r["outcome"] == "fixed", j.kind, j.dub_id, j.out_path, j.fixes
-            measured = (f.dubs or {}) if f is not None else {}
+            name, in_place, fixed, kind, dub_id, out, fixes, opts = j.name, j.in_place, r["outcome"] == "fixed", j.kind, j.dub_id, j.out_path, j.fixes, j.opts or {}
+            measured, heard = ((f.dubs or {}), library.heard_after(f.heard or {}, r)) if f is not None else ({}, {})
             if f is not None:
                 _note_film(f, j, r, now)
             film_id = j.film_id
@@ -423,8 +468,8 @@ class Queue:
             dubs.finished(dub_id, out)
             if fixed:
                 library.look_new(out, (r.get("dub") or {}).get("sync") or "")
-        elif fixed and not in_place and "text" in fixes:
-            library.look_new(out)                         # so that its captions can be looked at
+        elif fixed and not in_place and ("text" in fixes or opts.get("tool")):
+            library.look_new(out)                         # so that its captions can be looked at, and the next tool can go on with it
         elif fixed and in_place:
             # the film on the disk is another one now: read it again, the list must show what is really there
             library.recheck([film_id])
@@ -433,8 +478,15 @@ class Queue:
                 if f is not None:
                     f.dubs = library.dubs_after(measured, r.get("sync") or {})
                     f.sync, f.dub = "", library.dub_state(f.look, f.dubs)
+                    if heard:
+                        f.heard = heard
+                        library.judge(f, fresh=False)
                     _note_kept(f, r)
-                    _note_same(f, fixes)
+                    if opts.get("tool") in bench.BY_FACTS:
+                        f.tried = bench.after(f, opts)
+                        library.judge(f, fresh=False)
+                    else:
+                        _note_same(f, fixes)
                     f.fixed_at = now
                     f.state = library.state_of(library.states(f), f.fixed_at)
         logs.say("log_job_made" if kind == "dub" and fixed else "log_job_" + r["outcome"], job_id, name, src="job", job=job_id, level="info" if r["outcome"] in ("fixed", "nothing") else "warn")
@@ -473,6 +525,14 @@ def _note_same(f, fixes):
 
 def _note_film(f, j, r, now):
     """What the job says about the film it did not change."""
+    opts = j.opts or {}
+    if opts.get("tool") in bench.BY_FACTS:                # it did only what was chosen: other findings of the same kind stay
+        if r["outcome"] == "fixed":
+            f.fixed_at, f.fixed_out = now, "" if j.in_place else r.get("out_path") or ""
+        elif r["outcome"] in ("nothing", "kept"):
+            f.tried = sorted({*(f.tried or []), *bench.after(f, opts, done=False)})
+        library.judge(f, fresh=False)
+        return
     if r["outcome"] == "waiting":
         f.dts, f.proposals = "check", (r.get("dts") or {}).get("proposals") or []
     elif r["outcome"] == "kept":
@@ -602,7 +662,7 @@ def change(job_id, in_place=None, fixes=None):
             return False
         if in_place is not None:
             j.in_place = bool(in_place)
-        if fixes and j.kind != "dub":
+        if fixes and j.kind != "dub" and not (j.opts or {}).get("tool"):
             f = s.get(Film, j.film_id)
             can = [k for k in settings.KINDS if (f is not None and getattr(f, k) in ("todo", "check")) or k in j.fixes]
             j.fixes = [k for k in can if k in fixes] or j.fixes
@@ -638,7 +698,7 @@ def step_text(step):
 def job_view(j, full=False):
     v = live.jobs.get(j.id)
     d = {"id": j.id, "kind": j.kind or "fix", "film_id": j.film_id, "dub_id": j.dub_id or 0, "name": j.name, "folder": j.folder, "status": j.status, "fixes": j.fixes, "in_place": j.in_place,
-         "confirmed": bool(j.accept), "found": j.findings or {}, "attempts": j.attempts, "info": j.info, "created": j.created, "started": j.started,
+         "tool": (j.opts or {}).get("tool") or "", "said": bench.said(j.opts), "confirmed": bool(j.accept), "found": j.findings or {}, "attempts": j.attempts, "info": j.info, "created": j.created, "started": j.started,
          "finished": j.finished, "seconds": j.seconds, "outcome": j.outcome, "reason": reason_text(j.reason, j.detail), "size_before": j.size_before,
          "size_after": j.size_after, "out_name": os.path.basename(j.out_path) if j.out_path else ""}
     if v and j.status == "RUNNING":

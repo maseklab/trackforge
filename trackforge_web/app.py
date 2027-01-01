@@ -4,14 +4,14 @@ import hashlib
 import os
 import time
 from contextlib import asynccontextmanager
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import browse, config, container, db, dubs, finder, jobs, library, listen, live, logs, settings, signin, storage, texts, tools
+from . import bench, browse, config, container, db, dubs, finder, jobs, library, listen, live, logs, settings, signin, storage, texts, tools
 
 STARTED = time.time()
 
@@ -135,7 +135,7 @@ def state(request: Request, hidden: int = 0):
     return {"version": config.VERSION, "build": BUILD, "now": time.time(), "started": STARTED, "revs": live.revs(), "settings": settings.all_values(),
             "library": c["library"], "jobs": c["jobs"], "dubs": c["dubs"], "check": library.CHECK.view, "tools": tools.describe(), "storage": storage.view(),
             "log_last": logs.last(), "security": signin.SEC.summary(request), "session": bool(signin.SEC.session_for(request)) if signin.SEC.enabled else False,
-            "frozen": sum(1 for v in live.jobs.values() if v.get("paused")), "desktop": desktop.state(hidden) if config.DESKTOP else None,
+            "frozen": sum(1 for v in live.jobs.values() if v.get("paused")), "desktop": desktop.state(request, hidden) if config.DESKTOP else None,
             "container": container.view(hidden) if container.ON else None}
 
 
@@ -294,11 +294,82 @@ def library_texts_change(film_id: int, data: TextsData):
     return {"ok": True, **library.detail(film_id)}
 
 
+# --- tools: one thing done with chosen films ------------------------------------------------------------
+def _tool(name):
+    if name not in bench.TOOLS:
+        raise HTTPException(status_code=404, detail="not_found")
+    return name
+
+
+def _place(path):
+    """A folder or a film of a library; "" = all of them."""
+    p = config.inside(path) if path else ""
+    if p is None:
+        raise HTTPException(status_code=409, detail="not_a_folder")
+    return p
+
+
+@app.get("/api/bench")
+def bench_counts(place: str = ""):
+    library.tidy_quick()
+    return bench.counts(_place(place))
+
+
+@app.get("/api/bench/{tool}")
+def bench_page(tool: str, place: str = "", state: str = "todo", q: str = "", offset: int = 0, limit: int = 100):
+    library.tidy_quick()
+    return bench.page(_tool(tool), _place(place), state if state in bench.STATES else "todo", q, offset, limit)
+
+
+@app.post("/api/bench/{tool}/opts")
+def bench_opts(tool: str, data: dict):
+    return {"ok": True, "opts": bench.choose(_tool(tool), data)}
+
+
+class BenchCheck(BaseModel):
+    place: str = ""
+    deep: bool = False            # read whole films for this tool, otherwise only the headers of new and changed ones
+    again: bool = False
+    films: Optional[List[int]] = None
+
+
+@app.post("/api/bench/{tool}/check")
+def bench_check(tool: str, data: BenchCheck):
+    _tool(tool)
+    if not tools.ready.is_set():
+        raise HTTPException(status_code=409, detail="tools_missing")
+    place, deep = _place(data.place), bench.DEEP.get(tool, "") if data.deep else ""
+    if place and not os.path.exists(place):               # moved or deleted since it was chosen
+        raise HTTPException(status_code=409, detail="film_gone")
+    how = bench.choices(tool)["how"] if tool == "files" else "audio" if tool == "roles" else ""
+    if not library.CHECK.start(None, data.again, data.films, deep, under=place, how=how):
+        raise HTTPException(status_code=409, detail="check_running")
+    return {"ok": True}
+
+
+class BenchQueue(BaseModel):
+    place: str = ""
+    q: str = ""
+    films: Optional[List[int]] = None       # None = all films the tool would do something about
+    tracks: Optional[Dict[int, List[int]]] = None
+    in_place: Optional[bool] = None
+    confirm: bool = False
+
+
+@app.post("/api/bench/{tool}/queue")
+def bench_queue(tool: str, data: BenchQueue):
+    if _tool(tool) == "files":
+        raise HTTPException(status_code=400, detail="unknown")
+    rows, skipped = bench.prepare(tool, _place(data.place), data.q, data.films, data.tracks, data.confirm)
+    added, twice = jobs.add_rows(rows, bench.choices(tool)["over"] if data.in_place is None else data.in_place)
+    return {"ok": bool(added), "added": len(added), "jobs": added[:50], "skipped": {**skipped, **({"queued": twice} if twice else {})}}
+
+
 # --- films with a dub --------------------------------------------------------------------------------
 @app.get("/api/browse")
 def browse_folder(path: str = "", kind: str = "video"):
     try:
-        return browse.look(path, kind if kind in ("video", "track", "dir", "out") else "video")
+        return browse.look(path, kind if kind in ("video", "track", "dir", "out", "place") else "video")
     except OSError as e:
         raise HTTPException(status_code=409, detail="folder_unreadable") from e
 
@@ -311,6 +382,7 @@ def dubs_page():
 class PairData(BaseModel):
     good: str
     dub: str = ""
+    hand: bool = False
 
 
 def _allowed(fn, *args):
@@ -322,7 +394,7 @@ def _allowed(fn, *args):
 
 @app.post("/api/dubs")
 def dubs_add(data: PairData):
-    return {"ok": True, "id": _allowed(dubs.add, data.good, data.dub)}
+    return {"ok": True, "id": _allowed(dubs.add, data.good, data.dub, data.hand)}
 
 
 @app.post("/api/dubs/series")

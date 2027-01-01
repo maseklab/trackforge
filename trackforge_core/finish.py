@@ -11,18 +11,24 @@ from .mux import MIN_OUTPUT, MuxError
 from .probe import mkvmerge_info, probe_tracks
 
 FALLBACKS = {"ac3_640": ("ac3", "640k"), "eac3_480": ("eac3", "480k"), "ac3_448": ("ac3", "448k")}
-STEPS = ("fallback", "forced", "text", "ass", "empty", "dedup", "clean", "style")
+STEPS = ("fallback", "forced", "text", "ass", "empty", "dedup", "mark", "clean", "style")
+AC3_CHANNELS = 6                 # neither AC-3 nor E-AC-3 gets more here; what has more is mixed down
+LAYOUTS = {1: "1.0", 2: "2.0", 3: "2.1", 4: "4.0", 5: "4.1", 6: "5.1"}
 
 
 @dataclass
 class Finish:
-    """fallback: "" or a key of FALLBACKS. forced: language of the captions to take out of PGS ("" = no). text: languages whose picture
-    subtitles are read and added as text, ["*"] = all it can read; texts: what was read before (files of ocr.save), text_to: folder where
-    that is kept when it is read now. order, names, clear_default, clear_title: conventions (cleaning.Style); locked = the order, names and
-    flags come from the plan and stay as they are."""
+    """fallback: "" or a key of FALLBACKS. ac3: the same with all its choices, {"codec": ac3 | eac3, "rate" (more than two channels), "rate2" (stereo), "channels"
+    (at most), "name" (None = by the format, "" = without one), "tracks": [FFprobe indexes] or None = languages without AC-3}; a track chosen by a person gets a new one
+    whatever else its language has. mark: [{"idx", "role": comment | ad | main}], the labels of audio tracks put right. forced: language of the captions to take out
+    of PGS, or a list of them, ["*"] = all ("" = no). text: languages whose picture subtitles are read and added as text, ["*"] = all it can read; texts: what was read
+    before (files of ocr.save), text_to: folder where that is kept when it is read now. order, names, clear_default, clear_title: conventions (cleaning.Style);
+    locked = the order, names and flags come from the plan and stay as they are."""
     fallback: str = ""
     fallback_name: str = ""          # "" = by the codec and bit rate
-    forced: str = ""
+    ac3: dict = None
+    mark: list = None
+    forced: str = ""                 # or a list
     text: list = None
     texts: list = None
     text_to: str = ""
@@ -32,6 +38,8 @@ class Finish:
     dedup: bool = False
     ads: bool = False                # separate subtitles without the adverts of the pages they come from
     clean: bool = False
+    clean_tags: bool = True          # what the cleaning takes away besides the title (clear_title)
+    clean_attachments: bool = True   # also pictures stored as video
     style: bool = False
     order: list = None
     names: str = cleaning.NAMES_KEEP
@@ -68,9 +76,32 @@ def fallback_specs(tracks, info, mode, name=""):
     return out
 
 
-def _fallback(ctx, path, opt):
+def chosen_specs(tracks, info, way):
+    """The same by Finish.ac3. A chosen track that is not there any more is an error: the numbers belong to another film."""
+    audio, want = tracks.get("audio", []), way.get("tracks")
+    if way.get("codec") not in fallbacks.EXT or want is not None and not set(want) <= {a["idx"] for a in audio}:
+        raise MuxError("track_map", str(want))
+    out = []
+    for a in fallbacks.candidates(audio, info) if want is None else [a for a in audio if a["idx"] in want]:
+        ch = max(1, min(int(a.get("channels") or 2), int(way.get("channels") or AC3_CHANNELS), AC3_CHANNELS))
+        rate = way.get("rate2") or "256k" if ch <= 2 else way.get("rate") or "640k"
+        name = way.get("name")
+        if name is None:
+            name = f"{'E-AC-3' if way['codec'] == 'eac3' else 'AC-3'} {LAYOUTS.get(ch, ch)} {rate.rstrip('k')} kb/s"
+        out.append(fallbacks.Spec(a, way["codec"], rate, ch, name))
+    return out
+
+
+def specs_of(ctx, path, opt):
+    """The new AC-3 tracks of a film by the options."""
+    if not opt.ac3 and not opt.fallback:
+        return []
     tracks, info = probe_tracks(ctx, path), mkvmerge_info(ctx, path)
-    specs = fallback_specs(tracks, info, opt.fallback, opt.fallback_name)
+    return chosen_specs(tracks, info, opt.ac3) if opt.ac3 else fallback_specs(tracks, info, opt.fallback, opt.fallback_name)
+
+
+def _fallback(ctx, path, opt):
+    specs = specs_of(ctx, path, opt)
     if not specs:
         return {"status": "nothing"}
     fallbacks.add_tracks(ctx, path, specs, path, clear_default=opt.clear_default and not opt.locked)
@@ -79,6 +110,24 @@ def _fallback(ctx, path, opt):
 
 def _subs(r):
     return {"status": r.status, "reason": r.reason, "detail": r.detail, "removed": len(r.removed), "added": len(r.added)}
+
+
+def _forced(ctx, path, opt):
+    """Forced captions of one language, or of several one after another. "*": of every language that has no forced track of any kind."""
+    langs = [opt.forced] if isinstance(opt.forced, str) else list(opt.forced)
+    if "*" in langs:
+        subs = probe_tracks(ctx, path, estimate=False)["subs"]
+        own = {s["lang_raw"] for s in subs if s["forced"]}
+        langs = list(dict.fromkeys(s["lang_raw"] for s in subs if s["codec"] == "hdmv_pgs_subtitle" and s["lang_raw"] not in own))
+    got = []
+    for n, lang in enumerate(langs):
+        with ctx.span(n / len(langs), (n + 1) / len(langs)):
+            got.append((lang, subs_fix.add_forced(ctx, path, lang, clear_default=opt.clear_default and not opt.locked)))
+    made = [(lang, r) for lang, r in got if r.status == "changed"]
+    bad = next((r for _, r in got if r.status == "failed"), None)
+    if bad:
+        return _subs(bad)
+    return {**_subs(made[0][1] if made else got[0][1] if got else subs_fix.Result(path, "forced")), "added": sum(len(r.added) for _, r in made), "langs": [lang for lang, _ in made]}
 
 
 def _text(ctx, path, opt):
@@ -99,13 +148,18 @@ def _text(ctx, path, opt):
 
 
 def _clean(ctx, path, opt, global_tags):
-    r = cleaning.clean(ctx, path, title=opt.clear_title, tags=True, attachments=True, default_flags=opt.clear_default and not opt.locked, global_tags=global_tags)
+    r = cleaning.clean(ctx, path, title=opt.clear_title, tags=opt.clean_tags, attachments=opt.clean_attachments, default_flags=opt.clear_default and not opt.locked, global_tags=global_tags)
     if not r.readable:
         return {"status": "failed", "reason": "probe_failed"}
     if r.error:
         return {"status": "failed", "reason": "propedit", "detail": r.error[-200:]}
     return {"status": "changed" if r.changed or r.pictures else "unchanged", "title": r.title or "", "tags": r.tags_dropped if r.tags_cleaned else 0,
             "attachments": r.attachments, "pictures": len(r.pictures), "defaults": r.defaults}
+
+
+def _mark(ctx, path, opt):
+    n = cleaning.mark(ctx, path, opt.mark)
+    return {"status": "changed" if n else "unchanged", "marked": n}
 
 
 def _style(ctx, path, opt):
@@ -124,12 +178,13 @@ def run(ctx, path, opt, expected_duration=None, expect_audio=True, source_tags=N
     sound and the subtitles): the global tags of the result are made from them; without origins the tags are only cleaned."""
     r = Finished()
     steps = [(k, fn) for k, on, fn in (
-        ("fallback", bool(opt.fallback), lambda: _fallback(ctx, path, opt)),
-        ("forced", bool(opt.forced), lambda: _subs(subs_fix.add_forced(ctx, path, opt.forced, clear_default=opt.clear_default and not opt.locked))),
+        ("fallback", bool(opt.fallback or opt.ac3), lambda: _fallback(ctx, path, opt)),
+        ("forced", bool(opt.forced), lambda: _forced(ctx, path, opt)),
         ("text", bool(opt.text or opt.texts), lambda: _text(ctx, path, opt)),
         ("ass", opt.ass, lambda: _subs(subs_fix.ass_to_srt(ctx, path, remove_fonts=opt.remove_fonts))),
         ("empty", opt.empty, lambda: _subs(subs_fix.drop_empty(ctx, path))),
         ("dedup", opt.dedup, lambda: _subs(subs_fix.dedup(ctx, path))),
+        ("mark", bool(opt.mark), lambda: _mark(ctx, path, opt)),
     ) if on]
     wanted = tags.result_tags(source_tags, *origins, filtered=opt.clean) if origins else None
     if origins and wanted is None:

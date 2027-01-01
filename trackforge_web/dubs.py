@@ -145,12 +145,13 @@ def _video(path):
     return p
 
 
-def add(good, dub=""):
+def add(good, dub="", hand=False):
+    """hand: the user will set the delay himself, the films are not measured by themselves."""
     good, dub = _video(good), _video(dub) if dub else ""
     if dub and core_mux.same_file(good, dub):
         raise NotAllowed("same_film")
     with write() as s:
-        d = Dub(good=good, dub=dub, name=os.path.basename(good), pos=(s.query(func.max(Dub.pos)).scalar() or 0) + 1, created=time.time())
+        d = Dub(good=good, dub=dub, name=os.path.basename(good), pos=(s.query(func.max(Dub.pos)).scalar() or 0) + 1, created=time.time(), opts={"hand": True} if hand and dub else {})
         s.add(d)
         s.flush()
         i = d.id
@@ -847,7 +848,7 @@ class Work:
                     d.opts = {**d.opts, "ref": ref}
                 else:
                     d.plan = new_plan(data, s.get(DubGroup, d.group_id) if d.group_id else None)
-                if d.dub and settings.get("auto_measure") and needs_measure(d):
+                if d.dub and settings.get("auto_measure") and needs_measure(d) and not (d.opts or {}).get("hand"):
                     d.want = "measure"
             elif what in ("measure", "whole", "verify"):
                 d.sync = {"quality": (d.sync or {}).get("quality"), **data}
@@ -1170,7 +1171,7 @@ def detail(dub_id):
                 "audio": [{"idx": x["idx"], "lang": x["lang_raw"], "label": track_label({"kind": "audio", "t": x}), "title": x.get("title_raw") or ""} for x in t.get("audio", [])]} if path else None
     return {**view(d, job), "plan": [entry_view(e, d) for e in d.plan or []], "sync": sync_view(d), "films": [film("good"), film("dub")], "ref": reference(d),
             "series": {"id": g.id, "name": g.name, "films": around, "spare": [{"path": p, "name": os.path.basename(p)} for p in g.spare or []]} if g else None,
-            "opts": {"out_name": o.get("out_name") or "", "out_dir": o.get("out_dir") or "", "in_place": bool(o.get("in_place")), "trim": o.get("trim", True),
+            "opts": {"hand": bool(o.get("hand")), "out_name": o.get("out_name") or "", "out_dir": o.get("out_dir") or "", "in_place": bool(o.get("in_place")), "trim": o.get("trim", True),
                      "chapters_good": o.get("chapters_good", settings.get("keep_chapters")), "chapters_dub": bool(o.get("chapters_dub")), "fill": fill_of(d)},
             "out_path": config.shown(out) if out else "", "out_exists": bool(out) and not o.get("in_place") and os.path.exists(out), "out_folder": config.shown(folder) if folder else "",
             "can_replace": bool(config.inside(d.good)), "decided": bool(d.decided), "finish": finish_view(d), "listened": bool(d.found), "tempos": TEMPOS}

@@ -608,6 +608,7 @@ FINISH_STEPS = {
     "ass": {"cs": "převádím ASS na SRT", "en": "converting ASS to SRT"},
     "empty": {"cs": "hledám prázdné titulky", "en": "looking for empty subtitles"},
     "dedup": {"cs": "hledám titulky uložené dvakrát", "en": "looking for subtitles stored twice"},
+    "mark": {"cs": "opravuji označení stop", "en": "correcting the labels of the tracks"},
     "clean": {"cs": "uklízím hlavičku a přílohy", "en": "cleaning the header and attachments"},
     "tags": {"cs": "zapisuji údaje o filmu", "en": "writing the tags"},
     "style": {"cs": "pořadí a názvy stop", "en": "order and names of the tracks"},
@@ -625,6 +626,7 @@ CHECK_PROBLEMS = {
     "step_ass": {"cs": "nepodařilo se převést titulky ASS", "en": "the ASS subtitles could not be converted"},
     "step_empty": {"cs": "nepodařilo se odebrat prázdné titulky", "en": "the empty subtitles could not be removed"},
     "step_dedup": {"cs": "nepodařilo se odebrat titulky uložené dvakrát", "en": "the duplicate subtitles could not be removed"},
+    "step_mark": {"cs": "nepodařilo se opravit označení stop", "en": "the labels of the tracks could not be corrected"},
     "step_clean": {"cs": "nepodařilo se uklidit hlavičku souboru", "en": "the header of the file could not be cleaned"},
     "step_style": {"cs": "nepodařilo se změnit pořadí nebo názvy stop", "en": "the order or names of the tracks could not be changed"},
 }
@@ -708,6 +710,15 @@ def clock(t):
     """Seconds as 1:02:03 or 2:03"""
     t = int(round(t))
     return f"{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
+
+
+def size_text(n, lang="cs"):
+    """3,2 GB, 512 MB, 40 kB – counted as Windows does"""
+    for unit, k in (("GB", 1 << 30), ("MB", 1 << 20)):
+        if n >= k:
+            x = f"{n / k:.1f}" if n < 100 * k and unit == "GB" else f"{n / k:.0f}"
+            return f"{x.replace('.', ',') if _lang(lang) == 'cs' else x} {unit}"
+    return f"{max(1, round(n / 1024))} kB"
 
 
 def length_text(t, lang="cs"):
@@ -936,6 +947,69 @@ def check_problem_text(code, lang="cs"):
     return CHECK_PROBLEMS.get(code, {}).get(_lang(lang), code)
 
 
+HEALTH_PROBLEMS = {
+    "missing": {"cs": "soubor chybí nebo je prázdný", "en": "the file is missing or empty"},
+    "incomplete": {"cs": "soubor není celý, nejspíš se nedokopíroval nebo nestáhl", "en": "the file is not whole, most likely it was not copied or downloaded to its end"},
+    "duration": {"cs": "nejde zjistit délka filmu, hlavička je nejspíš poškozená", "en": "the length of the film cannot be read, its header is most likely damaged"},
+    "no_video": {"cs": "v souboru není obraz", "en": "there is no picture in the file"},
+    "no_audio": {"cs": "v souboru není zvuk", "en": "there is no sound in the file"},
+    "unreadable": {"cs": "soubor se nepodařilo přečíst celý", "en": "the file could not be read to its end"},
+}
+
+
+def health_texts(h, lang="cs"):
+    """health.Health (to_dict) in sentences: [{"text", "level": bad | warn | info, "at": seconds or None}], the worst first. [] = nothing was found."""
+    h, lang, out = h or {}, _lang(lang), []
+    cs = lang == "cs"
+
+    def add(level, text, at=None):
+        out.append({"text": text, "level": level, "at": at})
+
+    def track(x):
+        codec = {"ac3": "AC-3", "eac3": "E-AC-3", "dts": "DTS", "truehd": "TrueHD", "flac": "FLAC", "aac": "AAC"}.get(x.get("codec"), (x.get("codec") or "").upper())
+        return " ".join(p for p in (f"[{x['idx']}]" if x.get("idx") is not None else "", x.get("lang") or "", codec) if p)
+    problem = h.get("problem")
+    if problem == "holes":
+        for x in h["holes"]:
+            t = length_text(x["b"] - x["a"], lang)
+            add("bad", f"chybí kus filmu: {t} v {clock(x['a'])}" if cs else f"a piece of the film is missing: {t} at {clock(x['a'])}", x["a"])
+    elif problem == "ends_early":
+        add("bad", f"film končí v {clock(h['ends'])}, podle hlavičky má mít {clock(h['duration'])}" if cs else f"the film ends at {clock(h['ends'])}, by its header it should have {clock(h['duration'])}", max(0.0, h["ends"] - 10))
+    elif problem:
+        add("bad", HEALTH_PROBLEMS.get(problem, {}).get(lang, problem) + (f" ({h['detail']})" if problem == "unreadable" and h.get("detail") else ""))
+    if h.get("short"):
+        add("bad", f"na konci chybí {size_text(h['short'], lang)} z {size_text(h['size'], lang)}" if cs else f"{size_text(h['short'], lang)} of {size_text(h['size'], lang)} are missing at the end")
+    by = {}
+    for x in h.get("errors") or []:
+        by.setdefault((x["what"], track(x)), []).append(x)
+    for (what, name), rows in by.items():
+        long = next((x for x in rows if h.get("duration") and x["to"] - x["t"] > 0.8 * h["duration"]), None)
+        places = ", ".join(clock(x["t"]) for x in rows)
+        if what == "sound" and long:
+            add("warn", f"zvuk {name}: kontrolní součty nesedí po celé délce, nejspíš chyba výroby a ne souboru" if cs else
+                f"sound {name}: the checksums are wrong all the way, most likely since it was made and not a damage of the file", long["t"])
+        elif what == "sound":
+            add("warn", f"zvuk {name}: {'vadné místo' if len(rows) == 1 else 'vadná místa'} v {places}" if cs else f"sound {name}: broken at {places}", rows[0]["t"])
+        elif what == "picture":
+            add("warn", f"obraz: {'vadné místo' if len(rows) == 1 else 'vadná místa'} v {places}" if cs else f"picture: broken at {places}", rows[0]["t"])
+        elif problem not in ("ends_early", "unreadable"):
+            add("warn", f"chyba v zápisu souboru kolem {places}, z filmu ale nic nechybí" if cs else f"an error in the structure of the file around {places}, but nothing of the film is missing", rows[0]["t"])
+    if h.get("more_errors"):
+        add("warn", f"a dalších vadných míst: {h['more_errors']}" if cs else f"and more broken places: {h['more_errors']}")
+    for x in h.get("thin") or []:
+        t = length_text(x["s"], lang)
+        add("warn", f"ve stopě {track(x)} chybí {t} zvuku; kde, řekne přečtení celého filmu" if cs else f"track {track(x)} lacks {t} of sound; reading the whole film says where")
+    for x in h.get("track_holes") or []:
+        t = length_text(x["b"] - x["a"], lang)
+        add("warn", f"stopa {track(x)} nemá v {clock(x['a'])} žádný zvuk ({t})" if cs else f"track {track(x)} has no sound at {clock(x['a'])} ({t})", x["a"])
+    if h.get("pictures"):
+        add("warn", "obal je uložený jako video, odebere ho Úklid MKV" if cs else "a cover is stored as video, Cleaning takes it away")
+    for x in h.get("late") or []:
+        t = length_text(x["ms"] / 1000, lang)
+        add("info", f"zvuk [{x['idx']}] {x['lang']} začíná až po {t}, doplní ho Začátek zvuku" if cs else f"sound [{x['idx']}] {x['lang']} begins only after {t}, Start of the sound fills it")
+    return out
+
+
 def finish_texts(done, lang="cs"):
     """What the steps of finish.run and upkeep.run really changed, one sentence each: [{"text", "warn"}]."""
     lang, out = _lang(lang), []
@@ -959,7 +1033,10 @@ def finish_texts(done, lang="cs"):
                 codec = {"ac3": "AC-3", "eac3": "E-AC-3"}.get(a["codec"], a["codec"])
                 add(f"{'přidaná záložní stopa' if cs else 'fallback track added'}: {a['lang']} {codec} {a['rate'].rstrip('k')} kb/s")
         elif k == "forced":
-            add("vynucené titulky mají vlastní stopu" if cs else "forced captions have a track of their own")
+            which = f" ({', '.join(d['langs'])})" if d.get("langs") else ""
+            add(("vynucené titulky mají vlastní stopu" if cs else "forced captions have a track of their own") + which)
+        elif k == "mark":
+            add(f"opravené označení stop: {d.get('marked', 0)}" if cs else f"labels corrected: {d.get('marked', 0)}")
         elif k == "text":
             for a in d.get("added", []):
                 kind = (("vynucené " if cs else "forced ") if a["forced"] else "")
@@ -967,13 +1044,17 @@ def finish_texts(done, lang="cs"):
                 if a.get("doubt"):
                     add(f"nejisté titulky, na které se vyplatí podívat ({a['lang']}): {a['doubt']}" if cs else f"uncertain captions worth a look ({a['lang']}): {a['doubt']}", True)
         elif k == "ass":
-            add(f"titulky ASS převedené na SRT: {d.get('added', 0)}" if cs else f"ASS subtitles converted to SRT: {d.get('added', 0)}")
+            n, spare = d.get("added", 0), d.get("removed", 0) - d.get("added", 0)
+            if n or spare <= 0:
+                add(f"titulky ASS převedené na SRT: {n}" if cs else f"ASS subtitles converted to SRT: {n}")
+            if spare > 0:
+                add(f"odebrané titulky ASS, které film má i jako SRT, nebo jsou prázdné: {spare}" if cs else f"ASS subtitles removed, because the film has them as SRT or they are empty: {spare}")
         elif k in ("empty", "dedup"):
             name = {"empty": ("odebrané prázdné titulky", "empty subtitles removed"), "dedup": ("odebrané titulky uložené dvakrát", "duplicate subtitles removed")}[k][0 if cs else 1]
             add(f"{name}: {d.get('removed', 0)}")
         elif k == "clean":
             bits = [("název" if cs else "title") if d.get("title") else "", ("tagy" if cs else "tags") if d.get("tags") else "", ("přílohy" if cs else "attachments") if d.get("attachments") else "",
-                    ("obal uložený jako video" if cs else "cover stored as video") if d.get("pictures") else ""]
+                    ("obal uložený jako video" if cs else "cover stored as video") if d.get("pictures") else "", ("výchozí stopy" if cs else "default flags") if d.get("defaults") else ""]
             bits = ", ".join(b for b in bits if b)
             add(("uklizená hlavička" if cs else "header cleaned") + (f": {bits}" if bits else ""))
         elif k == "style":

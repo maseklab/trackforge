@@ -12,10 +12,13 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from trackforge_core.plan import EXT_AUDIO, SUB_CODECS
+
 from . import config, jobs, library, live, logs, storage, texts, update
 from .update import E
 
 DEFAULTS = {"port": 8484, "lan": False, "auto_update": True, "window": "app"}
+EXTERNAL = (*SUB_CODECS, *EXT_AUDIO)
 FILE = os.path.join(E.home(), "desktop.json")
 router = APIRouter(prefix="/api/desktop")
 port = 0                                  # where the server really listens
@@ -28,8 +31,13 @@ def conf():
     return {**DEFAULTS, **{k: v for k, v in (E.read_json(FILE) or {}).items() if k in DEFAULTS}}
 
 
+def here(request: Request):
+    """Is the page open on this computer, not on a phone or another one in the network?"""
+    return bool(request.client) and request.client.host in ("127.0.0.1", "::1")
+
+
 def local(request: Request):
-    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
+    if not here(request):
         raise HTTPException(403, "only_here")
 
 
@@ -60,6 +68,58 @@ def autostart(on=None):
             return False
 
 
+VERBS = (r"Software\Classes\SystemFileAssociations\.mkv\shell\TrackForge", r"Software\Classes\Directory\shell\TrackForge")
+
+
+def explorer(on=None):
+    """Is "Open in TrackForge" in the menu of Explorer, for MKV files and for folders? on: changes it."""
+    if os.name != "nt":
+        return False
+    import winreg
+    user, exe = winreg.HKEY_CURRENT_USER, E.path_of("TrackForge.exe")
+    command = f'"{exe}" --open "%1"'
+    for v in VERBS if on is not None else ():
+        if on:
+            with winreg.CreateKey(user, v) as k:
+                for name, value in (("", texts.tr("desk_explorer_item")), ("Icon", f'"{exe}",0'), ("MultiSelectModel", "Single")):
+                    winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
+            with winreg.CreateKey(user, v + r"\command") as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, command)
+        else:
+            for name in (v + r"\command", v):
+                try:
+                    winreg.DeleteKey(user, name)
+                except OSError:
+                    pass
+    try:
+        with winreg.OpenKey(user, VERBS[0] + r"\command") as k:
+            return on is None or winreg.QueryValueEx(k, "")[0] == command
+    except OSError:
+        return False
+
+
+_opened = {}                              # the last film or folder that came from Explorer: {"path", "name", "at"}
+
+
+def _watch():
+    """windows/run.pyw leaves the path of a film chosen in Explorer in a file: it cannot sign in, and everything in this folder is the user's own."""
+    f = os.path.join(E.home(), "open.json")
+    while not _end.wait(0.4):
+        if not os.path.exists(f):
+            continue
+        w = E.read_json(f) or {}
+        try:
+            os.remove(f)
+        except OSError:
+            continue
+        path = config.add_quick(w.get("path"))
+        if path:
+            _opened.update(path=path, name=os.path.basename(path) or path, at=time.time())
+            live.bump("settings")
+        else:
+            logs.say("log_open_gone", str(w.get("path") or "")[:300], level="warn")
+
+
 def shortcut():
     """TrackForge in the Start menu. Made once; when the user deletes it, it does not come back."""
     mark = os.path.join(E.home(), "shortcut")
@@ -85,19 +145,23 @@ def leave(rc=E.QUIT):
 # --- for the pages ------------------------------------------------------------------------------------
 def view():
     c = conf()
-    return {**c, "real_port": port, "autostart": autostart(), "folders": config.listed(), "update": update.view(), "program": E.ROOT, "data": E.home()}
+    return {**c, "real_port": port, "autostart": autostart(), "explorer": explorer(), "folders": [r for r in config.listed() if not r["quick"]], "update": update.view(), "program": E.ROOT, "data": E.home()}
 
 
-def state(hidden=False):
+def state(request, hidden=False):
     """The same for the state of the pages, which come for it every other second: somebody is looking."""
     if not hidden:
         update.page_seen()
-    return view()
+    return {**view(), "here": here(request), "opened": dict(_opened) or None}
 
 
 class Folder(BaseModel):
     path: str = ""
     source: bool = False
+
+
+class Pick(BaseModel):
+    what: str = "folder"          # folder | film (an MKV) | video (any film) | track (subtitles or sound)
 
 
 class Change(BaseModel):
@@ -118,20 +182,48 @@ def get():
     return view()
 
 
+FILES = {"film": config.MEDIA_EXT, "video": config.VIDEO_EXT, "track": EXTERNAL}
+
+
 @router.post("/pick")
-def pick(request: Request):
-    """The usual window of Windows for choosing a folder. It opens on the screen of this computer, so only from there."""
+def pick(request: Request, data: Pick = Pick()):
+    """The usual window of Windows for choosing a folder or a file. It opens on the screen of this computer, so only from there."""
     local(request)
     if not _picking.acquire(blocking=False):
         raise HTTPException(409, "pick_open")
     try:
-        r = subprocess.run([sys.executable, os.path.join(E.APP, "windows", "pick_folder.pyw"), texts.tr("desk_pick_title")],
+        kind = data.what if data.what in FILES else "folder"
+        r = subprocess.run([sys.executable, os.path.join(E.APP, "windows", "pick_folder.pyw"), texts.tr("desk_pick_title" if kind == "folder" else "desk_pick_" + kind)] + (
+                           [texts.tr("desk_files_" + kind), " ".join("*" + x for x in FILES[kind])] if kind in FILES else []),
                            capture_output=True, env={**os.environ, "PYTHONUTF8": "1"}, **E.HIDDEN)
         if r.returncode:
             raise HTTPException(409, "pick_failed")
         return {"path": r.stdout.decode("utf-8", "replace").strip()}
     finally:
         _picking.release()
+
+
+@router.post("/quick")
+def quick(data: Folder, request: Request):
+    """A film or a folder anywhere on this computer for quick work; it is not added to the library."""
+    local(request)
+    path = config.add_quick(data.path)
+    if not path:
+        raise HTTPException(400, "film_gone")
+    library.tidy_quick()
+    return {"path": path, "name": os.path.basename(path) or path}
+
+
+@router.post("/show")
+def show(data: Folder, request: Request):
+    """Shows a file in Explorer."""
+    local(request)
+    path = config.readable(data.path)
+    if not path or not os.path.exists(path):
+        raise HTTPException(404, "film_gone")
+    if os.name == "nt":
+        subprocess.Popen(f'explorer /select,"{path}"')    # one string: Explorer reads the quotes itself
+    return {"ok": True}
 
 
 @router.post("/folders")
@@ -163,6 +255,8 @@ def change(data: Change, request: Request):
     c, v = conf(), data.values
     if "autostart" in v:
         autostart(bool(v["autostart"]))
+    if "explorer" in v:
+        explorer(bool(v["explorer"]))
     for k in ("lan", "auto_update"):
         if k in v:
             c[k] = bool(v[k])
@@ -247,6 +341,9 @@ def main():
         logs.say("log_port_taken", c["port"], port, level="warn")
     update.start(busy=jobs.busy, ready=lambda: leave(E.UPDATE), auto=lambda: conf()["auto_update"])
     threading.Thread(target=shortcut, daemon=True).start()
+    threading.Thread(target=_watch, name="open", daemon=True).start()
+    if explorer():                                                # the program may have been moved, or speaks another language now
+        explorer(True)
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *a: leave())
         signal.signal(signal.SIGINT, lambda *a: leave())

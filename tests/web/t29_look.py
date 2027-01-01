@@ -88,7 +88,7 @@ def main():
     c.check("C3 no empty text", not [k for d in (en, cs) for k in d if not d[k].strip()])
     every = "".join(code.values()) + "".join(read(p) for p in glob.glob(os.path.join(REPO, "trackforge_web", "*.py")) if not p.endswith("runner.py"))
     want = set(re.findall(r"(?:\bt|TF\.t|tr|say)\(\s*['\"]([a-z][a-z0-9_]+)['\"]\s*[,)]", every))
-    counted = set(re.findall(r"\btr?n\(\s*['\"]([a-z0-9_]+)['\"]", every))
+    counted = set(re.findall(r"\btr?n\(\s*['\"]([a-z0-9_]+)['\"]\s*,", every))
     want = {k for k in want if not WORKERS.match(k)}
     c.check("C4 no text missing", want <= set(en) and all(f"{k}_{n}" in en for k in counted for n in (1, 2, 5)), sorted(want - set(en)) + [k for k in counted if f"{k}_1" not in en])
     quoted = set(re.findall(r"['\"]([a-z][a-z0-9_]+)['\"]", every)) | want
@@ -98,9 +98,16 @@ def main():
     wrong = [k for k in cs if re.search(r"\b(klikni|vyber|zadej|zkontroluj|otevři|spusť|můžeš|máš|chceš)\b", cs[k], re.I)]
     c.check("C6 Czech texts address the user formally", not wrong, wrong)
 
+    page = read("web", "pages", "tools.js")
+    tools = re.findall(r"\['([a-z0-9]+)', '[a-z-]+'\]", page[page.index("const CARDS"):page.index("const ICON")])
+    deep = re.findall(r"'([a-z]+)'", re.search(r"DEEP = \[([^\]]+)\]", page).group(1))
+    need = [f"tool_{x}{y}" for x in tools for y in ("", "_d")] + [f"{a}{x}{b}" for x in deep for a, bs in (("deep_", ("_1", "_2", "_5", "_b")), ("bpl_wait_", ("",)), ("bst_wait_", ("",))) for b in bs]
+    need += [f"tool_{x}_h" for x in re.findall(r"^    \"([a-z0-9]+)\": \{", read("trackforge_web", "bench.py"), re.M)]
+    c.check(f"C7 every tool has its texts ({len(tools)} tools)", len(tools) > 15 and len(deep) > 3 and set(need) <= set(en), sorted(set(need) - set(en)))
+
     # --- D
     icons = set(re.findall(r"^\s*['\"]?([a-z0-9-]+)['\"]?:\s*['\"`]<", read("web", "icons.js"), re.M))
-    named = set(re.findall(r"\b(?:icon|n)=\"([a-z][a-z0-9-]*)\"", every)) | set(re.findall(r"\bicon:\s*'([a-z0-9-]+)'", every)) | set(re.findall(r"\bico\('([a-z0-9-]+)'", every))
+    named = set(re.findall(r"(?<![:\w-])(?:icon|n)=\"([a-z][a-z0-9-]*)\"", every)) | set(re.findall(r"\bicon:\s*'([a-z0-9-]+)'", every)) | set(re.findall(r"\bico\('([a-z0-9-]+)'", every))
     c.check(f"D1 every icon exists ({len(icons)})", named - {"true", "icon"} <= icons, sorted(named - icons))
     out = [m for p, s in code.items() for m in re.findall(r"(?:src|href|url|fetch|import)\s*[=(]\s*['\"`]?(https?://[^'\"`)\s]+)", s) if not m.startswith("https://github.com/maseklab/")]
     c.check("D2 no file from the internet, only links to the project", not out, out)

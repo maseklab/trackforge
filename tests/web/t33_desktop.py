@@ -7,6 +7,7 @@ except what belongs to Windows itself is tested on every push. --exe: TrackForge
 A  package: what is in it, the manifest
 B  first start: an environment of its own, the server answers, a second start only ends
 C  folders: library and folder with dubs, names, twice, foreign paths; a repair in an added folder; only from this computer
+G  quick work: a film or a folder anywhere on the computer, without adding it to the library; what was moved leaves the list
 D  settings: another port, a restart, a port taken by another program; a crash of the server; the end
 E  update: a newer version is found, checked, tried out and exchanged; a wrong checksum, a version that does not pass the trial and
    one that does not start: the old one goes on
@@ -24,6 +25,7 @@ import sys
 import threading
 import time
 import zipfile
+from urllib.parse import quote
 
 from webcheck import REPO, Checker, Client, args, ensure_gap_media, long_film
 
@@ -110,6 +112,21 @@ class App:
             time.sleep(0.3)
         return None
 
+    def open_file(self, path):
+        """What Explorer does: TrackForge.exe --open "path"."""
+        exe = os.path.join(self.root, "TrackForge.exe")
+        cmd = [exe] if WIN and os.path.exists(exe) else [sys.executable, os.path.join(self.root, "app", "windows", "run.pyw")]
+        return subprocess.run(cmd + ["--open", path], env=self.env, timeout=60).returncode
+
+    def opened(self, path, wait=15):
+        end = time.time() + wait
+        while time.time() < end:
+            o = (self.api("/api/state")[1].get("desktop") or {}).get("opened")
+            if o and o["path"] == path:
+                return o
+            time.sleep(0.2)
+        return None
+
     def desk(self, path="", body=None):
         return self.api("/api/desktop" + path, body)
 
@@ -147,7 +164,107 @@ class App:
         return False
 
 
-def pages(c, s, port, shots):
+def quick(c, s, gap):
+    """A film is finished somewhere, something in it is still to be changed, and then it is moved: nothing of it belongs to the library."""
+    away = os.path.join(s.dir, "Práce", "hotové")
+    os.makedirs(os.path.join(away, "další"))
+    film, other = os.path.join(away, "Rychlý.mkv"), os.path.join(away, "další", "Jiný.mkv")
+    for p in (film, other):
+        shutil.copy(os.path.join(gap, "library.mkv"), p)
+    film, other, away = (os.path.realpath(p) for p in (film, other, away))
+    all_ = lambda: s.api("/api/state")[1]["library"]["states"]["all"]                                     # noqa: E731
+    page = lambda place="", state="all": s.api(f"/api/bench/gap?state={state}&place={quote(place)}")           # noqa: E731
+
+    def idle(what="check", wait=120):
+        end = time.time() + wait
+        time.sleep(0.4)
+        while time.time() < end:
+            st = s.api("/api/state")[1]
+            if what == "check" and not st["check"]["running"] or what == "jobs" and not st["jobs"]["RUNNING"] and not st["jobs"]["WAITING"]:
+                return True
+            time.sleep(0.2)
+        return False
+    n, closed = all_(), s.api("/api/bench/gap/check", {"place": film})[0]
+    q = s.desk("/quick", {"path": film})
+    b = s.api("/api/browse?kind=video&path=" + quote(away))[1]
+    c.check("G1 a film somewhere on the computer: only after it was chosen, and only the films right in its folder", closed == 409 and q[0] == 200 and q[1]["path"] == film and len(s.desk()[1]["folders"]) == 1
+            and [x["name"] for x in b["files"]] == ["Rychlý.mkv"] and b["dirs"] == [] and b["parent"] == "" and s.api("/api/bench/gap/check", {"place": other})[0] == 409
+            and s.api("/api/browse?kind=video&path=" + quote(os.path.dirname(other)))[1]["path"] == "", (closed, q, b))
+    c.check("G2 a path that is not there, a relative one", [s.desk("/quick", {"path": p})[0] for p in (film + "x", "Rychlý.mkv", "")] == [400] * 3)
+    ok = s.api("/api/bench/gap/check", {"place": film})[0] == 200 and idle()
+    one, lib = page(film)[1], page()[1]
+    c.check("G3 it is read, but it does not belong to the library", ok and one["n"] == {"all": 1, "todo": 1, "wait": 0, "rest": 0} and all_() == n == lib["n"]["all"] and "Rychlý.mkv" not in [r["name"] for r in lib["rows"]]
+            and "Rychlý.mkv" not in [r["name"] for r in s.api("/api/library?q=Rych")[1]["rows"]], (one["n"], all_(), n))
+    s.api("/api/bench/gap/queue", {"place": film, "in_place": False})
+    idle("jobs")
+    c.check("G4 the result is a new file next to it, and that one is not in the library either", sorted(os.listdir(away)) == ["Rychlý.fixed.mkv", "Rychlý.mkv", "další"] and all_() == n, (os.listdir(away), all_(), n))
+    os.remove(os.path.join(away, "Rychlý.fixed.mkv"))
+    before = os.stat(film).st_mtime_ns
+    s.api("/api/bench/gap/check", {"place": film})
+    idle()
+    x = s.api("/api/bench/gap/queue", {"place": film, "in_place": True})
+    idle("jobs")
+    c.check("G5 or the file itself, when it is asked for", x[1].get("added") == 1 and sorted(os.listdir(away)) == ["Rychlý.mkv", "další"] and os.stat(film).st_mtime_ns != before, (x, os.listdir(away)))
+    moved = os.path.join(s.dir, "Práce", "Rychlý.mkv")
+    os.replace(film, moved)
+    time.sleep(5.2)                                                  # the list is tidied at most once in five seconds
+    s.api("/api/bench")
+    time.sleep(1)
+    gone = s.api("/api/bench/gap/check", {"place": film})
+    c.check("G6 a film that was moved leaves the list by itself", page(film)[1]["n"]["all"] == 0 and gone[0] == 409 and gone[1].get("detail") == "film_gone", (page(film)[1]["n"], gone))
+    s.desk("/quick", {"path": away})
+    s.api("/api/bench/gap/check", {"place": away})
+    idle()
+    c.check("G7 a whole folder", [r["name"] for r in page(away)[1]["rows"]] == ["Jiný.mkv"] and all_() == n and len(s.desk()[1]["folders"]) == 1, page(away)[1]["n"])
+    d = s.api("/api/dubs", {"good": moved, "dub": other})
+    s.desk("/quick", {"path": moved})
+    e = s.api("/api/dubs", {"good": moved, "dub": other, "hand": True})
+    v = s.api(f"/api/dubs/{e[1].get('id')}")[1]
+    c.check("G8 a dub from such files; with „by hand“ nothing is measured by itself", d[0] >= 400 and e[0] == 200 and v["opts"]["hand"] is True and not v["sync"], (d, e, v.get("opts")))
+    s.api("/api/dubs/action", {"ids": [e[1].get("id")], "action": "delete"})
+    f = s.desk("/folders", {"path": away})
+    s.api("/api/library/check", {})
+    idle()
+    c.check("G9 added to the library later: now it is a part of it", f[0] == 200 and len(s.desk()[1]["folders"]) == 2 and all_() == n + 1 and page()[1]["n"]["all"] == n + 1, (f, all_(), n))
+    s.desk("/folders/drop", {"path": f[1]["path"]})
+    stub = os.path.join(s.dir, "stub", "tkinter")
+    os.makedirs(stub)
+    with open(os.path.join(stub, "__init__.py"), "w", encoding="utf-8") as fh:
+        fh.write("class Tk:\n    def __getattr__(self, k):\n        return lambda *a, **b: None\n")
+    with open(os.path.join(stub, "filedialog.py"), "w", encoding="utf-8") as fh:
+        fh.write("def askopenfilename(**o):\n    return 'D:/Filmy/' + o['title'] + ' ' + '|'.join(o['filetypes'][0])\ndef askdirectory(**o):\n    return 'D:/' + o['title']\n")
+    script = os.path.join(s.root, "app", "windows", "pick_folder.pyw")
+    got = [subprocess.run([sys.executable, script, *a], capture_output=True, env={**os.environ, "PYTHONPATH": os.path.dirname(stub), "PYTHONUTF8": "1"}).stdout.decode("utf-8").replace("\\", "/")
+           for a in (["Vyberte film", "Filmy (MKV)", "*.mkv *.mk3d"], ["Složka"])]
+    c.check("G10 the window of Windows for a file and for a folder", got == ["D:/Filmy/Vyberte film Filmy (MKV)|*.mkv *.mk3d", "D:/Složka"], got)
+    s.open_file(moved)
+    w = s.opened(moved)
+    bad, end = s.open_file(moved + "x"), time.time() + 10
+    while time.time() < end and os.path.exists(os.path.join(s.home, "open.json")):
+        time.sleep(0.1)
+    time.sleep(0.3)
+    log = [x["msg"] for x in s.api("/api/logs/history?days=1")[1]["rows"]]
+    c.check("G11 a film from the menu of Explorer: the running application gets it, a file that is not there is only in the log", w and w["name"] == "Rychlý.mkv" and bad == 0 and s.opened(moved) and
+            not os.path.exists(os.path.join(s.home, "open.json")) and any("Rychlý.mkvx" in x for x in log), (w, bad, log[-3:]))
+    if WIN:
+        import winreg
+
+        def keys():
+            out = []
+            for k in (r"Software\Classes\SystemFileAssociations\.mkv\shell\TrackForge\command", r"Software\Classes\Directory\shell\TrackForge\command"):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, k) as h:
+                        out.append(winreg.QueryValueEx(h, "")[0])
+                except OSError:
+                    out.append("")
+            return out
+        on = s.desk("", {"values": {"explorer": True}})[1]["explorer"], keys()
+        off = s.desk("", {"values": {"explorer": False}})[1]["explorer"], keys()
+        c.check("G12 the item in the menu of Explorer, and away again", on[0] is True and all(x.endswith('TrackForge.exe" --open "%1"') for x in on[1]) and off == (False, ["", ""]), (on, off))
+    return moved
+
+
+def pages(c, s, port, shots, film):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -161,6 +278,7 @@ def pages(c, s, port, shots):
         b = p.chromium.launch()
         for name, w in (("pc", 1366), ("phone", 390)):
             pg = b.new_page(viewport={"width": w, "height": 860})
+            pg.add_init_script("sessionStorage.setItem('tf-opened', Date.now() / 1000)")          # what was opened from Explorer before is not for this page
             pg.on("console", lambda m: bad.append(m.text[:200]) if m.type in ("error", "warning") else None)
             pg.on("pageerror", lambda e: bad.append(str(e)[:300]))
 
@@ -183,9 +301,32 @@ def pages(c, s, port, shots):
             pg.locator("[data-add-film]").first.click()
             pg.wait_for_selector("[data-pick-more]")
             look("pick")
+            # the page Tools: a file chosen in the window of Windows, which cannot open here
+            pg.route("**/api/desktop/pick", lambda r: r.fulfill(json={"path": film}))
+            pg.goto(f"http://127.0.0.1:{port}/#tools/clean")
+            pg.wait_for_selector("[data-place-file]")
+            look("tool")
+            pg.locator("[data-place-file]").click()
+            pg.wait_for_selector("[data-place-own]")
+            pg.wait_for_function("document.querySelectorAll('[data-row][data-state=todo]').length === 1 && document.querySelectorAll('[data-row]').length === 1")
+            look("tool_film")
+            one = pg.locator("[data-place-own]").inner_text()
+            if os.path.basename(film) not in one or pg.locator("[data-row]").count() != 1:
+                bad.append(f"chosen: {one}")
+            pg.locator("[data-place-own] button").click()
+            pg.wait_for_selector("[data-place-own]", state="detached")
+            # … and one that comes from Explorer while another page is open
+            pg.goto(f"http://127.0.0.1:{port}/#settings/app")
+            pg.wait_for_selector("[data-desk]")
+            s.open_file(film)
+            pg.wait_for_selector("[data-tools] [data-place-own]", timeout=20000)
+            pg.wait_for_selector("[data-tool-card=clean] [data-tool-todo]")
+            look("explorer")
+            if os.path.basename(film) not in pg.locator("[data-place-own]").inner_text():
+                bad.append("a film from Explorer")
             pg.close()
         b.close()
-    c.check("F1 folders, the application and choosing files", not bad, bad)
+    c.check("F1 folders, the application, choosing files, a tool with one of them, a film from Explorer", not bad, bad)
 
 
 def main():
@@ -294,6 +435,9 @@ def main():
         z = s.api("/api/dubs", {"good": os.path.join(lib, "A", "Pozdní.mkv"), "dub": os.path.join(src, "dub.mkv")})
         c.check("C9 a folder that was removed is closed again, its files stay", z[0] >= 400 and os.path.exists(os.path.join(src, "dub.mkv")) and len(s.desk()[1]["folders"]) == 1, z)
 
+        # --- G
+        film = quick(c, s, gap)
+
         # --- D
         with socket.socket() as k:
             k.bind(("127.0.0.1", 0))
@@ -320,7 +464,7 @@ def main():
         c.check("D5 a port taken by another program: the next one", r and r["port"] == free + 1 and "no window" not in s.log()[-300:], r)
 
         # --- F
-        pages(c, s, r["port"], a.shots)
+        pages(c, s, r["port"], a.shots, film)
 
         # --- E
         c.check("E1 nothing newer: nothing happens", s.desk("/do", {"action": "check"})[0] == 200 and bool(s.until(lambda u: u["checked"] or u["error"])))

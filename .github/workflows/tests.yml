@@ -161,8 +161,8 @@ jobs:
           ffmpeg -hide_banner -version | head -1
           mkvmerge --version
 
-      - name: Core tests t01, t02, t04, t07, t08, t09, t14, t15, t17, t18, t21, t23, t30, t34, t35, t38, t42, t45, t47 (tools from PATH)
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --tools path --only t01,t02,t04,t07,t08,t09,t14,t15,t17,t18,t21,t23,t30,t34,t35,t38,t42,t45,t47
+      - name: Core tests t01, t02, t04, t07, t08, t09, t14, t15, t17, t18, t21, t23, t30, t34, t35, t38, t42, t45, t47, t50 (tools from PATH)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --tools path --only t01,t02,t04,t07,t08,t09,t14,t15,t17,t18,t21,t23,t30,t34,t35,t38,t42,t45,t47,t50
 
       - name: Summary
         if: ${{ !cancelled() }}
@@ -230,8 +230,8 @@ jobs:
           python -B -m compileall -q trackforge_core tests
           python scripts/bump_version.py --check
 
-      - name: Core tests t01, t02, t04, t07, t08, t13, t14, t15, t17, t18, t21, t23, t30, t34, t35, t38, t42, t45 (tool set)
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04,t07,t08,t13,t14,t15,t17,t18,t21,t23,t30,t34,t35,t38,t42,t45
+      - name: Core tests t01, t02, t04, t07, t08, t13, t14, t15, t17, t18, t21, t23, t30, t34, t35, t38, t42, t45, t50 (tool set)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t01,t02,t04,t07,t08,t13,t14,t15,t17,t18,t21,t23,t30,t34,t35,t38,t42,t45,t50
 
       - name: Summary
         if: ${{ !cancelled() }}

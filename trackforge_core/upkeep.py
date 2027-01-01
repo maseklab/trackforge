@@ -170,6 +170,8 @@ def compare(ctx, film, copy, gone=(), lost_subs=0, pictures=0, names=False, atta
 # ---------------------------------------------------------------------------------------------------
 def copy_file(ctx, src, dst):
     """A plain copy with progress; nothing is left behind when it is stopped."""
+    if os.path.exists(dst) and os.path.samefile(src, dst):    # opening it for writing would empty the film
+        raise OSError(f"a film cannot be copied over itself: {src}")
     size, done = os.path.getsize(src), 0
     ctx.emit("work.copy", path=src)
     try:
@@ -206,7 +208,7 @@ def drop_audio(ctx, film, copy, idx, started=False, gone=()):
 
 def header_only(kinds, found):
     """Can the repair be done by writing into the header alone? found: look.look of the film."""
-    return not set(kinds) - {"clean", "style"} and not (found.get("clean") or {}).get("pictures") and not (found.get("style") or {}).get("order")
+    return not set(kinds) - {"clean", "style", "mark"} and not (found.get("clean") or {}).get("pictures") and not (found.get("style") or {}).get("order")
 
 
 def run(ctx, film, copy, opt, dropped=(), gone=(), started=False, changed_subs=0):
@@ -220,7 +222,7 @@ def run(ctx, film, copy, opt, dropped=(), gone=(), started=False, changed_subs=0
     r.changed = started
     with ctx.span(0.0, 0.6):
         if not started and not direct:
-            specs = finish.fallback_specs(probe_tracks(ctx, film), mkvmerge_info(ctx, film), opt.fallback, opt.fallback_name) if opt.fallback else []
+            specs = finish.specs_of(ctx, film, opt)
             with ctx.span(0.0, 0.6):
                 if specs:                                 # the first step that writes the film makes the copy
                     fallback.add_tracks(ctx, film, specs, copy)
@@ -229,12 +231,14 @@ def run(ctx, film, copy, opt, dropped=(), gone=(), started=False, changed_subs=0
                     r.changed = True
                 else:
                     copy_file(ctx, film, copy)
-            opt = replace(opt, fallback="")
+            opt = replace(opt, fallback="", ac3=None)
         with ctx.span(0.0 if started or direct else 0.6, 1.0):
             f = finish.run(ctx, copy, opt, expected_duration=dur)
     r.done += f.done
     r.changed = r.changed or f.changed
     r.problem, r.detail, r.warnings = f.problem, f.detail, f.warnings
+    if r.problem in ("no_video", "no_audio") and (direct or clean.check(ctx, film).problem == r.problem):
+        r.problem = r.detail = ""                         # the film was like that before
     failed = next((d for d in f.done if d["status"] == "failed"), None)
     if failed and not r.problem:
         r.problem, r.detail = "step_" + failed["step"], failed.get("detail") or failed.get("reason") or ""
@@ -246,7 +250,7 @@ def run(ctx, film, copy, opt, dropped=(), gone=(), started=False, changed_subs=0
         ctx.emit("upkeep.check", path=film)
         with ctx.span(0.6, 1.0):
             wrong = compare(ctx, film, copy, gone=set(gone) | set(dropped), lost_subs=changed_subs + sum(steps.get(k, {}).get("removed", 0) for k in ("text", "ass", "empty", "dedup")),
-                            pictures=steps.get("clean", {}).get("pictures", 0), names=bool({"style", "forced"} & set(steps)), attachments=bool({"clean", "ass"} & set(steps)))
+                            pictures=steps.get("clean", {}).get("pictures", 0), names=bool({"style", "forced", "mark"} & set(steps)), attachments=bool({"clean", "ass"} & set(steps)))
         if wrong:
             r.problem, r.detail = "packets", wrong
     return r

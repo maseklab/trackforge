@@ -41,6 +41,8 @@ set "TF_ROOT=%ROOT%"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$a=(Join-Path $env:TF_ROOT 'app\'); $b=(Join-Path $env:LOCALAPPDATA 'TrackForge\'); Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.IndexOf($a,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or $_.CommandLine.IndexOf($b+'env-',[StringComparison]::OrdinalIgnoreCase) -ge 0) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 timeout /t 2 /nobreak >nul
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v TrackForge /f >nul 2>&1
+reg delete "HKCU\Software\Classes\SystemFileAssociations\.mkv\shell\TrackForge" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\Directory\shell\TrackForge" /f >nul 2>&1
 del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\TrackForge.lnk" >nul 2>&1
 for %%D in (app app.old app.new app.bad) do if exist "%ROOT%\%%D" rmdir /s /q "%ROOT%\%%D"
 for %%F in (TrackForge.exe TrackForge.exe.old README.txt README.txt.old LICENSE VERSION Uninstall_TrackForge.bat Uninstall_TrackForge.bat.old) do if exist "%ROOT%\%%F" del /q "%ROOT%\%%F"
@@ -48,7 +50,7 @@ rem the folder itself only when nothing else is in it
 rmdir "%ROOT%" >nul 2>&1
 for /d %%D in ("%LOCALAPPDATA%\TrackForge\env-*") do rmdir /s /q "%%D"
 if exist "%LOCALAPPDATA%\TrackForge\tools" rmdir /s /q "%LOCALAPPDATA%\TrackForge\tools"
-del "%LOCALAPPDATA%\TrackForge\shortcut" "%LOCALAPPDATA%\TrackForge\running.json" "%LOCALAPPDATA%\TrackForge\run.lock" >nul 2>&1
+del "%LOCALAPPDATA%\TrackForge\shortcut" "%LOCALAPPDATA%\TrackForge\open.json" "%LOCALAPPDATA%\TrackForge\running.json" "%LOCALAPPDATA%\TrackForge\run.lock" >nul 2>&1
 if defined ALL rmdir /s /q "%LOCALAPPDATA%\TrackForge"
 if "%~3"=="--silent" exit /b 0
 echo.

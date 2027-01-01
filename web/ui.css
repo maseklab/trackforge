@@ -82,6 +82,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
   .hb-tab-head { padding: .875rem; }
   .hb-states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .375rem; width: 100%; }
   .hb-states .hb-pill { height: auto; min-height: 2.75rem; flex-direction: column; justify-content: center; gap: .05rem; padding: .3rem .25rem; white-space: normal; text-align: center; line-height: 1.15; min-width: 0; }
+  .hb-states.is-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .hb-states .hb-pill-sep { display: none; }
   .hb-states .hb-pill-l { font-size: .6875rem; font-weight: 600; overflow-wrap: anywhere; }
   .hb-states .hb-pill-n { font-size: .9375rem; font-weight: 800; font-variant-numeric: tabular-nums; }
@@ -184,6 +185,7 @@ select.hb-field { cursor: pointer; text-overflow: ellipsis; }
 /* phone: bar with the pages at the bottom; its height does not change when the bar of the browser hides */
 .hb-mnav { --hb-sab: env(safe-area-max-inset-bottom, env(safe-area-inset-bottom, 0px)); bottom: calc(env(safe-area-inset-bottom, 0px) - var(--hb-sab)); padding-bottom: var(--hb-sab); }
 @media (max-width: 767px) { .hb-dock { bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px)); } }
+@media (max-width: 639px) { .hb-dock.is-wide { left: .5rem; right: .5rem; transform: none; max-width: none; justify-content: space-between; gap: .5rem; padding: .625rem .75rem; } }
 
 /* settings */
 .hb-grp { padding: 1.25rem; }

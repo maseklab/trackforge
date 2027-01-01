@@ -25,9 +25,9 @@ def roots(write=False):
 
 
 def look(path="", kind="video"):
-    """kind: video | track | dir (a folder with a series) | out (where films can be saved). An unknown or foreign path shows the
-    connected folders."""
-    write = kind == "out"
+    """kind: video | track | dir (a folder with a series) | out (where films can be saved) | place (a film or a folder of a library, for the page Tools). An unknown or
+    foreign path shows the connected folders."""
+    write = kind in ("out", "place")
     p = config.inside(path) if write else config.readable(path)
     if p and os.path.isfile(p):
         p = os.path.dirname(p)
@@ -36,16 +36,17 @@ def look(path="", kind="video"):
         p = (config.inside(up) if write else config.readable(up)) if up != p else None
     if not p:
         return {"path": "", "shown": "", "parent": None, "dirs": roots(write), "files": [], "more": False}
-    ok = {"video": lambda n: n.lower().endswith(config.VIDEO_EXT) and not n.lower().endswith(".mka"), "track": is_external, "out": lambda n: False}.get(kind)
+    ok = {"video": lambda n: n.lower().endswith(config.VIDEO_EXT) and not n.lower().endswith(".mka"), "track": is_external, "out": lambda n: False,
+          "place": lambda n: n.lower().endswith(config.MEDIA_EXT)}.get(kind)
     ok = ok or (lambda n: n.lower().endswith(config.VIDEO_EXT))
-    dirs, files = [], []
+    dirs, files, flat = [], [], config.no_deeper(p)
     with os.scandir(p) as it:
         for e in it:
             if len(dirs) + len(files) >= LIMIT:
                 break
             try:
                 if e.is_dir():
-                    if not config.skipped_dir(e.name):
+                    if not config.skipped_dir(e.name) and not flat:
                         dirs.append({"name": e.name, "path": e.path})
                 elif ok(e.name) and not e.name.startswith(".") and e.is_file():
                     r = _row(e)

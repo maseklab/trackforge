@@ -4,7 +4,7 @@
 
   // The one place with the pages: their order, groups and names (tab_<id> in locales.js).
   TF.menu = [
-    { id: 'dubs', icon: 'audio', group: 0 }, { id: 'library', icon: 'film', group: 0 }, { id: 'queue', icon: 'list', group: 0 }, { id: 'done', icon: 'clock', group: 0 },
+    { id: 'dubs', icon: 'audio', group: 0 }, { id: 'tools', icon: 'wrench', group: 0 }, { id: 'library', icon: 'film', group: 0 }, { id: 'queue', icon: 'list', group: 0 }, { id: 'done', icon: 'clock', group: 0 },
     { id: 'logs', icon: 'doc', group: 1 }, { id: 'settings', icon: 'cog', group: 2 },
   ];
 
@@ -12,7 +12,10 @@
     <path d="M6 16H58M6 48H58" stroke="url(#tfg)" stroke-width="5" stroke-linecap="round"/><path d="M6 32H17M47 32H58" stroke="url(#tfg)" stroke-width="5" stroke-linecap="round"/><rect x="23" y="23" width="18" height="18" rx="5" stroke="url(#tfg)" stroke-width="4"/><rect class="lg-led" x="28" y="28" width="8" height="8" rx="2"/></svg>` };
 
   const Root = {
+    data: () => ({ more: false }),
     computed: {
+      bottom() { return this.items.slice(0, 4); },
+      rest() { return this.items.slice(4); },
       groups() { return [0, 1, 2].map(g => this.items.filter(m => m.group === g)); },
       items() {
         const j = this.S.jobs || {}, wait = (j.WAITING || 0) + (j.PAUSED || 0) + (j.RUNNING || 0) + (j.ERROR || 0) + (j.CANCELLED || 0), st = this.S.library.states || {};
@@ -28,11 +31,23 @@
         if (this.S.storage.stalled) return { c: 'hb-chip-warn', t: t('storage_stalled', this.S.storage.stalled), go: 'folders' };
         if (j.RUNNING) return { c: 'hb-chip-ok', t: TF.tn('running_n', j.RUNNING), pulse: true, tab: 'queue' };
         if ((this.S.dubs || {}).measuring) return { c: 'hb-chip-accent', t: TF.tn('measuring_n', this.S.dubs.measuring), pulse: true, tab: 'dubs' };
-        if ((this.S.check || {}).running) return { c: 'hb-chip-accent', t: t('checking'), pulse: true, tab: 'library' };
+        const c = this.S.check || {};
+        if (c.running) return { c: 'hb-chip-accent', t: t('checking'), pulse: true, tab: this.S.tab === 'tools' || c.under || ['forced', 'files'].includes(c.deep) ? 'tools' : 'library' };
         const u = this.S.container || (this.S.desktop || {}).update || {};
         return u.version && ['', 'ready', 'exchanging'].includes(u.state) ? { c: 'hb-chip-new', t: t({ ready: 'upd_chip', exchanging: 'upd_exchanging' }[u.state] || 'upd_found', u.version), pulse: u.state === 'exchanging', go: 'app' } : null;
       },
+      opened() { const d = this.S.desktop || {}; return d.here ? d.opened : null; },
       frozenAll() { return this.S.frozen > 0 && this.S.frozen >= (this.S.jobs.RUNNING || 0); },
+    },
+    watch: {
+      // the Windows application: a film or a folder opened from Explorer – the tools with it
+      opened: { immediate: true, handler(o) {
+        const key = 'tf-opened'; let last = 0;
+        try { last = Number(sessionStorage.getItem(key)) || 0; } catch (e) { /* only after a reload of the page */ }
+        if (!o || o.at <= last || Date.now() / 1000 - o.at > 20) return;
+        try { sessionStorage.setItem(key, o.at); } catch (e) { /* the same */ }
+        TF.toolPlace({ path: o.path, name: o.name }); TF.go('tools');
+      } },
     },
     methods: {
       async freeze() {
@@ -53,7 +68,10 @@
   </div></header>
   <main class="max-w-[1640px] mx-auto px-2.5 sm:px-5 pt-4"><component v-if="S.loaded" :is="page"></component><div v-else class="p-16 text-center text-mute text-sm">{{ t(S.offline ? 'offline_text' : 'loading') }}</div></main>
 
-  <nav class="md:hidden fixed inset-x-0 z-40 bg-deep border-t border-line hb-mnav" :aria-label="t('pages')"><div class="grid grid-cols-[repeat(6,minmax(0,1fr))]"><button v-for="m in items" :key="m.id" type="button" class="relative flex flex-col items-center justify-center gap-0.5 min-h-[56px] cursor-pointer" :class="S.tab === m.id ? 'text-accent-text' : 'text-mute'" @click="go(m.id)" :data-mtab="m.id"><tf-ico :n="m.icon" c="w-6 h-6"></tf-ico><span class="text-[9px] min-[400px]:text-[10px] tracking-tighter min-[400px]:tracking-normal font-bold uppercase leading-none">{{ t('mtab_' + m.id) }}</span><span v-if="m.n" class="hb-badge absolute top-1 left-1/2 ml-2 !text-[9px]" :class="m.cls">{{ num(m.n) }}</span><span v-if="S.tab === m.id" class="absolute top-0 inset-x-4 h-0.5 rounded-full bg-accent-line"></span></button></div></nav>
+  <nav class="md:hidden fixed inset-x-0 z-40 bg-deep border-t border-line hb-mnav" :aria-label="t('pages')"><div v-if="more" class="fixed inset-0 -z-10" @click="more = false"></div>
+    <div v-if="more" class="hb-menu absolute bottom-full right-2 mb-2 w-56" data-more><button v-for="m in rest" :key="m.id" type="button" class="hb-menu-item !min-h-[44px]" :class="S.tab === m.id ? 'bg-accent-tint/60 !text-accent-text' : ''" @click="more = false; go(m.id)" :data-mtab="m.id"><tf-ico :n="m.icon" c="w-5 h-5"></tf-ico><span class="flex-1 text-left font-bold">{{ m.label }}</span><span v-if="m.n" class="hb-badge" :class="m.cls">{{ num(m.n) }}</span></button></div>
+    <div class="grid grid-cols-5"><button v-for="m in bottom" :key="m.id" type="button" class="relative flex flex-col items-center justify-center gap-0.5 min-h-[56px] cursor-pointer" :class="S.tab === m.id ? 'text-accent-text' : 'text-mute'" @click="more = false; go(m.id)" :data-mtab="m.id"><tf-ico :n="m.icon" c="w-6 h-6"></tf-ico><span class="text-[10px] font-bold uppercase leading-none">{{ t('mtab_' + m.id) }}</span><span v-if="m.n" class="hb-badge absolute top-1 left-1/2 ml-2 !text-[9px]" :class="m.cls">{{ num(m.n) }}</span><span v-if="S.tab === m.id" class="absolute top-0 inset-x-4 h-0.5 rounded-full bg-accent-line"></span></button>
+      <button type="button" class="relative flex flex-col items-center justify-center gap-0.5 min-h-[56px] cursor-pointer" :class="more || rest.some(m => m.id === S.tab) ? 'text-accent-text' : 'text-mute'" @click="more = !more" :aria-expanded="more" data-mmore><tf-ico n="dots" c="w-6 h-6"></tf-ico><span class="text-[10px] font-bold uppercase leading-none">{{ t('mtab_more') }}</span><span v-if="rest.some(m => m.id === S.tab)" class="absolute top-0 inset-x-4 h-0.5 rounded-full bg-accent-line"></span></button></div></nav>
   <tf-film v-if="S.film" :key="'f' + S.film"></tf-film><tf-job v-if="S.job" :key="'j' + S.job"></tf-job><tf-read v-if="S.words" :key="'w' + S.words"></tf-read><tf-wizard v-if="S.wizard"></tf-wizard>
   <div class="fixed right-4 bottom-20 md:bottom-4 z-[80] flex flex-col gap-2 items-end pointer-events-none max-w-[92vw]" role="status" data-toasts><div v-for="n in S.toasts" :key="n.id" class="hb-toast" :class="'is-' + n.type">{{ n.msg }}</div></div>
 </div>`,

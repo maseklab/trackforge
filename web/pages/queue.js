@@ -151,8 +151,14 @@
   TF.parts['tf-jobline'] = {
     props: { j: Object, done: Boolean },
     template: `<div class="space-y-1.5"><div v-if="j.folder" class="text-xs text-mute flex items-center gap-1.5 min-w-0"><tf-ico n="film" c="w-3.5 h-3.5"></tf-ico><span class="truncate">{{ j.folder }}</span></div>
-      <div class="flex flex-wrap gap-1.5"><span v-for="x in j.fixes" :key="x" class="hb-chip hb-chip-accent">{{ t('job_' + x) }}</span><span class="hb-chip font-mono">{{ size(j.size_before) }}</span><span class="hb-chip" :class="j.in_place ? 'hb-chip-warn' : ''">{{ t(j.in_place ? 'res_over_s' : 'res_new_s') }}</span><span v-if="j.confirmed" class="hb-dev is-info" :data-tip-text="t('tip_confirmed')">{{ t('confirmed') }}</span></div>
+      <div class="flex flex-wrap gap-1.5"><tf-jobwhat :j="j"></tf-jobwhat><span class="hb-chip font-mono">{{ size(j.size_before) }}</span><span class="hb-chip" :class="j.in_place ? 'hb-chip-warn' : ''">{{ t(j.in_place ? 'res_over_s' : 'res_new_s') }}</span><span v-if="j.confirmed" class="hb-dev is-info" :data-tip-text="t('tip_confirmed')">{{ t('confirmed') }}</span></div>
       <template v-if="j.kind === 'dub'"><div v-if="j.found.dub" class="text-xs text-soft flex items-start gap-1.5 min-w-0"><tf-ico n="plus" c="w-3 h-3" class="text-accent-text mt-0.5"></tf-ico><span class="break-words min-w-0">{{ j.found.dub }}</span></div><tf-dub-tracks v-if="!done && j.found.audio" :f="j.found"></tf-dub-tracks></template>
-      <tf-found v-else-if="!done" :f="j.found" :only="j.fixes"></tf-found></div>`,
+      <template v-else-if="!done"><div v-if="j.said" class="text-xs text-soft break-words">{{ j.said }}</div><tf-found :f="j.found" :only="j.fixes"></tf-found></template></div>`,
+  };
+  // what a job does: the repairs of the library, or the tool it came from
+  TF.parts['tf-jobwhat'] = {
+    props: { j: Object },
+    computed: { icon() { return TF.toolIcon(this.j.tool); } },
+    template: `<span v-if="j.tool" class="hb-chip hb-chip-accent" data-job-tool><tf-ico :n="icon" c="w-3 h-3"></tf-ico>{{ t('tool_' + j.tool) }}</span><template v-else><span v-for="x in j.fixes" :key="x" class="hb-chip hb-chip-accent">{{ t('job_' + x) }}</span></template>`,
   };
 })();

@@ -209,7 +209,7 @@
           const s = f.subs || {};
           for (const k of ['ass', 'empty', 'twice', 'forced']) if ((s[k] || []).length) add('subs', [...new Set(s[k])].join(' '), TF.t('fnd_' + k), TF.t('tip_' + k));
           for (const a of f.text || []) add('text', `${a.lang} ${a.label}`, TF.t('fnd_text' + (a.role === 'forced' ? '_forced' : '')), TF.t('tip_text'));
-          const c = f.clean || {}, junk = [c.title && TF.t('fnd_title'), c.tags && TF.t('fnd_tags'), c.attachments && TF.t('fnd_att'), c.pictures && TF.t('fnd_pic')].filter(Boolean);
+          const c = f.clean || {}, junk = [c.title && TF.t('fnd_title'), c.tags && TF.t('fnd_tags'), c.attachments && TF.t('fnd_att'), c.pictures && TF.t('fnd_pic'), c.defaults && TF.t('fnd_defaults')].filter(Boolean);
           if (junk.length) add('clean', TF.t('kind_clean'), junk.join(', '), TF.t('tip_clean', c.title || '–', c.tags || 0, c.attachments || 0));
           const y = f.style || {}, st = [y.order && TF.t('fnd_order'), y.names && TF.t('fnd_names'), y.defaults && TF.t('fnd_defaults')].filter(Boolean);
           if (st.length) add('style', TF.t('kind_style'), st.join(', '), TF.t('tip_style'));

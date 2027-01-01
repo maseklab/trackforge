@@ -14,7 +14,6 @@
         return PILLS.filter(([id]) => ALWAYS.includes(id) || n[id]).map(([id, tone]) => ({ id, tone: n[id] ? tone : '', n: n[id] || 0 }));
       },
       c() { return this.S.check || {}; },
-      percent() { return this.c.total ? Math.min(100, this.c.done / this.c.total * 100) : 0; },
       picked() { return new Set(this.k.sel); },
       pageAll() { const r = this.free; return r.length > 0 && r.every(x => this.picked.has(x.id)); },
       watch() { return this.S.settings.watch || []; },
@@ -160,14 +159,7 @@
       <input v-if="k.searching || k.q" v-model.trim="k.q" type="search" class="hb-field flex-1 min-w-[10rem]" :placeholder="t('search_film')" autofocus data-lib-q>
       <span v-if="S.library.saving > 0" class="text-xs text-mute ml-auto">{{ t('lib_saving') }} <b class="text-ok-text font-mono">{{ size(S.library.saving) }}</b></span>
     </div>
-    <div v-if="c.running" class="hb-well px-3 py-2.5 space-y-2" data-lib-progress>
-      <div class="flex items-center justify-between gap-3 text-xs">
-        <span class="font-bold text-accent-text truncate">{{ c.phase === 'list' ? t('check_listing', num(c.total)) : t({ roles: 'check_hearing', sync: 'check_dubs', text: 'check_texts' }[c.deep] || 'check_reading', num(c.done), num(c.total)) }}</span>
-        <span class="text-mute shrink-0">{{ t('check_found', num(c.found)) }}<template v-if="c.unchanged"> · {{ t('check_unchanged', num(c.unchanged)) }}</template></span>
-      </div>
-      <div class="hb-bar"><i class="is-check" :class="c.phase === 'list' ? 'hb-pulse' : ''" :style="{ width: (c.phase === 'list' ? 100 : percent) + '%' }"></i></div>
-      <div class="text-[11px] text-faint font-mono truncate">{{ c.now }}</div>
-    </div>
+    <tf-check></tf-check>
     <div v-for="w in c.warnings || []" :key="w.folder" class="hb-well border-warn px-3 py-2.5 text-xs text-warn-text flex gap-2"><tf-ico n="alert"></tf-ico><span>{{ t('warn_' + w.code, w.folder) }}</span></div>
   </div>
 

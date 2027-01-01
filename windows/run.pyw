@@ -1,6 +1,6 @@
 """TrackForge as an application for Windows: the supervisor.
 
-  TrackForge.exe → pythonw run.pyw [--background] → the server (trackforge_web.desktop) in its own environment
+  TrackForge.exe → pythonw run.pyw [--background] [--open FILE] → the server (trackforge_web.desktop) in its own environment
 
 It prepares the libraries on the first start, starts the server, opens the window, starts the server again when it falls, and exchanges
 the program for a newer version. When the new one does not start, the old one is put back. Only the standard library; everything it
@@ -170,6 +170,40 @@ def show(port):
     webbrowser.open(url)
 
 
+def front():
+    """A window of TrackForge that is open already comes forward; False = there is none."""
+    if not E.WIN or os.environ.get("TRACKFORGE_NO_WINDOW"):
+        return False
+    import ctypes
+    from ctypes import wintypes
+    u, found = ctypes.windll.user32, []
+
+    def each(h, _):
+        kind, title = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(256)
+        u.GetClassNameW(h, kind, 64)
+        u.GetWindowTextW(h, title, 256)
+        if u.IsWindowVisible(h) and kind.value.startswith("Chrome_WidgetWin") and title.value.startswith("TrackForge"):
+            found.append(h)
+        return True
+    u.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each), 0)
+    if not found:
+        return False
+    if u.IsIconic(wintypes.HWND(found[0])):
+        u.ShowWindow(wintypes.HWND(found[0]), 9)                # SW_RESTORE
+    u.SetForegroundWindow(wintypes.HWND(found[0]))
+    return True
+
+
+def given():
+    """A film or a folder from the menu of Explorer: TrackForge.exe --open "D:\\film.mkv". The server finds its path in a file."""
+    a = sys.argv
+    if "--open" in a[:-1]:
+        try:
+            E.write_json(os.path.join(E.home(), "open.json"), {"path": a[a.index("--open") + 1], "at": time.time()})
+        except OSError as e:
+            note(f"open: {e}")
+
+
 # --- the server ---------------------------------------------------------------------------------------
 def running():
     """The port of a server that answers, 0 when there is none."""
@@ -243,10 +277,11 @@ def main():
     global LANG
     LANG = language()
     quiet = "--background" in sys.argv                          # started with Windows: no window
+    given()
     lock = Lock()
     if not lock.take():
         port = running()
-        if port and not quiet:
+        if port and not quiet and not front():
             show(port)
         return 0
     trial = None                                                # the version being tried for the first time

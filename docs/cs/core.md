@@ -38,6 +38,8 @@ python -m trackforge_core [volby] <příkaz> ...
                                         který soubor patří ke kterému filmu, podle zvuku: díly, jejichž názvy nic neříkají
                                         (z filmů čte kousky, soubory s dabingem od začátku do konce)
   quality CESTA...                      jak dobré zvukové stopy opravdu jsou: jak vysoko sahají, co je v kanálech, šum
+  health CESTA... [--how quick|read|decode]
+                                        jsou soubory celé? jen hlavička, nebo každý paket a dekódovaný zvuk, nebo i obraz
   dts scan CESTA... [--report SLOŽKA] [--all]   jádra DTS: kolik souborů, jak velké, kolik místa se ušetří
   dts verify CESTA...                   jádra DTS: úplný důkaz a kontrolní stopa u posunutého jádra (čte celé soubory)
   dts merge CESTA... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
@@ -56,7 +58,7 @@ solve / verify / map:  --ref-good IDX --ref-bad IDX   referenční stopy (index 
                  --no-fps                       nepoužít snímkování videí (solve)
                  --repair SLOŽKA                přidávaná stopa AC-3 / E-AC-3, která plave nebo skáče, se bez převodu
                                                 opraví do této složky (solve)
-roles / subs / ocr / dts / own / quality: --no-recursive   jinak se ve složkách hledají .mkv i v podsložkách
+roles / subs / ocr / dts / own / quality / health: --no-recursive   jinak se ve složkách hledají .mkv i v podsložkách
 Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak sada nástrojů,
                                                 jinak PATH)
                  --tools auto|set|path          které nástroje: sada, když je stažená / jen sada / nikdy sada
@@ -241,6 +243,24 @@ změří `solve` nebo `map`.
 | `noise_db` | jak hluboko pod hlasitými místy je šum (25 = kazeta, 40 = čistý zvuk); `null` = žádný není slyšet |
 | `loud_db`, `clipped` | úroveň hlasitých míst, podíl uříznutých vzorků |
 | `grade`, `score`, `text` | `good`, `fair`, `poor` (dobrý, ucházející, špatný); jedno číslo pro výběr mezi dvěma kopiemi dabingu; totéž jako věta v `--lang` |
+
+### `health` (od 0.36.0-dev.7)
+
+`files[]`: `path`, `error`, `state` (`ok`, `warn`, `bad`), `how` a:
+
+| Pole | Význam |
+|---|---|
+| `problem`, `detail` | proč je film `bad`: `missing`, `incomplete` = soubor se nedokopíroval nebo nestáhl, `duration`, `no_video`, `no_audio` (hlavička), `holes` = kus filmu chybí, `ends_early` = film končí o víc než 10 s dřív, než říká hlavička, `unreadable` = nejde přečíst |
+| `duration`, `ends` | délka podle hlavičky, konec posledního paketu (s) |
+| `short`, `size` | kolik bajtů na konci souboru chybí a kolik jich má mít |
+| `thin[]` | zvukové stopy, ve kterých někde chybí `s` sekund zvuku, podle údajů z mkvmerge; kde to je, řekne `read` |
+| `holes[]` | místa, kde není obraz ani žádný zvuk: `a`, `b` (s) |
+| `track_holes[]` | místa, kde chybí jen jedna zvuková stopa: `idx`, `lang`, `codec`, `a`, `b` |
+| `errors[]` | vadná místa: `what` (`sound`, `picture`, `file`), `codec`, `idx`, `lang`, `t` až `to` (s), `n` hlášení; nejvýš 12, `more_errors` = kolik dalších |
+| `late[]`, `pictures` | stopy, které začínají pozdě (opraví je `gap fix`), obaly uložené jako obrazová stopa |
+| `texts[]` | totéž jako věty v `--lang` |
+
+`quick` (výchozí) čte jen hlavičku a velikost souboru (asi vteřina), `read` celý soubor jednou a dekóduje zvuk, `decode` dekóduje i obraz. Nic se nezapisuje ani neopravuje.
 
 ### `ocr` (od 0.36.0-dev.6)
 
@@ -471,6 +491,12 @@ vedle něj a na místo se přesune až hotový. Nic se nepřevádí. V příkazo
 | `apply_style(ctx, path, Style(order, names, clear_title, clear_default))` | pořadí zvuku podle jazyka a datového toku, názvy stop (`keep`, `drop`, `distinct`), příznaky Default | `Styled` |
 | `check(ctx, path, expected_duration, expect_audio)` | může to být hotový film (jen hlavičky) | `Checked`: `ok`, `problem` = `missing`, `duration`, `no_video`, `no_audio` |
 | `drop_tracks(ctx, path, video, audio, subs, out)` | odebere stopy (ID z mkvmerge), do `out` nebo na místě | cestu, `None` = není co odebrat |
+
+**Všechny opravy jednoho filmu** dělá `finish.run(ctx, path, Finish(…))` na rozepsané kopii, `upkeep.run(ctx, film, kopie, Finish(…), dropped)`
+u hotového filmu – kopii vytvoří, a než ji vrátí, porovná ji s filmem paket po paketu. Co se má udělat, jsou pole `Finish`: `ac3` = záložní stopy se
+vším všudy (`codec`, `rate`, `rate2` pro stereo, `channels` nejvýš, `name`, `tracks` = vybrané stopy, nebo `None` = jazyky bez AC-3), `mark` =
+opravit označení zvukových stop (`comment`, `ad`, `main`), `forced` = jazyky, ze kterých se vytáhnou vynucené titulky (`["*"]` = všechny), `text`, `ass`,
+`empty`, `dedup`, `clean` s `clear_title`, `clean_tags`, `clean_attachments`, `clear_default`, `style`.
 
 `trackforge_core.tags`: `read`, `write_global`, `result_tags(source_tags, audio, subs, filtered)` – globální tagy výsledku
 z tagů kvalitního zdroje a nového stavu synchronizace (`Origin(changed, status)`). Tagy, které nejde přečíst, jsou `None`

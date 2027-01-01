@@ -8,6 +8,7 @@
       editable() { return this.d && !this.dub && ['WAITING', 'PAUSED', 'ERROR', 'CANCELLED'].includes(this.d.status); },
       changed() { return this.editable && (this.inPlace !== this.d.in_place || this.fixes.length !== this.d.fixes.length); },
       saved() { return this.d.size_before - this.d.size_after; },
+      toolIcon() { return TF.toolIcon(this.d.tool); },
     },
     watch: { 'S.revs.queue'() { this.load(true); }, 'S.revs.done'() { this.load(true); } },
     mounted() { this.load(); },
@@ -30,6 +31,8 @@
       async openLog() { const r = await api(`/api/logs/history?days=30&job=${this.d.id}`); this.log = r.ok ? r.data.rows : []; },
       words() { const id = this.d.words.film; this.S.job = 0; TF.openWindow('words', id); },
       film() { const id = this.d.film_id; this.S.job = 0; TF.go('library'); TF.openWindow('film', id); },
+      tool() { const id = this.d.tool; this.S.job = 0; TF.go('tools', id); },
+      show() { TF.desk.show(this.d.out_path); },
       pair() { const id = this.d.dub_id; this.S.job = 0; TF.go('dubs', String(id)); },
     },
     template: `
@@ -37,12 +40,12 @@
   <div class="hb-modal-head flex items-start gap-3"><div class="min-w-0 flex-1"><div class="flex items-center gap-2 flex-wrap"><span class="hb-chip font-mono">ID:{{ d.id }}</span><span v-if="d.outcome" class="hb-chip" :class="{ fixed: 'hb-chip-ok', waiting: 'hb-chip-warn', kept: '', nothing: '' }[d.outcome]">{{ t(dub && d.outcome === 'fixed' ? 'out_made' : 'out_' + d.outcome) }}</span></div>
     <div class="text-base font-black text-strong break-words mt-1.5">{{ d.name }}</div><div class="text-[11px] text-mute font-mono break-all mt-0.5">{{ d.path }}</div></div><tf-sq icon="x" :label="t('close')" @click="close"></tf-sq></div>
 
-  <template v-if="editable"><section v-if="d.fixes.length > 1 || fixes.length > 1" class="hb-well p-4 space-y-3"><div class="hb-title">{{ t('job_what') }}</div>
+  <template v-if="editable"><section v-if="!d.tool && (d.fixes.length > 1 || fixes.length > 1)" class="hb-well p-4 space-y-3"><div class="hb-title">{{ t('job_what') }}</div>
       <tf-sw v-for="x in d.fixes" :key="x" :on="fixes.includes(x)" :label="t('fix_' + x)" @set="fixes = $event ? [...fixes, x] : fixes.filter(y => y !== x)"></tf-sw></section>
     <section class="space-y-2"><div class="hb-eyebrow">{{ t('result_lbl') }}</div><div class="grid sm:grid-cols-2 gap-2"><button type="button" class="hb-choice" :class="!inPlace ? 'is-on' : ''" @click="inPlace = false"><div class="hb-title">{{ t('res_new') }}</div><div class="hb-help mt-0.5">{{ t('res_new_text') }}</div></button>
       <button type="button" class="hb-choice" :class="inPlace ? 'is-on' : ''" @click="inPlace = true"><div class="hb-title">{{ t('res_over') }}</div><div class="hb-help mt-0.5">{{ t('res_over_text') }}</div></button></div></section></template>
 
-  <section class="hb-well p-4 space-y-3"><div class="flex items-center gap-2"><div class="hb-title flex-1">{{ t(dub ? 'job_dub_tracks' : 'job_found') }}</div><button v-if="dub && d.dub_id" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="pair" data-job-pair><tf-ico n="pencil" c="w-3.5 h-3.5"></tf-ico>{{ t('job_open_dub') }}</button></div><template v-if="dub"><div v-if="d.found.dub" class="text-xs text-soft break-words">+ {{ d.found.dub }}</div><tf-dub-tracks v-if="d.found.audio" :f="d.found"></tf-dub-tracks></template><tf-found v-else :f="d.found" :only="d.fixes"></tf-found><div v-for="x in d.confirmed_text" :key="x" class="text-xs text-mute">{{ t('confirmed') }}: {{ x }}</div></section>
+  <section class="hb-well p-4 space-y-3"><div class="flex items-center gap-2"><div class="hb-title flex-1 flex items-center gap-2"><tf-ico v-if="d.tool" :n="toolIcon" class="text-accent-text"></tf-ico>{{ t(dub ? 'job_dub_tracks' : d.tool ? 'tool_' + d.tool : 'job_found') }}</div><button v-if="d.tool" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="tool" data-job-tool-open>{{ t('job_open_tool') }}</button><button v-if="dub && d.dub_id" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="pair" data-job-pair><tf-ico n="pencil" c="w-3.5 h-3.5"></tf-ico>{{ t('job_open_dub') }}</button></div><template v-if="dub"><div v-if="d.found.dub" class="text-xs text-soft break-words">+ {{ d.found.dub }}</div><tf-dub-tracks v-if="d.found.audio" :f="d.found"></tf-dub-tracks></template><template v-else><div v-if="d.said" class="text-xs text-soft break-words">{{ d.said }}</div><tf-found :f="d.found" :only="d.fixes"></tf-found></template><div v-for="x in d.confirmed_text" :key="x" class="text-xs text-mute">{{ t('confirmed') }}: {{ x }}</div></section>
 
   <section v-if="d.outcome" class="hb-well p-4 space-y-3" data-job-result><div class="hb-title">{{ t('job_result') }}</div>
     <ul class="space-y-1.5"><li v-for="(x, i) in [...d.result.gap, ...d.result.dts]" :key="i" class="text-xs flex gap-2"><tf-ico :n="x.ok ? 'check' : 'info'" :class="x.ok ? 'text-ok-text' : 'text-mute'"></tf-ico><span class="text-soft">{{ t('track_no', x.track) + (x.lang ? ' ' + x.lang : '') + (x.ms ? ' (' + ms(x.ms) + ')' : '') + ' – ' + x.text }}</span></li><li v-for="(x, i) in d.result.more" :key="'m' + i" class="text-xs flex gap-2"><tf-ico :n="x.warn ? 'alert' : 'check'" :class="x.warn ? 'text-warn-text' : 'text-ok-text'"></tf-ico><span class="text-soft">{{ x.text }}</span></li></ul>
@@ -51,7 +54,7 @@
     <div v-if="d.outcome === 'waiting'" class="text-xs text-warn-text">{{ t('job_waits_text') }} <button type="button" class="hb-link" @click="film">{{ t('job_open_film') }}</button></div>
     <div v-if="d.outcome === 'nothing'" class="text-xs text-mute">{{ t('job_nothing_text') }}</div>
     <div v-if="d.reason" class="text-xs text-mute">{{ t('kept_because') }} {{ d.reason }}</div>
-    <div v-if="d.out_path" class="text-[11px] font-mono text-mute break-all">{{ d.out_path }}</div>
+    <div v-if="d.out_path" class="text-[11px] font-mono text-mute break-all">{{ d.out_path }}</div><button v-if="d.out_path && (S.desktop || {}).here" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="show" data-job-show><tf-ico n="folder" c="w-3.5 h-3.5"></tf-ico>{{ t('desk_show') }}</button>
     <div v-if="d.outcome === 'fixed'" class="flex flex-wrap gap-1.5"><span class="hb-chip font-mono">{{ size(d.size_before) }} → {{ size(d.size_after) }}</span><span v-if="saved > 1048576" class="hb-chip hb-chip-ok font-mono">−{{ size(saved) }}</span><span class="hb-chip font-mono"><tf-ico n="clock" c="w-3 h-3"></tf-ico>{{ dur(d.seconds) }}</span></div></section>
   <section v-else-if="d.reason" class="hb-well !border-bad p-4 space-y-2"><div class="hb-title text-bad-text">{{ d.reason }}</div><div v-if="d.detail" class="text-[11px] font-mono text-mute break-words whitespace-pre-wrap">{{ d.detail }}</div></section>
 

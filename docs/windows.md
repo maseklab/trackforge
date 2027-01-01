@@ -29,9 +29,18 @@ The first start takes a few minutes and does everything by itself:
 
 It needs Windows 10 or 11 (64-bit) and about 600 MB of space.
 
+## Quick work with one file
+
+A film does not have to be in any library. In *Tools* and when a dub is being added, *Choose a file* or *Choose a folder* opens the usual window
+of Windows – you take any film on the computer, for example one you have just made, before you move it where it belongs. The result is saved
+next to it, or overwrites it when you choose so. Such a film is not added to the library, and when it is moved it leaves the list by itself.
+
+It is even quicker from Explorer: switch on *Settings → Application → Open in TrackForge from Explorer* and open a film or a folder with the
+right mouse button (in Windows 11 under *Show more options*). *Tools* shows at once what can be done with it.
+
 ## Folders
 
-TrackForge works only with the folders you add, also on a NAS (`\\NAS\films`):
+For a regular check of your films add folders, also on a NAS (`\\NAS\films`):
 
 - **Library** – here it looks for problems and saves the results.
 - **Folder with dubs** – other copies of films, for example downloaded ones. It is only read.

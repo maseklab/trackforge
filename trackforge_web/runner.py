@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from trackforge_core import Cancelled, Ctx, ToolError, Tools, alike, captions, context, ocr, quality
+from trackforge_core import Cancelled, Ctx, ToolError, Tools, alike, captions, context, health, ocr, quality
 from trackforge_core import dub as core_dub
 from trackforge_core import plan as core_plan
 from trackforge_core import look as core_look
@@ -123,9 +123,11 @@ def work(job, ctx):
     if not os.access(folder, os.W_OK):                    # said at once, not after the whole film was read
         return error("read_only", folder)
     drop, more = list(job.get("drop") or []), [k for k in fixes if k in MORE]
-    if (drop or "sync" in fixes) and job.get("seen") and job["seen"] != [st.st_size, st.st_mtime_ns]:
+    if (drop or "sync" in fixes or job.get("strict")) and job.get("seen") and job["seen"] != [st.st_size, st.st_mtime_ns]:
         return error("film_changed")                      # the numbers of the tracks may mean other tracks now
     opt = Finish(**(job.get("finish") or {}))
+    if opt.mark:
+        more.append("mark")
     # removed: tracks of the film that are not in the copy any more, gone: with those that are another sound there
     cur, mine, kept, gone, removed, subs_changed = film, part_path(folder, "tf"), [], set(), set(), 0
     parts = [k for k in ("dts", "sync", "gap") if k in fixes] + (["more"] if drop or more else [])
@@ -137,6 +139,8 @@ def work(job, ctx):
         if parts == ["more"] and in_place and not drop:
             found = core_look.look(ctx, film)
             found["style"] = core_look.style(found["tracks"], core_plan.Conventions(order=opt.order)) if "style" in more else None
+            if not opt.clean_attachments and found.get("clean"):
+                found["clean"]["pictures"] = 0            # they stay, so the film has not to be written anew
             if upkeep.header_only(more, found):
                 r = upkeep.run(ctx, film, film, opt)      # only the header: no reason to write tens of gigabytes anew
                 res["more"] = r.to_dict()
@@ -247,16 +251,20 @@ def work(job, ctx):
 
 
 def hear(job, ctx):
-    """Listens to the tracks of a film and reads its subtitles. Returns the column Film.heard."""
-    tracks, dur = probe_tracks(ctx, job["path"]), get_duration(ctx, job["path"])
-    found = core_plan.analyze(ctx, job["path"], tracks, dur)
-    out = {"at": time.time(), "audio": [], "main": [], "forced": []}
-    for a in tracks["audio"]:
+    """Listens to the tracks of a film and reads its subtitles (only: audio | subs – one of them). Returns the column Film.heard, or its half."""
+    tracks, dur, only = probe_tracks(ctx, job["path"]), get_duration(ctx, job["path"]), job.get("only") or ""
+    found = core_plan.analyze(ctx, job["path"], tracks, dur, audio=only != "subs", subtitles=only != "audio")
+    now = time.time()
+    out = {} if only == "subs" else {"at": now, "audio": [], "main": []}
+    for a in tracks["audio"] if only != "subs" else []:
         r = found.get(core_plan.key_of(core_plan.GOOD, "audio", a))
         if r and r.get("propose"):
             out["audio"].append({"idx": a["idx"], "mkv_id": a["mkv_id"], "lang": a["lang_raw"], "codec": a["codec"], "channels": a["channels"], "title": a["title_raw"], "role": r["role"]})
         elif r and r.get("mismatch") and r["role"] == "same":
             out["main"].append(a["idx"])
+    if only == "audio":
+        return out
+    out.update(subs_at=now, forced=[])
     has = {t["lang_raw"] for t in tracks["subs"] if t["forced"]}
     for t in tracks["subs"]:
         r = found.get(core_plan.key_of(core_plan.GOOD, "subs", t))
@@ -325,6 +333,8 @@ def study(job, ctx):
         return read(job, ctx)
     if kind == "hear":
         return hear(job, ctx)
+    if kind == "health":
+        return {"at": time.time(), **health.examine(ctx, job["path"], job["how"]).to_dict()}
     if kind == "own":
         return own(job, ctx)
     if kind == "texts":

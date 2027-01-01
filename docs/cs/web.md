@@ -4,7 +4,8 @@
 
 > **Vývojová verze.** Obraz `:dev` se často mění; `:latest` vznikne s vydáním 0.36.0.
 
-TrackForge jako kontejner. Umí dvě věci: **přidat k filmu dabing a titulky z jiné verze** a **dát do pořádku filmy, které už máte**.
+TrackForge jako kontejner. Umí dvě věci: **přidat k filmu dabing a titulky z jiné verze** a **dát do pořádku filmy, které už máte** – po jedné
+úpravě v *Nástrojích*, nebo celou knihovnu najednou.
 
 ## Dabing
 
@@ -41,6 +42,30 @@ porovná podle zvuku, když to dovolíte. Samo se nic nevytvoří – z nalezen�
 soubor označený 5.1 může být mono nahrávka z kazety. Když má film víc souborů s dabingem, ten lepší je označený.
 
 Jazyky, pořadí a názvy stop, záložní AC-3, úklid a složka pro hotové filmy jsou v *Nastavení → Dabing*.
+
+## Nástroje
+
+Každá úprava má vlastní kartu. Vyberete **jeden film, složku nebo celou knihovnu**, nastavíte, co se má udělat, a v tabulce vidíte, co by se
+u kterého filmu změnilo. Teprve potom filmy pošlete do fronty – jako nový soubor, nebo přes původní. Nastavení si každý nástroj pamatuje.
+
+| Nástroj | Co se dá vybrat |
+|---|---|
+| **Titulky: převod a úklid** | ASS na SRT (i bez písem, která potřebovalo jen ASS), titulky uložené dvakrát, prázdné titulky |
+| **Vynucené titulky z Blu-ray** | jazyky, ze kterých se vytáhnou do vlastní stopy |
+| **Obrázkové titulky na text** (alfa) | jazyky |
+| **Úklid MKV** | název, cizí tagy, přílohy a obaly, výchozí stopy – každé zvlášť |
+| **Pořadí a názvy stop** | podle *Nastavení → Dabing* |
+| **Komentáře a zvukový popis** | které stopy odebrat, nebo jen opravit jejich označení |
+| **Záložní zvuk AC-3** | ke kterým stopám, AC-3 nebo E-AC-3, datový tok, stereo, název |
+| **Jádra DTS navíc**, **Začátek zvuku** | totéž, co dělá *Knihovna* |
+| **Kontrola souborů** | rychlá (hlavička a jestli je soubor celý), celý film, nebo i s dekódováním obrazu |
+| **Sedí dabing?** (alfa) | měření dabingu hotových filmů |
+
+**Kontrola souborů** jen čte. Rychlá pozná za vteřinu film, který se nedokopíroval nebo nestáhl, takže zvládne celou knihovnu. Při čtení
+celého filmu najde místo, kde kus filmu chybí, soubor, který končí dřív, než má, a vadný zvuk – a řekne, ve které minutě to je. Poškozený film
+opravit nejde, musí se sehnat znovu.
+
+Karty ve skupině *Dabing a titulky* otevřou stránku *Dabing*; *Upravit stopy filmu* stačí jeden film bez druhého souboru.
 
 ## Knihovna
 

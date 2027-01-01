@@ -258,6 +258,27 @@ def apply_style(ctx, path, style):
     return r
 
 
+ROLE_FLAGS = {"comment": ("flag-commentary=1", "flag-visual-impaired=0"), "ad": ("flag-visual-impaired=1", "flag-commentary=0"),
+              "main": ("flag-commentary=0", "flag-visual-impaired=0")}
+
+
+def mark(ctx, path, rows):
+    """The labels of audio tracks put right in the header. rows: [{"idx" (FFprobe), "role": comment | ad | main}]; main = labelled by mistake, its name
+    goes as well. Returns how many tracks were changed."""
+    tracks, info = {a["idx"]: a for a in probe_tracks(ctx, path, estimate=False).get("audio", [])}, mkvmerge_info(ctx, path)
+    number = {t["id"]: t.get("properties", {}).get("number") for t in info.get("tracks", [])}
+    args = []
+    for r in rows:
+        a = tracks.get(r["idx"])
+        n = number.get(a["mkv_id"]) if a else None
+        if n is None or r.get("role") not in ROLE_FLAGS:
+            raise MuxError("track_map", str(r.get("idx")))
+        args += ["--edit", f"track:@{n}"] + [x for f in ROLE_FLAGS[r["role"]] for x in ("--set", f)] + (["--delete", "name"] if r["role"] == "main" else [])
+    if args:
+        ctx.run([ctx.tools.mkvpropedit, path] + args)
+    return len(rows)
+
+
 # ---------------------------------------------------------------------------------------------------
 # Integrity
 # ---------------------------------------------------------------------------------------------------

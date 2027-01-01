@@ -49,6 +49,11 @@ class Film(Base):
     dub = Column(String, index=True, default="")  # the check of its dub: "" (has none) | wait | fits | off | unknown
     dubs = Column(JSON, default=dict)             # what it measured (library.measure_dub)
     texts = Column(JSON, default=dict)            # what was read in its picture subtitles (reading.py)
+    facts = Column(String, default="")            # what was seen in it, as words with spaces around them, whatever Settings say (library.facts_of)
+    tried = Column(JSON, default=list)            # facts a tool could do nothing about in this very file
+    whole = Column(String, index=True, default="")   # is the file whole: "" (not checked) | ok | warn | bad
+    health = Column(JSON, default=dict)           # trackforge_core.health, and when
+    quick = Column(Boolean, default=False)        # Windows application: chosen somewhere on the computer for quick work, not a part of the library
     gaps = Column(JSON, default=list)
     lost = Column(JSON, default=list)
     pairs = Column(JSON, default=list)
@@ -75,6 +80,7 @@ class Job(Base):
     pos = Column(Float, index=True, default=0.0)             # order in the queue
     fixes = Column(JSON, default=list)            # settings.KINDS, or ["dub"]
     drop = Column(JSON)                           # audio tracks to remove (FFprobe indexes), None = those that were found
+    opts = Column(JSON, default=dict)             # a job of the page Tools: {"tool", and its choices} (bench.py)
     in_place = Column(Boolean, default=False)
     accept = Column(JSON, default=list)           # confirmed proposals of shifted cores
     findings = Column(JSON, default=dict)         # what was found, for the card of the job

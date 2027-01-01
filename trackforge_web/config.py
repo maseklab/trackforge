@@ -41,7 +41,10 @@ def skipped_dir(name):
 
 
 _lock = threading.Lock()
-_listed = None                    # the chosen folders: [{"name", "path", "source"}]
+# the chosen folders: [{"name", "path", "source", "quick", "flat"}]. quick = not a library: a film (flat: only files right in the folder) or a folder
+# somewhere on this computer that was chosen for quick work
+_listed = None
+QUICK_KEEP = 40
 
 
 def listed():
@@ -52,7 +55,7 @@ def listed():
             try:
                 with open(os.path.join(DATA, "folders.json"), encoding="utf-8") as fh:
                     rows = json.load(fh)
-                _listed = [{"name": str(r["name"]), "path": str(r["path"]), "source": bool(r.get("source"))} for r in rows]
+                _listed = [{"name": str(r["name"]), "path": str(r["path"]), "source": bool(r.get("source")), "quick": bool(r.get("quick")), "flat": bool(r.get("flat"))} for r in rows]
             except (OSError, ValueError, KeyError, TypeError):
                 _listed = []
         return list(_listed)
@@ -74,16 +77,44 @@ def add_folder(path, source=False):
     if not path or not os.path.isabs(path) or not os.path.isdir(path):
         return "folder_unreadable"
     real = os.path.realpath(path)                         # a network drive by its real address: a letter of a drive can change
-    rows = listed()
-    if any(_same(real, r["path"]) or _under(real, r["path"]) for r in rows if r["source"] == source):
+    rows = [r for r in listed() if not (r["quick"] and (_same(r["path"], real) or _under(r["path"], real)))]      # what was only for quick work belongs to it now
+    if any(_same(real, r["path"]) or _under(real, r["path"]) for r in rows if r["source"] == source and not r["quick"]):
         return "folder_twice"
+    row = {"name": _free_name(real, rows), "path": real, "source": bool(source), "quick": False, "flat": False}
+    _store(rows + [row])
+    return row
+
+
+def _free_name(real, rows):
     name = base = os.path.basename(real.rstrip("\\/")) or real.rstrip("\\/")
     n = 2
     while any(r["name"].lower() == name.lower() for r in rows):
         name, n = f"{base} ({n})", n + 1
-    row = {"name": name, "path": real, "source": bool(source)}
-    _store(rows + [row])
-    return row
+    return name
+
+
+def add_quick(path):
+    """A film or a folder anywhere on this computer, chosen for quick work: it may be read and the result written next to it, but it does not become a library. Of a
+    film only the files in its own folder may be touched. Returns the real path, "" = there is nothing."""
+    path = str(path or "").strip().strip('"')
+    if not path or not os.path.isabs(path) or not os.path.exists(path):
+        return ""
+    real, rows = os.path.realpath(path), listed()
+    flat = not os.path.isdir(real)
+    d = os.path.dirname(real) if flat else real
+    if any(not r["source"] and not r["flat"] and (_same(d, r["path"]) or _under(d, r["path"])) or flat and r["flat"] and _same(d, r["path"]) for r in rows):
+        return real
+    rows = [r for r in rows if not (r["quick"] and _same(r["path"], d))]
+    rows.append({"name": _free_name(d, rows), "path": d, "source": False, "quick": True, "flat": flat})
+    old = [r for r in rows if r["quick"]][:-QUICK_KEEP]
+    _store([r for r in rows if r not in old])
+    return real
+
+
+def is_quick(path):
+    """Does a film lie only in a folder chosen for quick work?"""
+    r = _row_of(path) if DESKTOP else None
+    return r is not None and r["quick"]
 
 
 def drop_folder(path):
@@ -98,7 +129,7 @@ def drop_folder(path):
 def folders(base=None):
     """Connected folders: every folder right under MEDIA (or SOURCES), and MEDIA itself when films lie directly in it. Reads the disk."""
     if DESKTOP:
-        return [{"name": r["name"], "path": r["path"], "self": False} for r in listed() if r["source"] == (base == SOURCES)]
+        return [{"name": r["name"], "path": r["path"], "self": False} for r in listed() if r["source"] == (base == SOURCES) and not r["quick"]]
     out, base = [], base or MEDIA
     try:
         entries = sorted(os.scandir(base), key=lambda e: e.name.lower())
@@ -127,10 +158,21 @@ def _under(path, base):
         return False
 
 
+def _covers(r, path):
+    """Does a path belong to a chosen folder? Of a folder opened for one film (flat) only the files right in it do."""
+    return _same(path, r["path"]) or (_same(os.path.dirname(path), r["path"]) and not os.path.isdir(path) if r["flat"] else _under(path, r["path"]))
+
+
 def _row_of(path):
     """The chosen folder a path lies in, the nearest one."""
-    rows = [r for r in listed() if _same(path, r["path"]) or _under(path, r["path"])]
-    return max(rows, key=lambda r: len(r["path"])) if rows else None
+    rows = [r for r in listed() if _covers(r, path)]
+    return max(rows, key=lambda r: (len(r["path"]), not r["quick"])) if rows else None
+
+
+def no_deeper(path):
+    """A folder opened only for the films right in it: one of them was chosen for quick work."""
+    r = _row_of(path) if DESKTOP else None
+    return r is not None and r["flat"]
 
 
 def is_root(path):
@@ -209,5 +251,5 @@ def _inside(path, source):
         return None
     real = os.path.realpath(path)
     if DESKTOP:
-        return real if any(_same(real, r["path"]) or _under(real, r["path"]) for r in listed() if r["source"] == source) else None
+        return real if any(_covers(r, real) for r in listed() if r["source"] == source) else None
     return real if _under(real, os.path.realpath(SOURCES if source else MEDIA)) else None

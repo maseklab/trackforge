@@ -112,6 +112,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR args, int show) {
     }
     _snwprintf(cmd, 3 * N - 1, L"\"%s\" \"%s\" %s", py, app, args ? args : L"");
     cmd[3 * N - 1] = 0;
+    AllowSetForegroundWindow(ASFW_ANY);                        /* so that an open window of TrackForge may come forward */
     /* not in the folder of the program: an update moves it */
     return run(cmd, GetEnvironmentVariableW(L"LOCALAPPDATA", root, N) ? root : NULL, 0, 0) == -1 ? 1 : 0;
 }

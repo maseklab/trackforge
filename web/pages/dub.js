@@ -32,6 +32,7 @@
         const r = await api('/api/dubs/' + this.id);
         if (this.busy) return;
         if (!r.ok) { if (r.status === 404) TF.go('dubs', '', true); return; }
+        if (!this.d && r.data.opts.hand && !r.data.sync) this.manual = true;
         this.d = r.data;
       },
       async post(body, path) {

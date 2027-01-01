@@ -89,6 +89,19 @@ def load():
         texts.current = _values["lang"]
 
 
+def languages(v):
+    """A list of languages as Settings keep it, None = it is not one."""
+    if not isinstance(v, list) or not all(isinstance(x, str) and LANG.match(x.strip().lower()) for x in v):
+        return None
+    out = []
+    for x in v:
+        x = x.strip().lower()
+        x = x if x in ("orig", "*") else normalize_lang(x)
+        if x not in out:
+            out.append(x)
+    return out[:12]
+
+
 def _clean(key, v, loading=False):
     d = DEFAULTS[key]
     if isinstance(d, bool):
@@ -101,15 +114,7 @@ def _clean(key, v, loading=False):
     if key == "watch":
         return [k for k in KINDS if k in v] if isinstance(v, list) else None
     if isinstance(d, list):
-        if not isinstance(v, list) or not all(isinstance(x, str) and LANG.match(x.strip().lower()) for x in v):
-            return None
-        out = []
-        for x in v:
-            x = x.strip().lower()
-            x = x if x in ("orig", "*") else normalize_lang(x)
-            if x not in out:
-                out.append(x)
-        return out[:12]
+        return languages(v)
     if key == "dub_out":
         # when the server starts, the drive may not be connected yet: the choice stays
         return v if v == "" or loading and isinstance(v, str) else config.inside(v) if isinstance(v, str) and os.path.isdir(v) else None

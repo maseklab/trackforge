@@ -17,6 +17,16 @@
       toast(t('desk_added', r.data.name)); TF.poll();
       return r.data;
     },
+    // a film (film, video, track) or a folder anywhere on this computer, for quick work: it does not become a part of the library. null = the window was closed
+    async pick(what) {
+      const r = await api('/api/desktop/pick', { what });
+      if (!r.ok) { toast(t('err_' + (r.data.detail || 'unknown')), 'warn'); return null; }
+      if (!r.data.path) return null;
+      const q = await api('/api/desktop/quick', { path: r.data.path });
+      if (!q.ok) { toast(t('err_' + (q.data.detail || 'unknown')), 'warn'); return null; }
+      return q.data;
+    },
+    async show(path) { const r = await api('/api/desktop/show', { path }); if (!r.ok) toast(t('err_' + (r.data.detail || 'unknown')), 'warn'); },
     async drop(path) { const r = await api('/api/desktop/folders/drop', { path }); if (!r.ok) TF.fail(r); TF.poll(); },
     async act(action) { const r = await api('/api/desktop/do', { action }); if (!r.ok) toast(t('err_' + (r.data.detail || 'unknown')), 'warn'); TF.poll(); return r.ok; },
     async save(v) { const r = await api('/api/desktop', { values: v }); if (!r.ok) toast(t('err_' + (r.data.detail || 'unknown')), 'warn'); TF.poll(); return r.data; },
@@ -91,6 +101,7 @@
     },
     template: `<div class="space-y-4" data-desk><tf-update></tf-update>
       <div class="hb-card hb-grp"><div class="hb-grp-h"><tf-ico n="sliders"></tf-ico>{{ t('desk_run') }}</div><tf-sw :on="!!d.autostart" :label="t('desk_auto')" k="desk_auto_h" @set="set({ autostart: $event })"></tf-sw>
+        <tf-sw :on="!!d.explorer" :label="t('desk_explorer')" k="desk_explorer_h" @set="set({ explorer: $event })"></tf-sw>
         <div class="hb-row"><div class="text-sm font-bold text-ink">{{ t('desk_window') }}</div><div class="hb-seg"><button v-for="x in ['app', 'browser']" :key="x" type="button" :class="d.window === x ? 'is-on' : ''" @click="set({ window: x })">{{ t('desk_window_' + x) }}</button></div></div>
         <tf-sw :on="!!d.lan" :label="t('desk_lan')" k="desk_lan_h" @set="set({ lan: $event })"></tf-sw>
         <div class="hb-row"><label class="text-sm font-bold text-ink" for="desk-port">{{ t('desk_port') }}</label><input id="desk-port" type="number" min="1024" max="65535" class="hb-field w-28 font-mono text-right" :value="d.port" @change="port"></div><p v-if="d.real_port && d.port !== d.real_port && !restart" class="text-xs text-warn-text">{{ t('desk_port_taken', d.port, d.real_port) }}</p>

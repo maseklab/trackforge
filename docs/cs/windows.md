@@ -29,9 +29,18 @@ První spuštění trvá pár minut a udělá všechno samo:
 
 Potřebujete Windows 10 nebo 11 (64 bitů) a asi 600 MB místa.
 
+## Rychlá práce s jedním souborem
+
+Film nemusí být v žádné knihovně. V *Nástrojích* a při přidávání dabingu otevře *Vybrat soubor* nebo *Vybrat složku* běžné okno Windows –
+vezmete kterýkoli film v počítači, třeba právě vytvořený, ještě než ho přesunete na místo. Výsledek se uloží vedle něj, nebo ho přepíše,
+když si to zvolíte. Do knihovny se takový film nepřidá a po přesunutí jinam ze seznamu sám zmizí.
+
+Ještě rychleji to jde z Průzkumníka: zapněte *Nastavení → Aplikace → Otevřít v TrackForge z Průzkumníka* a film nebo složku otevřete pravým
+tlačítkem myši (ve Windows 11 pod *Zobrazit další možnosti*). *Nástroje* hned ukážou, co se s ním dá udělat.
+
 ## Složky
 
-TrackForge pracuje jen se složkami, které mu přidáte, i na NASu (`\\NAS\filmy`):
+Pro pravidelnou kontrolu filmů přidejte složky, i na NASu (`\\NAS\filmy`):
 
 - **Knihovna** – tady hledá chyby a sem ukládá výsledky.
 - **Složka s dabingem** – jiné verze filmů, třeba stažené. Jen z ní čte.

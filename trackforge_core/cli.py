@@ -12,6 +12,7 @@
   python -m trackforge_core own PATH... [--langs cze,slo] [--limit 120] [--quick] [--no-recursive]
   python -m trackforge_core pair FILM... --with FILE... [--langs cze,slo]
   python -m trackforge_core quality PATH... [--no-recursive]
+  python -m trackforge_core health PATH... [--how quick|read|decode] [--no-recursive]
   python -m trackforge_core dts scan PATH... [--no-recursive] [--report DIR]
   python -m trackforge_core dts verify PATH... [--no-recursive]
   python -m trackforge_core dts merge PATH... [--in-place] [--no-recursive] [--suffix .dts_slouceno] [--accept-shifted]
@@ -354,6 +355,25 @@ def cmd_quality(args, ctx):
     return out
 
 
+def cmd_health(args, ctx):
+    """Are the files whole? Only reads."""
+    from . import health
+    from .dts import list_media
+    from .texts import health_texts
+    out = _base("health")
+    out["files"] = []
+    files = list_media(args.paths, recursive=not args.no_recursive)
+    for n, f in enumerate(files):
+        ctx.check()
+        try:
+            with ctx.span(n / len(files), (n + 1) / len(files)):
+                r = health.examine(ctx, f, args.how).to_dict()
+            out["files"].append({"path": f, "error": None, **r, "texts": health_texts(r, args.lang)})
+        except (ToolError, OSError, ValueError, RuntimeError) as e:
+            out["files"].append({"path": f, "error": str(e)[:300]})
+    return out
+
+
 def cmd_own(args, ctx):
     """Does the dub of finished films fit the original next to it? Only reads; a file that cannot be read is in the result."""
     from . import own
@@ -530,6 +550,11 @@ def build_parser():
     p.add_argument("paths", nargs="+")
     p.add_argument("--no-recursive", action="store_true")
 
+    p = sub.add_parser("health", help="are the files whole? their headers, or every packet and the sound, or the picture as well (reads, writes nothing)")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--how", choices=["quick", "read", "decode"], default="quick", help="quick = headers, read = every packet and the sound, decode = also the picture (long)")
+    p.add_argument("--no-recursive", action="store_true")
+
     p = sub.add_parser("dts", help="DTS core as a separate track next to DTS-HD")
     dsub = p.add_subparsers(dest="dts_cmd", required=True)
     q = dsub.add_parser("scan", help="analysis: how many files, how big, how much space is saved (reads headers only)")
@@ -587,7 +612,7 @@ def main(argv=None):
         _out(res, args)
         return 1
     handlers = {"probe": cmd_probe, "roles": cmd_roles, "subs": cmd_subs, "ocr": cmd_ocr, "solve": cmd_solve, "verify": cmd_verify, "map": cmd_map, "own": cmd_own, "pair": cmd_pair,
-                "quality": cmd_quality, "dts": cmd_dts, "gap": cmd_gap}
+                "quality": cmd_quality, "health": cmd_health, "dts": cmd_dts, "gap": cmd_gap}
     try:
         if args.cmd == "tools":
             res = cmd_tools(args)

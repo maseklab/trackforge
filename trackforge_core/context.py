@@ -276,6 +276,44 @@ class Ctx:
             with self._lock:
                 self._procs.discard(proc)
 
+    def run_pipes(self, cmd, on_out, on_err):
+        """Like run_lines, but the two outputs apart: data on the one, messages on the other. The lines of both are given at once, those of
+        on_err from another thread. Returns the return code."""
+        self.check()
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, creationflags=self.creationflags, **_own_group())
+        with self._lock:
+            self._procs.add(proc)
+
+        def lines(pipe, fn, stop=None):
+            buf = b""
+            for ch in iter(lambda: pipe.read1(65536), b""):
+                *done, buf = (buf + ch).split(b"\n")
+                for ln in done:
+                    self._tick(lambda: fn(ln.decode("utf-8", "ignore").rstrip("\r")))         # noqa: B023
+                if stop and stop():
+                    return
+            if buf:
+                self._tick(lambda: fn(buf.decode("utf-8", "ignore")))
+        t = threading.Thread(target=lines, args=(proc.stderr, on_err), daemon=True)
+        t.start()
+        try:
+            lines(proc.stdout, on_out, self.cancelled)
+            if self.cancelled():
+                _stop(proc)
+                raise Cancelled()
+            rc = proc.wait()
+            t.join(5)
+            return rc
+        finally:
+            if proc.poll() is None:
+                _stop(proc)
+                proc.wait()
+            t.join(1)
+            proc.stdout.close()
+            proc.stderr.close()
+            with self._lock:
+                self._procs.discard(proc)
+
     def run_raw(self, cmd, timeout=None, cwd=None, tick=None):
         """Like subprocess.run(capture_output=True), but cancellable. Returns (returncode, stdout bytes, stderr bytes)
         and never raises ToolError – for callers that judge the result themselves (as the desktop app did)."""

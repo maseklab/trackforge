@@ -623,7 +623,9 @@ def main():
                     x.goto(s.base)
                     x.wait_for_selector("[data-dub]")
                     n = 0
-                    for t in ("dubs", "library", "queue", "done", "logs", "settings"):
+                    for t in ("dubs", "tools", "library", "queue", "done", "logs", "settings"):
+                        if t in ("done", "logs", "settings"):                 # four pages are in the bar, the others under „more“
+                            x.locator("[data-mmore]").tap()
                         x.locator(f'[data-mtab="{t}"]').first.tap()
                         x.wait_for_timeout(600)
                         look(x, f"phone {w} {t}")
@@ -635,7 +637,7 @@ def main():
                     x.wait_for_selector("[data-film-window]")
                     look(x, f"phone {w} film")
                     small = x.evaluate("[...document.querySelectorAll('[data-film-window] button')].filter(b => b.offsetHeight && b.offsetHeight < 30 && !b.matches('.hb-link, .hb-sw')).map(b => b.ariaLabel || b.innerText)")
-                    return n == 6 and not small, (n, small)
+                    return n == 7 and not small, (n, small)
                 ok(f"F1 phone {w} px: all pages by the bar at the bottom, the film window", phone)
 
                 def phone_dub():

@@ -28,7 +28,7 @@ def without():
     """Films of the library without a dub: [(path, seconds, [languages])]"""
     langs = set(wanted())
     with read() as s:
-        rows = s.query(Film.path, Film.duration, Film.look).filter(Film.state != "error", Film.fixed_out == "").all()
+        rows = s.query(Film.path, Film.duration, Film.look).filter(Film.state != "error", Film.fixed_out == "", Film.quick.isnot(True)).all()
     out = []
     for path, seconds, look in rows:
         have = [a["lang"] for a in ((look or {}).get("tracks") or {}).get("audio", [])]

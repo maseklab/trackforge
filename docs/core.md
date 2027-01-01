@@ -39,6 +39,8 @@ python -m trackforge_core [options] <command> ...
                                         which file belongs to which film, by their sound: episodes whose names say nothing
                                         (reads pieces of the films and the files with a dub from the beginning to the end)
   quality PATH...                       how good the audio tracks really are: how high they reach, what is in their channels, noise
+  health PATH... [--how quick|read|decode]
+                                        are the files whole? only the header, or every packet and the sound decoded, or the picture too
   dts scan PATH... [--report DIR] [--all]   DTS cores: how many files, how big, how much space is saved
   dts verify PATH...                    DTS cores: full proof and the control track for a shifted core (reads whole files)
   dts merge PATH... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
@@ -57,7 +59,7 @@ solve / verify / map:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe 
                  --no-fps                       do not use the frame rates of the videos (solve)
                  --repair DIR                   an added AC-3 / E-AC-3 track that drifts or jumps is repaired without
                                                 a loss into this folder (solve)
-roles / subs / ocr / dts / own / quality: --no-recursive   folders are otherwise searched for .mkv recursively
+roles / subs / ocr / dts / own / quality / health: --no-recursive   folders are otherwise searched for .mkv recursively
 Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool paths (otherwise the tool set,
                                                 otherwise PATH)
                  --tools auto|set|path          which tools: the set when it is installed, only the set, never the set
@@ -242,6 +244,24 @@ what belongs together – the offset is measured by `solve` or `map`.
 | `noise_db` | how far the hiss lies under the loud moments (25 = a tape, 40 = clean); `null` = there is none to be heard |
 | `loud_db`, `clipped` | level of the loud moments, share of samples that are cut off |
 | `grade`, `score`, `text` | `good`, `fair`, `poor`; one number for choosing between two copies of a dub; the same as a sentence in `--lang` |
+
+### `health` (since 0.36.0-dev.7)
+
+`files[]`: `path`, `error`, `state` (`ok`, `warn`, `bad`), `how` and:
+
+| Field | Meaning |
+|---|---|
+| `problem`, `detail` | why a film is `bad`: `missing`, `incomplete` = the file was not copied or downloaded to its end, `duration`, `no_video`, `no_audio` (the header), `holes` = a piece of the film is missing, `ends_early` = the film ends more than 10 s before the header says, `unreadable` |
+| `duration`, `ends` | length by the header, end of the last packet (s) |
+| `short`, `size` | how many bytes are missing at the end of the file, and how many it should have |
+| `thin[]` | audio tracks in which `s` seconds of sound are missing somewhere, by what mkvmerge counted; `read` says where |
+| `holes[]` | places without a picture and without any sound: `a`, `b` (s) |
+| `track_holes[]` | places where only one audio track is missing: `idx`, `lang`, `codec`, `a`, `b` |
+| `errors[]` | broken places: `what` (`sound`, `picture`, `file`), `codec`, `idx`, `lang`, `t` to `to` (s), `n` messages; 12 at most, `more_errors` = how many others |
+| `late[]`, `pictures` | tracks that begin late (`gap fix` repairs them), covers stored as a video track |
+| `texts[]` | the same as sentences in `--lang` |
+
+`quick` (default) reads only the header and the size of the file (about a second), `read` the whole file once with the sound decoded, `decode` decodes the picture as well. Nothing is written or repaired.
 
 ### `ocr` (since 0.36.0-dev.6)
 
@@ -475,6 +495,12 @@ written next to it and moved into place when complete. Nothing is re-encoded. No
 | `apply_style(ctx, path, Style(order, names, clear_title, clear_default))` | order of the audio by language and bit rate, names of tracks (`keep`, `drop`, `distinct`), Default flags | `Styled` |
 | `check(ctx, path, expected_duration, expect_audio)` | can it be a finished film (headers only) | `Checked`: `ok`, `problem` = `missing`, `duration`, `no_video`, `no_audio` |
 | `drop_tracks(ctx, path, video, audio, subs, out)` | removes tracks (mkvmerge IDs), into `out` or in place | path, `None` = nothing to remove |
+
+**All repairs of one film** are done by `finish.run(ctx, path, Finish(…))` on an unfinished copy, or by `upkeep.run(ctx, film, copy, Finish(…), dropped)` for a
+finished film – it makes the copy and compares it with the film packet by packet before giving it back. What is to be done are the fields of `Finish`: `ac3` =
+fallback tracks with all their choices (`codec`, `rate`, `rate2` for stereo, `channels` at most, `name`, `tracks` = chosen ones, or `None` = languages without
+AC-3), `mark` = labels of audio tracks put right (`comment`, `ad`, `main`), `forced` = languages to take forced captions out of (`["*"]` = all), `text`, `ass`,
+`empty`, `dedup`, `clean` with `clear_title`, `clean_tags`, `clean_attachments`, `clear_default`, and `style`.
 
 `trackforge_core.tags`: `read`, `write_global`, `result_tags(source_tags, audio, subs, filtered)` – the global tags of a
 result from those of the good source and the new sync status (`Origin(changed, status)`). Tags that cannot be read are

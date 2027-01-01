@@ -5,7 +5,7 @@
 > **Development version.** The image `:dev` changes often; `:latest` appears with the release 0.36.0.
 
 TrackForge as a container. It does two things: it **adds a dub and subtitles from another copy of a film**, and it **puts the films you
-already have in order**.
+already have in order** – one change at a time in *Tools*, or the whole library at once.
 
 ## Dubbing
 
@@ -47,6 +47,30 @@ noise there is – a file labelled as 5.1 may be a mono recording from a tape. W
 marked.
 
 Languages, order and names of tracks, the AC-3 fallback, the clean-up and the folder for finished films are in *Settings → Dubbing*.
+
+## Tools
+
+Every change has a card of its own. You choose **one film, a folder or the whole library**, set what is to be done, and the table shows what
+would change in which film. Only then you send the films to the queue – as a new file, or over the original. Every tool remembers its choices.
+
+| Tool | What can be chosen |
+|---|---|
+| **Subtitles: convert and tidy** | ASS to SRT (also without the fonts only ASS needed), subtitles stored twice, empty ones |
+| **Forced captions from Blu-ray** | languages to be taken out into a track of their own |
+| **Picture subtitles to text** (alpha) | languages |
+| **Cleaning of MKV** | title, foreign tags, attachments and covers, default tracks – each separately |
+| **Order and names of tracks** | as in *Settings → Dubbing* |
+| **Commentaries and audio description** | which tracks to remove, or only to correct their labels |
+| **Fallback sound AC-3** | for which tracks, AC-3 or E-AC-3, bit rate, stereo, name |
+| **Spare DTS cores**, **Start of the sound** | the same as the *Library* does |
+| **Check of files** | quick (the header and whether the file is complete), the whole film, or with the picture decoded as well |
+| **Does the dub fit?** (alpha) | measuring the dubs of finished films |
+
+The **check of files** only reads. The quick one recognises within a second a film that was not copied or downloaded to its end, so it can
+go through the whole library. Reading the whole film finds a place where a piece of it is missing, a file that ends earlier than it should,
+and broken sound – and says in which minute it is. A damaged film cannot be repaired, it has to be got again.
+
+The cards under *Dubs and subtitles* open the page *Dubbing*; *Edit the tracks of a film* needs one film only, without a second file.
 
 ## Library
 
