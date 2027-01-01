@@ -51,8 +51,8 @@ def drawn(rows, font, size, bold, screen, tmp):
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(head(font, size, bold, screen, max(1.5, size / 16)))
         for n, (_a, _b, text, italic, top, _f) in enumerate(rows):
-            t = text.replace("\n", r"\N")
-            fh.write(f"Dialogue: 0,{clock(n)},{clock(n + 1)},Default,,0,0,0,,{{{r'\an8' if top else r'\an2'}{r'\i1' if italic else ''}}}{t}\n")
+            tags = (r"\an8" if top else r"\an2") + (r"\i1" if italic else "")
+            fh.write(f"Dialogue: 0,{clock(n)},{clock(n + 1)},Default,,0,0,0,,{{{tags}}}" + text.replace("\n", r"\N") + "\n")
     out = []
     for ground in ("black", "white"):
         r = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={ground}:s={screen[0]}x{screen[1]}:r=1:d={len(rows)}", "-vf", "ass=" + os.path.basename(tmp), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
