@@ -257,10 +257,18 @@ def ensure_dub_media(work):
     return d
 
 
+def ensure_sight_media(work):
+    """Films that have only their picture in common (make_sight_media.py)."""
+    d = os.path.join(work, "sight")
+    if not os.path.exists(os.path.join(d, "other.mkv")) or _media_version(d) != "2":
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_sight_media.py"), d], check=True, env=media_env())
+    return d
+
+
 def ensure_parts_media(work):
     """Films of make_parts_media.py (a dub of another cut, of another speed, without the end, of another film)."""
     d = os.path.join(work, "parts")
-    if not os.path.exists(os.path.join(d, "other.mkv")) or _media_version(d) != "1":
+    if not os.path.exists(os.path.join(d, "other.mkv")) or _media_version(d) != "2":
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_parts_media.py"), d], check=True, env=media_env())
     return d
 

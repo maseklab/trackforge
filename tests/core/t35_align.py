@@ -110,6 +110,9 @@ def main():
     s, why = worth(brief)
     c.check("B5b … and so has a short piece the sound does not say much about", s == "unverified" and why["reason"] == "unsure" and why["places"] == [
         {"from": round(brief.parts[2].a, 1), "to": round(brief.parts[2].b, 1), "at": round(brief.joins[1].a, 1)}], str((s, why)))
+    for j in brief.joins[1:3]:
+        j.by = "picture"
+    c.check("B5b … unless the picture showed both its ends", worth(brief) == ("verified", None), str(worth(brief)))
     both = Map.from_dict(full.to_dict())
     both.joins[0].b, both.joins[0].d = both.joins[0].a + 30.0, both.joins[0].c + 12.0
     s, why = worth(both)

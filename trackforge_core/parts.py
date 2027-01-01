@@ -8,8 +8,9 @@ align.Map of every track and whether it can be used without a person.
 import math
 import shutil
 
-from .align import FOUND, Join, Map, Part, find
-from .align.files import hear, look
+from .align import FOUND, Join, Map, Part, along, find, seen
+from .align.cuts import look
+from .align.files import hear
 from .captions import keep_voices
 from .measure import Model, Track, measure_anchor
 from .mux import temp_folder
@@ -17,7 +18,9 @@ from .mux import temp_folder
 CLEAR = 8.0                                  # quality of a place that says something
 HOLE = 600.0                                 # s of the film without a single clear place
 SPREAD, SPREAD_SHARE = 0.030, 0.90           # so many of the clear places of a part are this near to its delay (s)
+SPREAD_SEEN = 0.060                          # s: the same when the places are pictures, which are 40 ms from each other
 UNSURE_RANGE, UNSURE_LOUD = 1.0, 1.0         # s: the place of a join is known only this badly, and there is this much sound in it
+STEP = 0.12                                  # s: a smaller step nobody hears, so its place does not matter
 DOUBT = 45.0                                 # Part.gain of a short part under which it should be heard (true ones of 12 s and more have 34 to 90)
 BOTH = 4.0                                   # s: where the film has something more and the dub too, a short scene may have been overlooked
 COVERED = 0.5                                # share of the film that has to come from the dub
@@ -53,19 +56,21 @@ def _silent(m, a, b):
 
 def unsure(m):
     """Places to be heard by a person: [{"from", "to", "at"}] in s of the film. Joins whose place is not known, joins where a piece of the dub
-    is left out although a scene is missing there, and short pieces the sound does not say enough about (at = the join before them)."""
-    out = {round(float(j.a), 1): (j.early, j.late) for j in m.joins if j.by == "sound" and j.late - j.early > UNSURE_RANGE and j.loud > UNSURE_LOUD}
+    is left out although a scene is missing there, and short pieces the sound does not say enough about (at = the join before them) – unless the
+    picture showed where both ends of them are."""
+    out = {round(float(j.a), 1): (j.early, j.late) for p, q, j in zip(m.parts, m.parts[1:], m.joins)
+           if j.by == "sound" and j.late - j.early > UNSURE_RANGE and j.loud > UNSURE_LOUD and max(abs(q.delay - p.delay), j.missing) >= STEP}
     for j in m.joins:
         if j.by != "user" and j.missing >= BOTH and (j.d - j.c) / m.tempo >= BOTH:
             out.setdefault(round(float(j.a), 1), (j.a, j.b))
     for k, p in enumerate(m.parts):
-        if p.gain is not None and p.gain < DOUBT and m.joins:
+        if p.gain is not None and p.gain < DOUBT and any(j.by != "picture" for j in m.joins[max(0, k - 1):k + 1]):
             out.setdefault(round(float(m.joins[max(0, min(k, len(m.joins)) - 1)].a), 1), (p.a, p.b))
     return [{"from": round(float(a), 1), "to": round(float(b), 1), "at": at} for at, (a, b) in sorted(out.items())]
 
 
-def judge(m):
-    """(status, {"reason", …}) of a map."""
+def judge(m, spread=SPREAD):
+    """(status, {"reason", …}) of a map. spread: how far (s) a clear place may be from the delay of its part."""
     if m.status != FOUND or not m.parts:
         return NOT_FOUND, {"reason": "not_found", "share": m.share}
     covered = sum(p.b - p.a for p in m.parts) / max(1.0, m.film)
@@ -74,7 +79,7 @@ def judge(m):
     places = [c for p in m.parts for c in p.curve if c[2] >= CLEAR]
     if len(places) < 6:
         return UNVERIFIED, {"reason": "few_places", "clear": len(places)}
-    near = sum(abs(c[1]) <= SPREAD for c in places) / len(places)
+    near = sum(abs(c[1]) <= spread for c in places) / len(places)
     if near < SPREAD_SHARE:
         return UNVERIFIED, {"reason": "scatter", "share": round(near, 2)}
     hole = holes(m)[:1]
@@ -103,19 +108,21 @@ def _over(own, first):
 def measure(ctx, film, dub, added, fps=(None, None), same_lang=False, picture=True, voices=None):
     """film: reference Track of the good film, dub: reference Track of the dub file (its original), added: [Track] that go into the
     film. voices: a file where the voices of the film are kept (captions.keep_voices) for separate subtitles. Returns [{"track": idx,
-    "status", "message", "via", "map": {…}}], the picture of the joins included."""
+    "status", "message", "via", "map": {…}}], the picture of the joins included. Tracks whose sound has too little in common with the film are led by
+    the pictures of both files."""
+    picture = picture and film.path != dub.path          # the picture of one file says nothing about the sound in it
     tmp = temp_folder(ctx, "tf_whole_")
     try:
         todo = {(t.path, t.idx): t for t in [film, dub, *added]}
         ctx.emit("whole.listen")
-        with ctx.span(0.0, 0.5):
+        with ctx.span(0.0, 0.4):
             ears = dict(zip(todo, hear(ctx, list(todo.values()), tmp)))
         if voices:
             keep_voices(voices, ears[film.path, film.idx].speech)
         ctx.emit("whole.heard", tracks=len(ears), film=round(ears[film.path, film.idx].seconds, 1), dub=round(ears[dub.path, dub.idx].seconds, 1))
-        out, first = [], None
+        out, first, doubts = [], None, []
         for n, t in enumerate(added):
-            lo, hi = 0.5 + 0.4 * n / len(added), 0.5 + 0.4 * (n + 1) / len(added)
+            lo, hi = 0.4 + 0.2 * n / len(added), 0.4 + 0.2 * (n + 0.8) / len(added)
             same = (t.lang or "und") == (film.lang or "und") != "und"
 
             def step(x):
@@ -135,12 +142,36 @@ def measure(ctx, film, dub, added, fps=(None, None), same_lang=False, picture=Tr
                 if other is not None and judge(other)[0] in (VERIFIED, UNVERIFIED) and (judge(other)[0] == VERIFIED or status == NOT_FOUND):
                     m, via = other, "dub_file"
                     status, message = judge(m)
-            if picture and m.status == FOUND and len(m.parts) > 1:
+            doubts.append(0)
+            if picture and m.status == FOUND:
                 ctx.emit("whole.look", idx=t.idx, lang=t.lang)
-                moved = look(ctx, film.path, t.path, m, ears[t.path, t.idx].level)
-                ctx.emit("whole.picture", track=t.idx, joins=len(m.joins), confirmed=moved)
+                with ctx.span(hi, 0.4 + 0.2 * (n + 1) / len(added)):
+                    moved, doubts[n] = look(ctx, film.path, t.path, m, ears[t.path, t.idx].level)
+                ctx.emit("whole.picture", track=t.idx, joins=len(m.joins), confirmed=moved, doubt=doubts[n])
                 status, message = judge(m)
             out.append({"track": t.idx, "lang": t.lang, "status": status, "message": message, "via": via, "map": plain(m)})
+        weak = [n for n, x in enumerate(out) if x["status"] == NOT_FOUND or x["status"] == UNVERIFIED and (x["message"]["reason"] != "unsure" or doubts[n])]
+        if picture and weak:
+            ctx.emit("whole.see")
+            with ctx.span(0.6, 0.95):
+                m, boxes = seen.find(ctx, film.path, dub.path, tmp, fps, ears[film.path, film.idx].seconds, ears[dub.path, dub.idx].seconds)
+            ctx.emit("whole.seen", status=m.status, tempo=m.tempo, parts=len(m.parts), share=m.share)
+            if m.status == FOUND and boxes:
+                look(ctx, film.path, dub.path, m, None, boxes)
+            for n in weak if m.status == FOUND else []:
+                t = added[n]
+                new, by, dim = along.lead(ears[film.path, film.idx], ears[t.path, t.idx], m, (t.lang or "und") == (film.lang or "und") != "und", ctx.check)
+                status, message = judge(new, SPREAD_SEEN)
+                if by != along.SOUND:
+                    if message is None or message["reason"] != "little":
+                        status, message = UNVERIFIED, {"reason": "picture", "voices": by == along.VOICE}
+                elif status == VERIFIED:
+                    a, b = max(dim, key=lambda x: x[1] - x[0], default=(0.0, 0.0))             # the longest stretch the sound says nothing about
+                    if _silent(new, a, b) > min(HOLE, 0.35 * new.film):
+                        status, message = UNVERIFIED, {"reason": "hole", "from": round(max(0.0, a)), "to": round(min(new.film, b))}
+                ctx.emit("whole.map", track=t.idx, lang=t.lang, via="picture", led=by, status=status, message=message, parts=len(new.parts), tempo=new.tempo, clear=new.clear)
+                if status == VERIFIED or out[n]["status"] == NOT_FOUND or by == along.SOUND:
+                    out[n].update(status=status, message=message, via="picture", map=plain(new))
         ctx.progress(1.0)
         return out
     finally:

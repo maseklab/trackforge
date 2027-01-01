@@ -26,6 +26,11 @@ nebo běží nezvyklou rychlostí –, přečtou se oba filmy samy od začátku 
 z jakých částí se dabing skládá; místo, kde se dvě části potkávají, jde přehrát i posunout. Kde v dabingu nic není, zazní původní znění
 s hlasitostí dabingu a jdou k němu přidat vynucené titulky. Hotový film se ještě jednou změří.
 
+**Podle obrazu** (alfa). Když hudba a ruchy obou souborů nemají nic společného – záznam s jiným mixem, dabing, který o ně přišel –,
+porovná se obraz obou filmů od začátku do konce. Nevadí, že je jeden z nich oříznutý na 4:3, jeho výřez jezdí za dějem, má logo, šum, jiné
+pruhy nebo běží jinou rychlostí. Podle obrazu se pak dohledá zvuk, protože v záznamu může být dřív nebo později než obraz. Když spolu
+souhlasí jen hlasy, výsledek čeká na váš poslech. Trvá to déle: 4K film na malém NASu až hodinu, na rychlém počítači minuty.
+
 **Titulky ze samostatného souboru** (alfa). Titulky stažené k jiné verzi se s filmem srovnají samy: podle titulků, které v něm jsou, nebo
 podle hlasů. Z více souborů se vybere nejlepší. Řádky jde prohledávat a pustit přes film; když se výsledek nepodařilo ověřit, najděte větu,
 kterou poznáte, a stiskněte *Teď*, když ji uslyšíte. Reklamy se vynechají. Seriál dostane titulky ze složky najednou.

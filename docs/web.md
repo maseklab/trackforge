@@ -28,6 +28,12 @@ scene is looked for in the dub. The page shows which parts the dub consists of; 
 Where the dub has nothing, the original sound is heard with the loudness of the dub, and forced captions can be added there. The finished
 film is measured once more.
 
+**By the picture** (alpha). When the music and effects of both files have nothing in common – a recording with another mix, or a dub that
+lost them –, the pictures of both films are compared from the beginning to the end. It does not matter when one of them is cut to 4:3, goes
+after what happens, has a logo, noise, other bars or runs at another speed. Then the sound is looked for along the picture, because a
+recording may have it earlier or later. When only the voices agree, the result waits for your ears. It takes longer: a 4K film on a small
+NAS up to an hour, on a fast computer minutes.
+
 **Subtitles from a separate file** (alpha). Subtitles downloaded for another version are fitted to the film by themselves: by the
 subtitles that are in it, or by the voices. Of several files the best one is taken. The captions can be searched and watched over the film;
 when the result could not be confirmed, find a sentence you will recognise and press *Now* when you hear it. Adverts are left out. A series

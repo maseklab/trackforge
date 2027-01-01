@@ -126,73 +126,75 @@ def _judge(x, levels, most):
     return np.minimum(most, np.log(sum(p * np.exp(np.minimum(60.0, d * x - d * d / 2)) for d, p in levels)))
 
 
-def second_pass(ev, offsets, change=CHANGE):
+def second_pass(ev, offsets, change=CHANGE, outside=None):
     """The best order of the offsets over the whole film: [(from, to, offset)] in coarse values; between two parts the film may
-    have something the dub has not (the offset falls by exactly that much) or the other way round (it rises)."""
+    have something the dub has not (the offset falls by exactly that much) or the other way round (it rises). outside: what it costs that
+    the dub has something else at the beginning or at the end of the film (None = it has not)."""
     offs = sorted(set(round(2 * float(o)) / 2 for o in offsets))
     j = len(offs)
     n = ev.n // TICK
     o = np.array(offs)
-    e = np.stack([ev.of(x, 0, n * TICK) for x in offs])                                     # offset, step
-    t = np.arange(n) * TICK
-    inside = (t[None] + o[:, None] >= -TICK) & (t[None] + o[:, None] <= ev.m)
-    e = np.where(inside, e, -1e6)
-    e, inside = e.T, inside.T
-    opens = inside & ~np.concatenate([np.zeros((1, j), bool), inside[:-1]]) & (e > -1e5)     # the dub may begin later than the film: a free start
-    best = np.full((n + 1, j), -1e9)
-    best[0] = 0.0
-    back = np.full((n + 1, j), -1, np.int16)                                                # −1 = goes on, otherwise the part before
-    gone = np.zeros((n + 1, j), np.int32)                                                   # steps of the film that the dub has not before it
-    first = np.zeros((n + 1, j), bool)
+    e = np.empty((n, j), np.float32)                                                        # step, offset
+    for q, x in enumerate(offs):
+        e[:, q] = ev.of(x, 0, n * TICK)
+    stop = np.minimum(n, np.maximum(1, (ev.m - o) // TICK)).astype(int)                     # the last step of every offset inside of the dub
     # a part before this one: with a lower offset (the dub has something more there) it ended at this place of the film, with a higher
     # one (the film has something more) at this place of the dub. Offsets that are the same in whole steps make one group.
     place, of = np.unique(np.rint(o / TICK).astype(int), return_inverse=True)
     start = np.flatnonzero(np.diff(of, prepend=-1))
     place = place - place[0]
     g = np.arange(len(place))
-    top, whom = np.zeros((n + 1, len(g))), np.zeros((n + 1, len(g)), np.int16)               # the best of every group
-    top[:], whom[0] = -1e9, start
-    top[0] = 0.0
-    seen = np.full((n + int(place[-1]) + 2, len(g)), -1e9)                                   # the best of all the higher ones at a place of the dub
-    whose = np.zeros(seen.shape, np.int16)
+    far = np.diff(place)                                                                    # steps after which a group meets what the next higher one had
+    line, whose = np.full(int(place[-1]), -1e9), np.zeros(int(place[-1]), np.int16)         # what is on its way between them, and which offset it was
+    low_end = place[:-1]
+    back = np.full((n + 1, j), -1, np.int16)                                                # −1 = goes on, −2 = begins here, otherwise the part before
+    best, top, whom = np.zeros(j), np.zeros(len(g)), start.astype(np.int16)                 # of every offset; of every group, and which one it is
+    high, by = np.full(len(g), -1e9), np.zeros(len(g), np.int16)                            # the best of all the higher groups at a place of the dub
+    ended, most, was = np.zeros(j), (-np.inf, 0, 0), np.zeros(j, bool)
     for k in range(1, n + 1):
-        stay = best[k - 1]
-        y = k - 1 + place
-        at = y[:-1] - place[1:]
-        own = np.where(at >= 0, top[np.maximum(at, 0), g[1:]], -1e9)
-        far = seen[y[:-1], g[1:]]
-        seen[y[:-1], g[:-1]] = np.maximum(own, far)
-        whose[y[:-1], g[:-1]] = np.where(own >= far, whom[np.maximum(at, 0), g[1:]], whose[y[:-1], g[1:]])
-        low = np.maximum.accumulate(top[k - 1])
-        i = whom[k - 1, np.maximum.accumulate(np.where(top[k - 1] >= low, g, 0))]
-        high = seen[y, g]
+        t = (k - 1) * TICK + o
+        inside = (t >= -TICK) & (t <= ev.m)
+        if len(far):
+            at = low_end + k % far
+            high[:-1], by[:-1] = line[at], whose[at]
+            own = top[1:] >= high[1:]
+            line[at], whose[at] = np.where(own, top[1:], high[1:]), np.where(own, whom[1:], by[1:])
+        low = np.maximum.accumulate(top)
+        i = whom[np.maximum.accumulate(np.where(top >= low, g, 0))]
         v = np.maximum(low, high)[of] - change
-        i = np.where(high > low, whose[y, g], i)[of]
-        other = v > stay
-        new = np.where(other, v, stay)
-        fresh = opens[k - 1] & (new < 0)
-        other &= ~fresh
-        new = np.where(fresh, 0.0, new) + e[k - 1]
-        best[k] = new
-        back[k] = np.where(other, i, -1)
-        gone[k] = np.where(other, np.maximum(0, place[of[i]] - place[of]), 0)
-        first[k] = fresh
-        top[k] = np.maximum.reduceat(new, start)
-        hit = np.flatnonzero(new >= top[k][of])
-        whom[k, of[hit]] = hit
+        i = np.where(high > low, by, i)[of]
+        other = v > best
+        new = np.where(other, v, best)
+        fresh = inside & ~was & (new < 0)                                                   # the dub may begin later than the film: a free start
+        begin = np.where(fresh, 0.0, new)
+        if outside is not None:
+            late = inside & (begin < -outside)
+            fresh, begin = fresh | late, np.where(late, -outside, begin)
+        best = begin + np.where(inside, e[k - 1], -1e6)
+        back[k] = np.where(fresh, -2, np.where(other, i, -1))
+        top = np.maximum.reduceat(best, start)
+        hit = np.flatnonzero(best >= top[of])
+        whom = np.zeros(len(g), np.int16)
+        whom[of[hit]] = hit
+        was = inside
+        ended = np.where(stop == k, best, ended)
+        if top.max() > most[0]:
+            most = float(top.max()), k, int(np.argmax(best))
     # the end: any part that is inside the dub up to its end or to the end of the film
-    ends = [(best[k, q], k, q) for q in range(j) for k in [int(min(n, max(1, (ev.m - o[q]) // TICK)))]]
+    ends = [(ended[q], int(stop[q]), q) for q in range(j)]
+    if outside is not None:
+        ends.append((most[0] - outside, most[1], most[2]))
     _v, k, q = max(ends)
     out = []
     end = k
     while k > 0:
-        if first[k, q]:
+        i = int(back[k, q])
+        if i == -2:
             out.append((k - 1, end, offs[q]))
             break
-        if back[k, q] >= 0:
+        if i >= 0:
             out.append((k - 1, end, offs[q]))
-            i = int(back[k, q])
-            k = k - 1 - int(gone[k, q])
+            k = k - 1 - max(0, int(place[of[i]] - place[of[q]]))                            # as much of the film the dub has not before it
             q, end = i, k
             continue
         k -= 1

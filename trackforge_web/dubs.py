@@ -960,7 +960,7 @@ def headline(d):
 def _parts_line(s, lang):
     """The same for a film that was compared as a whole."""
     tracks = s["whole"]["tracks"]
-    text = core_texts.map_text(tracks[0]["map"], lang)
+    text = core_texts.map_text(tracks[0]["map"], lang, tracks[0]["via"])
     text = text[0].upper() + text[1:]
     if s.get("stretch"):
         text += ", " + (core_texts.tempo_name(s["candidate"], lang) if s["candidate"] != "nonstandard" else f"×{s['tempo']:.6f}")
@@ -1069,7 +1069,7 @@ def maps_view(d):
     for x in (s.get("whole") or {}).get("tracks") or []:
         m = Map.from_dict(x["map"])
         why = core_texts.map_reason_text(x["message"], lang) if x.get("message") else ""
-        v = {"track": x["track"], "lang": x["lang"], "ok": x["status"] == core_parts.VERIFIED, "used": used, "via": x["via"], "text": core_texts.map_text(x["map"], lang), "why": why,
+        v = {"track": x["track"], "lang": x["lang"], "ok": x["status"] == core_parts.VERIFIED, "used": used, "via": x["via"], "text": core_texts.map_text(x["map"], lang, x["via"]), "why": why,
              "tempo": m.tempo, "parts": [], "pieces": [], "joins": [], "points": []}
         if m.parts:
             film = (d.info or {}).get("duration_good") or m.film

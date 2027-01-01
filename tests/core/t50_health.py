@@ -27,6 +27,13 @@ def sha(p):
         return hashlib.sha256(fh.read()).hexdigest()
 
 
+def mkv(*a):
+    """mkvmerge, mkvpropedit: their code 1 is a warning, not an error."""
+    r = subprocess.run(a, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode > 1:
+        raise RuntimeError(f"{a[0]} {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
+
+
 def make(work):
     """Two minutes: a moving picture, AC-3 5.1, FLAC stereo and AAC, subtitles."""
     p = os.path.join(work, "health.mkv")
@@ -39,7 +46,7 @@ def make(work):
     subprocess.run(ff + ["-map", "0", "-map", "1", "-map", "1", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "veryfast", "-g", "48", "-c:a:0", "ac3", "-ac:a:0", "6", "-b:a:0", "448k",
                          "-c:a:1", "flac", "-ac:a:1", "2", "-c:a:2", "aac", "-ac:a:2", "2", "-c:s", "srt", "-metadata:s:a:0", "language=cze", "-metadata:s:a:1", "language=eng",
                          "-metadata:s:a:2", "language=ger", "-metadata:s:s:0", "language=cze", os.path.join(work, "h_raw.mkv")], check=True, env=env)
-    subprocess.run(["mkvmerge", "-q", "-o", p, os.path.join(work, "h_raw.mkv")], check=True)
+    mkv("mkvmerge", "-q", "-o", p, os.path.join(work, "h_raw.mkv"))
     for x in (srt, os.path.join(work, "h_raw.mkv")):
         os.remove(x)
     return p
@@ -127,8 +134,8 @@ def main():
 
     # --- B
     nopic, nosound, junk = (os.path.join(w, x) for x in ("nopicture.mkv", "nosound.mkv", "junk.mkv"))
-    subprocess.run(["mkvmerge", "-q", "-o", nopic, "--no-video", film], check=True)
-    subprocess.run(["mkvmerge", "-q", "-o", nosound, "--no-audio", film], check=True)
+    mkv("mkvmerge", "-q", "-o", nopic, "--no-video", film)
+    mkv("mkvmerge", "-q", "-o", nosound, "--no-audio", film)
     with open(junk, "wb") as fh:
         fh.write(os.urandom(200000))
     got = {n: health.examine(ctx, p, "read").problem for n, p in (("picture", nopic), ("sound", nosound), ("film", junk), ("file", os.path.join(w, "no.mkv")))}
@@ -145,13 +152,13 @@ def main():
     c.check("B3b a copy Windows did not finish: full size, zeros at the end", q.problem == "incomplete" and q.size == len(whole) and abs(q.short - (len(whole) - at(60))) <= 2 * health.TAIL and [x for x, _ in pieces] == [0] * 5 and
             [n for _, n in pieces[:4]] == [os.path.getsize(x) for x in (film, os.path.join(gap_d, "library.mkv"), os.path.join(clean_d, "junk.mkv"), os.path.join(subs_d, "pgs.mkv"))], (q.short, len(whole) - at(60), pieces))
     times, hole = os.path.join(w, "times.txt"), os.path.join(w, "hole.mkv")                # eight seconds of the first track are not there
-    with open(times, "w", encoding="utf-8") as fh:
-        fh.write("# timestamp format v2\n" + "".join(f"{i * 32 + (8000 if i >= 1500 else 0)}\n" for i in range(3750)))
-    subprocess.run(["mkvmerge", "-q", "-o", hole, "--timestamps", "1:" + times, film], check=True)
+    with open(times, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("# timestamp format v2\n" + "".join(f"{i * 32 + (8000 if i >= 1500 else 0)}\n" for i in range(3800)))          # newer versions of FFmpeg make one frame more than 3750
+    mkv("mkvmerge", "-q", "-o", hole, "--timestamps", "1:" + times, film)
     q, r = health.examine(ctx, hole, "quick"), health.examine(ctx, hole, "read")
     c.check("B3c sound missing inside of a track: the quick check knows how much, reading also where", q.state == "warn" and [(x["idx"], x["lang"], x["s"]) for x in q.thin] == [(1, "cze", 8.0)] and r.state == "warn" and not r.holes and
             [(x["idx"], round(x["a"]), round(x["b"])) for x in r.track_holes] == [(1, 48, 56)] and not r.thin, (q.thin, r.track_holes))
-    subprocess.run(["mkvpropedit", "-q", hole, "--edit", "info", "--set", "title=x"], check=True)
+    mkv("mkvpropedit", "-q", hole, "--edit", "info", "--set", "title=x")
     c.check("B3d a change of the header does not matter", health.missing_end(hole)[0] == 0 and [x["s"] for x in health.examine(ctx, hole, "quick").thin] == [8.0], health.missing_end(hole))
     said = {lang: [x["text"] for f in ("zeros", "cut", "short", "sound", "picture", "nopicture", "nosound", "junk", "explorer", "hole") for x in texts.health_texts(health.examine(ctx, os.path.join(w, f + ".mkv"), "read").to_dict(), lang)]
             for lang in ("cs", "en")}
@@ -193,7 +200,7 @@ def main():
             (n, one, flags(copy), r.done))
     subs = lambda p: [(t["lang_raw"], t["codec"], t["forced"]) for t in probe_tracks(ctx, p)["subs"]]           # noqa: E731
     pgs, bare = os.path.join(subs_d, "pgs.mkv"), os.path.join(w, "bare.mkv")              # the first one has forced Czech captions as text already
-    subprocess.run(["mkvmerge", "-q", "-o", bare, "--subtitle-tracks", ",".join(str(t["mkv_id"]) for t in probe_tracks(ctx, pgs)["subs"] if not t["forced"]), pgs], check=True)
+    mkv("mkvmerge", "-q", "-o", bare, "--subtitle-tracks", ",".join(str(t["mkv_id"]) for t in probe_tracks(ctx, pgs)["subs"] if not t["forced"]), pgs)
     got = {}
     for k, v, src in (("one", "cze", pgs), ("list", ["cze"], pgs), ("all", ["*"], bare), ("have", ["*"], pgs), ("other", ["ger"], pgs)):
         shutil.copy(src, copy)

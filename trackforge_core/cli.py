@@ -315,7 +315,7 @@ def cmd_map(args, ctx):
     out = _base("map")
     out["pair"] = {"good": good.idx, "bad": bad.idx, "lang": good.lang, "lang_bad": bad.lang}
     out["fps"] = {"good": fps[0], "bad": fps[1]} if fps[0] else None
-    out["tracks"] = [{**x, "text": map_text(x["map"], args.lang), "reason_text": map_reason_text(x["message"], args.lang) if x["message"] else ""} for x in found]
+    out["tracks"] = [{**x, "text": map_text(x["map"], args.lang, x["via"]), "reason_text": map_reason_text(x["message"], args.lang) if x["message"] else ""} for x in found]
     out["events"] = ctx.events
     return out
 

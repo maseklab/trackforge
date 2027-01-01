@@ -41,12 +41,13 @@ def video_info(ctx, path):
     return w, h, sar
 
 
-def frames(ctx, path, t, duration):
-    """(times, pictures) of the video from t on, on the timeline of the container. None = cannot be read."""
+def frames(ctx, path, t, duration, size=(WIDTH, HEIGHT), read=(), least=20):
+    """(times, pictures) of the video from t on, on the timeline of the container. None = cannot be read, or fewer than `least` pictures. read: options for
+    the decoder."""
     ctx.check()
     pos = max(0.0, t - file_start(ctx, path))
-    cmd = [ctx.tools.ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-v", "info", "-copyts", "-ss", f"{pos:.3f}", "-t", f"{duration:.3f}", "-i", path,
-           "-map", "0:V:0", "-an", "-sn", "-dn", "-vf", f"scale={WIDTH}:{HEIGHT}:flags=area,format=gray,showinfo", "-fps_mode", "passthrough",
+    cmd = [ctx.tools.ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-v", "info", "-copyts", *read, "-ss", f"{pos:.3f}", "-t", f"{duration:.3f}", "-i", path,
+           "-map", "0:V:0", "-an", "-sn", "-dn", "-vf", f"scale={size[0]}:{size[1]}:flags=area,format=gray,showinfo", "-fps_mode", "passthrough",
            "-f", "rawvideo", "-"]
     try:
         rc, out, err = ctx.run_raw(cmd)
@@ -55,10 +56,10 @@ def frames(ctx, path, t, duration):
     except Exception:
         return None
     times = [float(x) for x in re.findall(rb"\bn:\s*\d+\s.*?\bpts_time:\s*(-?[\d.]+)", err)]
-    n = min(len(times), len(out) // (WIDTH * HEIGHT))
-    if rc != 0 or n < 20:
+    n = min(len(times), len(out) // (size[0] * size[1]))
+    if rc != 0 or n < least:
         return None
-    return np.array(times[:n]), np.frombuffer(out[:n * WIDTH * HEIGHT], dtype=np.uint8).reshape(n, HEIGHT, WIDTH)
+    return np.array(times[:n]), np.frombuffer(out[:n * size[0] * size[1]], dtype=np.uint8).reshape(n, size[1], size[0])
 
 
 def content_box(pictures):

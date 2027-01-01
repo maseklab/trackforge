@@ -225,6 +225,12 @@ def quiet_place(level, t, lo, hi, far=0.06):
     return float(at[int(np.argmin(np.maximum(x, -70) + 3.0 * np.abs(at - t) / far))])
 
 
+def quiet_near(level, m, delay, *places):
+    """The quietest place of the dub (as a time of the film) around the places that are possible."""
+    lo, hi = min(places), max(places)
+    return quiet_place(level, ((lo + hi) / 2 - delay) * m.tempo, (lo - 0.06 - delay) * m.tempo, (hi + 0.06 - delay) * m.tempo, max(0.04, hi - lo)) / m.tempo + delay
+
+
 def find(film, dub, fps=None, same_lang=False, check=None, progress=None):
     """Map of the film (Ear of its track) in the dub (Ear). fps: (film, dub) helps to try the right speed first."""
     step = progress or (lambda _x: None)

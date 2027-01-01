@@ -190,8 +190,9 @@ co se ví o každé přidávané stopě:
 
 `pair` a `fps` jako u `solve` a `tracks[]`, jedna položka na každou přidávanou stopu: `track`, `lang`, `status` (`verified`, `unverified`,
 `not_found`), `message` (`reason`: `little` = z dabingu je míň než polovina filmu, `few_places`, `scatter` = místa jedné části se
-neshodují, `hole` = dlouhý úsek bez jednoznačného místa (`from`, `to`), `unsure` = `places[]`, které musí poslechnout člověk), `via`
-(`direct`, `dub_file`), `text` a `reason_text` podle `--lang` a `map`:
+neshodují, `hole` = dlouhý úsek bez jednoznačného místa (`from`, `to`), `unsure` = `places[]`, které musí poslechnout člověk, `picture` =
+srovnané jen podle obrazu, `voices` říká, jestli spolu aspoň mluví hlasy obou jazyků), `via` (`direct`, `dub_file`, `picture`), `text`
+a `reason_text` podle `--lang` a `map`:
 
 | Pole | Význam |
 |---|---|
@@ -200,6 +201,18 @@ neshodují, `hole` = dlouhý úsek bez jednoznačného místa (`from`, `to`), `u
 | `joins[]` | mezi dvěma částmi: `a` → `b` v kvalitním filmu (víc než 0 = tenhle úsek v dabingu není), `c` → `d` v dabingu (tenhle úsek se vynechá), `early`, `late` (místo leží mezi nimi), `loud` (s zvuku v tomhle rozmezí), `by` = `sound` (zvuk) nebo `picture` (obraz) |
 | `share`, `clear`, `speech` | podíl filmu, který se v dabingu našel; jak jednoznačná je vteřina jeho zvuku a hlasů |
 | `tried[]` | vyzkoušené rychlosti: tempo, podíl oken, skóre |
+
+**Místa střihu** se hledají i v obraze (`trackforge_core.align.cuts`): obraz posune místo na přesný snímek, doplní krátkou scénu, kterou zvuk
+přehlédl, vynechá část, která jen podobně zní, ale ukazuje něco jiného, a najde, kde film v záznamu s reklamami kolem opravdu začíná a končí.
+U části, které obraz potvrdil oba konce, už na `gain` nezáleží.
+
+**Podle obrazu** (od 0.36.0-dev.8). Když zvuk neříká dost (`not_found`, `little`, `few_places`, `scatter`, `hole`) nebo mu obraz odporuje,
+porovná se obraz obou souborů od začátku do konce (`align.sight`, `align.seen`): nejdřív klíčové snímky kvalitního filmu s celým dabingem –
+už podle toho se pozná jiný film –, potom asi deset snímků za vteřinu kvalitního filmu určí posun každé části na pár milisekund a místo
+každého střihu na snímek. Z filmu většího než 1280 × 800 se podruhé čte jen asi čtvrtina: okolí míst střihu a mezi nimi pár vteřin každé
+půl minuty. Nevadí výřez 4:3 ze širokého obrazu ani výřez, který po obrazu jezdí, jiné pruhy, logo, šum a HDR proti SDR. Podél známých částí
+se pak změří zvuk (`align.along`): tisíce slabých míst dohromady ukážou, co žádné jednotlivé neukáže, i to, kde je zvuk dřív nebo později než
+jeho vlastní obraz. Jako `verified` projde jen dabing, který zvuk potvrdil v každém úseku filmu. `--no-picture` to celé vynechá.
 
 Události (`events[]`, pole `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
 `prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (u přidávaných stop

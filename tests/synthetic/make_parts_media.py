@@ -25,7 +25,7 @@ from make_measure_media import SR, effects, ff, n_of, run, speech, write_wav
 
 DUR = 360.0
 FPS = 24000 / 1001
-MEDIA_VERSION = "1"
+MEDIA_VERSION = "2"                          # 2 = other.mkv has a picture of its own (0.36.0-dev.8)
 F = 1 / FPS
 
 
@@ -148,6 +148,7 @@ def main(out):
     make_dub_media.film(p("v_good.mkv"), 0.0, int(DUR * FPS))
     picture(p("v_good.mkv"), p("v_cuts.mkv"), [(a, b, d) if n < 4 else (a, b, d + STEP) for n, (a, b, d) in enumerate(TRUTH)])     # the small step is only in the sound
     picture(p("v_good.mkv"), p("v_pal.mkv"), PAL, rate=25)
+    ff("-i", p("v_pal.mkv"), "-vf", "hflip,vflip,negate", "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", p("v_other.mkv"))
     rng = np.random.default_rng(78)
     full = [(a, a + 2.2, f"řádek {n}") for n, a in enumerate(t + rng.uniform(0, 1.5) for t in np.arange(3.0, DUR - 6, 5.0))]
     put("full.srt", subs.srt(full))
@@ -165,7 +166,7 @@ def main(out):
     run(["mkvmerge", "-q", "-o", p("pal.mkv"), p("v_pal.mkv"), *lang("cze", p("pal_cze.ac3")), *lang("eng", p("pal_eng.ac3"))])
     run(["mkvmerge", "-q", "-o", p("kept.mkv"), p("v_pal.mkv"), *lang("cze", p("kept.ac3")), *lang("eng", p("pal_eng.ac3"))])
     run(["mkvmerge", "-q", "-o", p("steady.mkv"), p("v_good.mkv"), *lang("cze", p("steady_cze.ac3")), *lang("eng", p("steady_eng.ac3"))])
-    run(["mkvmerge", "-q", "-o", p("other.mkv"), p("v_pal.mkv"), *lang("cze", p("other_cze.ac3")), *lang("eng", p("other_eng.ac3"))])
+    run(["mkvmerge", "-q", "-o", p("other.mkv"), p("v_other.mkv"), *lang("cze", p("other_cze.ac3")), *lang("eng", p("other_eng.ac3"))])
     for f in os.listdir(out):
         if f.endswith((".wav", ".ac3", ".eac3", ".sup", ".txt")) or f in ("cuts.srt",) or f.startswith("v_"):
             os.remove(p(f))

@@ -581,6 +581,8 @@ STEPS = {
     "whole.listen": {"cs": "poslouchám oba filmy od začátku do konce", "en": "listening to both films from the beginning to the end"},
     "whole.find": {"cs": "hledám části filmu v dabingu", "en": "looking for the parts of the film in the dub"},
     "whole.look": {"cs": "hledám místa střihu podle obrazu", "en": "looking for the cuts in the picture"},
+    "whole.see": {"cs": "zvuk nestačí, porovnávám obraz obou filmů od začátku do konce",
+                  "en": "the sound is not enough, comparing the pictures of both films from the beginning to the end"},
     "compose.start": {"cs": "skládám dabing podle filmu", "en": "putting the dub together by the film"},
     "compose.pitch": {"cs": "zjišťuji výšku zvuku", "en": "finding out the pitch of the sound"},
     "retime.start": {"cs": "posouvám titulky", "en": "moving the subtitles"},
@@ -684,6 +686,7 @@ MAP_REASONS = {
         "scatter": "jednoznačná místa se rozcházejí, na svém místě je jen {share:.0f} % z nich",
         "hole": "mezi {start} a {end} není jediné jednoznačné místo",
         "unsure": "{n} je potřeba poslechnout, měření tam není jisté",
+        "picture": "dabing je srovnaný podle obrazu, hudba a ruchy obou filmů nemají nic společného{voices} – poslechněte si pár míst",
     },
     "en": {
         "not_found": "this track is not in the good film: it is from another film, or it cannot be compared",
@@ -692,6 +695,7 @@ MAP_REASONS = {
         "scatter": "the clear places do not agree, only {share:.0f} % of them are where they should be",
         "hole": "there is no clear place between {start} and {end}",
         "unsure": "{n} should be listened to, the measurement is not certain there",
+        "picture": "the dub was placed by the picture, music and effects of the films have nothing in common{voices} – listen to a few places",
     },
 }
 _FORMS = {
@@ -732,19 +736,22 @@ def map_reason_text(message, lang="cs"):
     """Why a map is not verified (parts.judge)."""
     m = message or {}
     text = MAP_REASONS[_lang(lang)].get(m.get("reason") or "", m.get("reason") or "")
+    voices = ("" if not m.get("voices") else ", jen postavy mluví ve stejnou dobu" if _lang(lang) == "cs" else ", only the people speak at the same time")
     return text.format(share=(m.get("share") or 0) * 100, clear=m.get("clear", 0), start=clock(m.get("from") or 0), end=clock(m.get("to") or 0),
-                       n=count_text(len(m.get("places") or []), "join", lang))
+                       n=count_text(len(m.get("places") or []), "join", lang), voices=voices)
 
 
-def map_text(m, lang="cs"):
-    """What a map says in one sentence. m: align.Map as data"""
+def map_text(m, lang="cs", via=""):
+    """What a map says in one sentence. m: align.Map as data; via: what led to it (parts.measure)"""
     cs = _lang(lang) == "cs"
     ps = m.get("parts") or []
     if not ps:
         return MAP_REASONS[_lang(lang)]["not_found"]
     ms = f"{ps[0]['delay'] * 1000:+,.0f}".replace(",", " ").replace("-", "−") + " ms"
+    seen = via == "picture"
     if len(ps) == 1:
-        return f"celý dabing na jednom místě, posun {ms}" if cs else f"the whole dub in one place, offset {ms}"
+        return (f"celý dabing na jednom místě{' (podle obrazu)' if seen else ''}, posun {ms}" if cs
+                else f"the whole dub in one place{' (by the picture)' if seen else ''}, offset {ms}")
     missing = sum(max(0.0, j["b"] - j["a"]) for j in m["joins"])
     extra = sum(max(0.0, (j["d"] - j["c"])) / m["tempo"] for j in m["joins"])
     out = [count_text(len(ps), "part", lang)]
@@ -752,7 +759,7 @@ def map_text(m, lang="cs"):
         out.append(f"v dabingu chybí {length_text(missing, lang)} filmu" if cs else f"{length_text(missing, lang)} of the film are not in the dub")
     if extra > 0.35:
         out.append(f"{length_text(extra, lang)} dabingu ve filmu není" if cs else f"{length_text(extra, lang)} of the dub are not in the film")
-    return ("jiný sestřih: " if cs else "another cut: ") + ", ".join(out)
+    return ("jiný sestřih" if cs else "another cut") + ((" (podle obrazu)" if cs else " (by the picture)") if seen else "") + ": " + ", ".join(out)
 
 
 # The dub of a finished film compared with the original next to it (trackforge_core.own, 0.36.0-dev.4)

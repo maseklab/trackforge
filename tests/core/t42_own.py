@@ -94,8 +94,10 @@ def main():
     out = os.path.join(w, "cut_fixed.mkv")
     if os.path.exists(out):
         os.remove(out)
-    r = own.repair(ctx, src["d_cut"], out, [2])
-    c.check("C5 what is not certain is refused, nothing is written", r["status"] == "refused" and r["reason"] == "own_unsure" and not os.path.exists(out), (r["status"], r["reason"]))
+    seen = []
+    r = own.repair(Ctx(on_event=lambda e: seen.append(e["code"])), src["d_cut"], out, [2])
+    c.check("C5 what is not certain is refused, nothing is written; the picture of the same file is not read for nothing", r["status"] == "refused" and r["reason"] == "own_unsure" and not os.path.exists(out)
+            and "whole.find" in seen and not {"whole.look", "whole.see"} & set(seen), (r["status"], r["reason"], sorted(set(seen))))
     c.check("C6 nothing to do", own.repair(ctx, src["d_ok"], out, [])["status"] == "nothing" and not os.path.exists(out))
 
     # --- D

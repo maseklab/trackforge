@@ -10,7 +10,10 @@ where the reels were joined. So both tracks are listened to once from the beginn
   evidence.py  the parts of the film that explain the sound best
   fine.py      milliseconds along the parts and the exact places between them
   mapping.py   all of it together: find() → Map
-  files.py     the same from two films, and the picture where scenes were cut
+  files.py     the tracks of two films, every file read once
+  cuts.py      the picture where exactly a scene was cut, what the dub shows instead of it, and short scenes the sound missed
+  sight.py, seen.py   (0.36.0-dev.8) the map by the picture alone, for two films whose sound has nothing in common
+  along.py     … and where the sound of the dub is along such a map
 
 Nothing here decides whether the result is good enough; the map says how clear everything is.
 """

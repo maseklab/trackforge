@@ -205,7 +205,7 @@ def quick(c, s, gap):
     x = s.api("/api/bench/gap/queue", {"place": film, "in_place": True})
     idle("jobs")
     c.check("G5 or the file itself, when it is asked for", x[1].get("added") == 1 and sorted(os.listdir(away)) == ["Rychlý.mkv", "další"] and os.stat(film).st_mtime_ns != before, (x, os.listdir(away)))
-    moved = os.path.join(s.dir, "Práce", "Rychlý.mkv")
+    moved = os.path.join(os.path.realpath(s.dir), "Práce", "Rychlý.mkv")            # as the application writes it: on Windows never with both slashes
     os.replace(film, moved)
     time.sleep(5.2)                                                  # the list is tidied at most once in five seconds
     s.api("/api/bench")
@@ -239,11 +239,10 @@ def quick(c, s, gap):
     c.check("G10 the window of Windows for a file and for a folder", got == ["D:/Filmy/Vyberte film Filmy (MKV)|*.mkv *.mk3d", "D:/Složka"], got)
     s.open_file(moved)
     w = s.opened(moved)
-    bad, end = s.open_file(moved + "x"), time.time() + 10
-    while time.time() < end and os.path.exists(os.path.join(s.home, "open.json")):
-        time.sleep(0.1)
-    time.sleep(0.3)
-    log = [x["msg"] for x in s.api("/api/logs/history?days=1")[1]["rows"]]
+    bad, end, log = s.open_file(moved + "x"), time.time() + 15, []
+    while time.time() < end and not any("Rychlý.mkvx" in x for x in log):
+        time.sleep(0.2)
+        log = [x["msg"] for x in s.api("/api/logs/history?days=1")[1]["rows"]]
     c.check("G11 a film from the menu of Explorer: the running application gets it, a file that is not there is only in the log", w and w["name"] == "Rychlý.mkv" and bad == 0 and s.opened(moved) and
             not os.path.exists(os.path.join(s.home, "open.json")) and any("Rychlý.mkvx" in x for x in log), (w, bad, log[-3:]))
     if WIN:

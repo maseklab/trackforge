@@ -60,7 +60,7 @@ def _progress():
 
 STEPS = {"dts.merge.phase", "gap.start", "gap.fill", "gap.merge", "gap.check", "prescan.start", "radar.point", "candidate", "verify.result", "picture.start", "repair.start",
          "repair.read", "repair.check", "mux.stretch", "mux.merge", "plan.take", "fallback.encode", "fallback.merge", "finish.step", "work.copy", "upkeep.check",
-         "whole.listen", "whole.find", "whole.look", "compose.start", "compose.pitch", "retime.start", "make.check", "maps.check", "captions.index", "captions.read",
+         "whole.listen", "whole.find", "whole.look", "whole.see", "compose.start", "compose.pitch", "retime.start", "make.check", "maps.check", "captions.index", "captions.read",
          "captions.listen", "captions.fit", "alike.film", "alike.dub", "alike.whole", "quality", "ocr.take", "ocr.read", "ocr.add"}
 
 

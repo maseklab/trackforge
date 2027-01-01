@@ -191,8 +191,9 @@ about every added track:
 
 `pair`, `fps` as in `solve` and `tracks[]`, one for every added track: `track`, `lang`, `status` (`verified`, `unverified`,
 `not_found`), `message` (`reason`: `little` = less than half of the film comes from the dub, `few_places`, `scatter` = the places of a
-part do not agree, `hole` = a long stretch without a clear place (`from`, `to`), `unsure` = `places[]` to be heard by a person), `via`
-(`direct`, `dub_file`), `text` and `reason_text` in `--lang` and `map`:
+part do not agree, `hole` = a long stretch without a clear place (`from`, `to`), `unsure` = `places[]` to be heard by a person, `picture` =
+placed by the picture only, `voices` says whether at least the voices of both languages speak at the same time), `via` (`direct`,
+`dub_file`, `picture`), `text` and `reason_text` in `--lang` and `map`:
 
 | Field | Meaning |
 |---|---|
@@ -201,6 +202,19 @@ part do not agree, `hole` = a long stretch without a clear place (`from`, `to`),
 | `joins[]` | between two parts: `a` → `b` in the good film (more than 0 = the dub does not have this stretch), `c` → `d` in the dub (this stretch is left out), `early`, `late` (the place lies between them), `loud` (s of sound in this range), `by` = `sound` or `picture` |
 | `share`, `clear`, `speech` | share of the film found in the dub; how clear a second of its sound and of its voices is |
 | `tried[]` | the speeds that were tried: tempo, share of the windows, score |
+
+**The joins** are looked at in the picture (`trackforge_core.align.cuts`): it moves a join to the exact picture, adds a short scene the sound
+missed, leaves out a part that only sounds alike but shows something else, and finds where the film really begins and ends in a recording
+with adverts around it. `gain` no longer matters for a part with both ends confirmed by the picture.
+
+**By the picture** (since 0.36.0-dev.8). When the sound does not say enough (`not_found`, `little`, `few_places`, `scatter`, `hole`) or the
+picture disagrees with it, the pictures of both files are compared from the beginning to the end (`align.sight`, `align.seen`): first the
+key pictures of the good film with all of the dub – another film is recognised by that already –, then about ten pictures a second of the
+good film give the delay of every part to a few milliseconds and the place of every cut to one picture. Of a film bigger than 1280 × 800
+only about a quarter is read this second time: what is around the joins, and a few seconds every half a minute in between. 4:3 cut out of a
+wide picture, a part that wanders over it, other bars, a logo, noise and HDR against SDR do not matter. Then the sound is measured along
+the known parts (`align.along`): thousands of weak places added up show what no single one does, and where the sound is earlier or later
+than its own picture. Only a dub confirmed by its sound in every stretch of the film is `verified`. `--no-picture` leaves all of it out.
 
 Events (`events[]`, field `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
 `prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (label `added` for

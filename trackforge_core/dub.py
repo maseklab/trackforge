@@ -129,7 +129,7 @@ def with_maps(state, found, pair, status=None):
     tempo, delay = first["tempo"], first["parts"][0]["delay"]
     drift = abs(1.0 - tempo) * pair.duration_dub
     words = {"parts"} if any(len(x["map"]["parts"]) > 1 for x in usable) else set()
-    words |= {"dub_file"} if any(x["via"] == "dub_file" for x in usable) else set()
+    words |= {x["via"] for x in usable} & {"dub_file", "picture"}
     sure = all(x["status"] == parts.VERIFIED for x in usable)
     bad = [x for x in usable if x["status"] != parts.VERIFIED]
     return {"status": status or (sync.STATUS_VERIFIED if sure else sync.STATUS_UNVERIFIED), "tempo": tempo, "delay": delay, "delay_ms": int(round(delay * 1000)),
