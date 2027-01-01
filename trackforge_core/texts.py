@@ -540,6 +540,9 @@ MUX_ERRORS = {
     "no_video": {"cs": "V souboru nejde najít obraz (mkvmerge).", "en": "No video was found in the file (mkvmerge)."},
     "track_map": {"cs": "FFprobe a mkvmerge vidí v souboru jiné stopy, nic se nemění.", "en": "FFprobe and mkvmerge see other tracks in the file, nothing is changed."},
     "read_error": {"cs": "Film se nepodařilo celý přečíst.", "en": "The whole film could not be read."},
+    "compose_failed": {"cs": "Dabing se nepodařilo složit po částech.", "en": "The dub could not be put together from its parts."},
+    "sync_check": {"cs": "Kontrola hotového filmu: dabing není tam, kde má být. Film se nezveřejnil.",
+                   "en": "Check of the finished film: the dub is not where it should be. The film was not given out."},
     "repaired_gone": {"cs": "Opravená zvuková stopa už na disku není. Změřte dvojici znovu.", "en": "The repaired audio track is no longer on the disk. Measure the pair again."},
 }
 
@@ -571,6 +574,18 @@ STEPS = {
     "plan.take": {"cs": "vytahuji vynucené titulky", "en": "taking out the forced captions"},
     "fallback.encode": {"cs": "vyrábím záložní stopu", "en": "making the fallback track"},
     "fallback.merge": {"cs": "vkládám záložní stopu", "en": "adding the fallback track"},
+    "whole.listen": {"cs": "poslouchám oba filmy od začátku do konce", "en": "listening to both films from the beginning to the end"},
+    "whole.find": {"cs": "hledám části filmu v dabingu", "en": "looking for the parts of the film in the dub"},
+    "whole.look": {"cs": "hledám místa střihu podle obrazu", "en": "looking for the cuts in the picture"},
+    "compose.start": {"cs": "skládám dabing podle filmu", "en": "putting the dub together by the film"},
+    "compose.pitch": {"cs": "zjišťuji výšku zvuku", "en": "finding out the pitch of the sound"},
+    "retime.start": {"cs": "posouvám titulky", "en": "moving the subtitles"},
+    "make.check": {"cs": "měřím dabing v hotovém filmu", "en": "measuring the dub in the finished film"},
+    "maps.check": {"cs": "měřím části filmu", "en": "measuring the parts of the film"},
+    "captions.index": {"cs": "čtu časy titulků ve filmu", "en": "reading the times of the subtitles in the film"},
+    "captions.read": {"cs": "vytahuji titulky z filmu (čte se celý)", "en": "taking the subtitles out of the film (all of it is read)"},
+    "captions.listen": {"cs": "poslouchám řeč ve filmu", "en": "listening to the speech in the film"},
+    "captions.fit": {"cs": "srovnávám titulky s filmem", "en": "fitting the subtitles to the film"},
     "listen.audio": {"cs": "poslouchám zvukové stopy", "en": "listening to the audio tracks"},
     "listen.subs": {"cs": "čtu titulky (celý soubor)", "en": "reading the subtitles (the whole file)"},
 }
@@ -621,6 +636,77 @@ def scan_error_text(error, lang="cs"):
         return ("nenačetl se do 2 minut – pomalý nebo přerušený síťový disk, zkuste ho analyzovat znovu" if _lang(lang) == "cs"
                 else "not read within 2 minutes – slow or broken network drive, analyse it again")
     return error
+
+
+# A dub measured over the whole film (trackforge_core.parts, 0.36.0-dev.3)
+MAP_REASONS = {
+    "cs": {
+        "not_found": "tahle stopa v dobrém filmu není: je z jiného filmu, nebo ji nejde porovnat",
+        "little": "z dabingu by bylo jen {share:.0f} % filmu",
+        "few_places": "jen {clear} jednoznačných míst",
+        "scatter": "jednoznačná místa se rozcházejí, na svém místě je jen {share:.0f} % z nich",
+        "hole": "mezi {start} a {end} není jediné jednoznačné místo",
+        "unsure": "{n} je potřeba poslechnout, měření tam není jisté",
+    },
+    "en": {
+        "not_found": "this track is not in the good film: it is from another film, or it cannot be compared",
+        "little": "the dub would cover only {share:.0f} % of the film",
+        "few_places": "only {clear} clear places",
+        "scatter": "the clear places do not agree, only {share:.0f} % of them are where they should be",
+        "hole": "there is no clear place between {start} and {end}",
+        "unsure": "{n} should be listened to, the measurement is not certain there",
+    },
+}
+_FORMS = {
+    "part": {"cs": ("část", "části", "částí"), "en": ("part", "parts", "parts")},
+    "join": {"cs": ("přechod", "přechody", "přechodů"), "en": ("join", "joins", "joins")},
+}
+
+
+def count_text(n, what, lang="cs"):
+    """5 částí, 2 části, 1 část"""
+    f = _FORMS[what][_lang(lang)]
+    return f"{n} {f[0] if n == 1 else f[1] if n < 5 else f[2]}"
+
+
+def clock(t):
+    """Seconds as 1:02:03 or 2:03"""
+    t = int(round(t))
+    return f"{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
+
+
+def length_text(t, lang="cs"):
+    """0,4 s, 12 s, 3 min 20 s"""
+    if t < 10:
+        return f"{t:.1f} s".replace(".", "," if _lang(lang) == "cs" else ".")
+    return f"{t:.0f} s" if t < 90 else f"{int(t) // 60} min {int(t) % 60} s"
+
+
+def map_reason_text(message, lang="cs"):
+    """Why a map is not verified (parts.judge)."""
+    m = message or {}
+    text = MAP_REASONS[_lang(lang)].get(m.get("reason") or "", m.get("reason") or "")
+    return text.format(share=(m.get("share") or 0) * 100, clear=m.get("clear", 0), start=clock(m.get("from") or 0), end=clock(m.get("to") or 0),
+                       n=count_text(len(m.get("places") or []), "join", lang))
+
+
+def map_text(m, lang="cs"):
+    """What a map says in one sentence. m: align.Map as data"""
+    cs = _lang(lang) == "cs"
+    ps = m.get("parts") or []
+    if not ps:
+        return MAP_REASONS[_lang(lang)]["not_found"]
+    ms = f"{ps[0]['delay'] * 1000:+,.0f}".replace(",", " ").replace("-", "−") + " ms"
+    if len(ps) == 1:
+        return f"celý dabing na jednom místě, posun {ms}" if cs else f"the whole dub in one place, offset {ms}"
+    missing = sum(max(0.0, j["b"] - j["a"]) for j in m["joins"])
+    extra = sum(max(0.0, (j["d"] - j["c"])) / m["tempo"] for j in m["joins"])
+    out = [count_text(len(ps), "part", lang)]
+    if missing > 0.35:
+        out.append(f"v dabingu chybí {length_text(missing, lang)} filmu" if cs else f"{length_text(missing, lang)} of the film are not in the dub")
+    if extra > 0.35:
+        out.append(f"{length_text(extra, lang)} dabingu ve filmu není" if cs else f"{length_text(extra, lang)} of the dub are not in the film")
+    return ("jiný sestřih: " if cs else "another cut: ") + ", ".join(out)
 
 
 GAP_METHODS = {
@@ -790,14 +876,52 @@ def finish_texts(done, lang="cs"):
     return out
 
 
+def _composed_texts(x, lang):
+    """One track of the dub that was put together (assemble.audio): [{"text", "warn"}]"""
+    cs, name = lang == "cs", f"[{x['track']}] {x['lang']}"
+    what = []
+    if x["parts"] > 1:
+        what.append(f"složený {'ze' if x['parts'] in (2, 3, 4) else 'z'} {x['parts']} částí" if cs else f"put together from {x['parts']} parts")
+    if x.get("pitch"):
+        what.append(({"resample": "zpomalený i s výškou zvuku", "atempo": "zpomalený, výška zvuku zůstala"} if cs else
+                     {"resample": "slowed down together with the pitch", "atempo": "slowed down, the pitch stayed"})[x["pitch"]])
+    if x.get("filled", 0) >= 0.1:
+        t = length_text(x["filled"], lang)
+        what.append(f"{t} doplněno z originálu" + (f" (hlasitost {x['gain']:+.1f} dB)".replace(".", ",").replace("-", "−") if abs(x.get("gain") or 0) >= 1 else "") if cs
+                    else f"{t} filled from the original" + (f" (volume {x['gain']:+.1f} dB)" if abs(x.get("gain") or 0) >= 1 else ""))
+    if x.get("left_out", 0) >= 0.5:
+        t = length_text(x["left_out"], lang)
+        what.append(f"{t} vynecháno" if cs else f"{t} left out")
+    what.append(("bez ztráty kvality" if x["lossless"] else "nově zakódovaný do AC-3 640 kb/s") if cs else ("without a loss" if x["lossless"] else "encoded as AC-3 640 kb/s"))
+    out = [{"text": (f"dabing {name}: " if cs else f"dub {name}: ") + ", ".join(what), "warn": False}]
+    if x.get("pitch") and not x.get("pitch_sure", True):
+        out.append({"text": f"dabing {name}: výšku zvuku nešlo změřit, poslechněte si ji" if cs else f"dub {name}: the pitch could not be measured, please listen to it", "warn": True})
+    return out
+
+
 def made_texts(r, lang="cs"):
     """The result of dub.make as sentences: [{"text", "warn"}]."""
     lang, out = _lang(lang), []
     cs = lang == "cs"
-    if r.get("sync"):
+    made = r.get("made") or []
+    if r.get("sync") and not any(x["parts"] > 1 for x in made):
         ms = f"{r['delay_ms']:+,d}".replace(",", " ").replace("-", "−")
         tempo = (f", tempo ×{r['tempo']:.6f}") if r.get("stretched") else ""
         out.append({"text": (f"dabing posunutý o {ms} ms" if cs else f"dub moved by {ms} ms") + tempo, "warn": False})
+    for x in made:
+        out += _composed_texts(x, lang)
+    caps = r.get("captions") or {}
+    if caps.get("status") in ("added", "joined"):
+        out.append({"text": f"k místům v původním znění přidané vynucené titulky ({caps['lang']}, {caps['captions']}×)" if cs
+                    else f"forced captions added for the places in the original language ({caps['lang']}, {caps['captions']}×)", "warn": False})
+    elif caps.get("status") == "no_subtitles":
+        out.append({"text": f"místa v původním znění zůstala bez titulků, ve filmu nejsou úplné titulky ({caps['lang']})" if cs
+                    else f"the places in the original language have no captions, the film has no full subtitles ({caps['lang']})", "warn": True})
+    done = r.get("checked") or {}
+    if done.get("places"):
+        ms = f"{done['worst_ms']:.0f}"
+        out.append({"text": f"hotový film změřený na {done['places']} místech, dabing sedí na {ms} ms" if cs
+                    else f"the finished film measured in {done['places']} places, the dub fits within {ms} ms", "warn": False})
     if r.get("trimmed"):
         out.append({"text": f"zvuk zkrácený na délku obrazu, konec o {r['trimmed']} s" if cs else f"sound cut at the end of the picture, by {r['trimmed']} s", "warn": False})
     elif r.get("over", 0) > 1:

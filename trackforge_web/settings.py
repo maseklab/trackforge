@@ -33,11 +33,15 @@ DEFAULTS = {
     "ass_to_srt": True,
     "drop_empty": True,
     "dedup_subs": True,
+    "drop_ads": True,             # adverts of the pages separate subtitles come from
     "take_forced": False,         # captions with the forced flag out of PGS (the whole result is read once more)
     "clean": True,                # title, tags, attachments, pictures
     "measure_slots": 2,           # films measured at once
     "measure_points": 10,
     "auto_measure": True,         # a new pair is measured at once
+    "compare": "auto",            # auto = single places, the whole film when they are not enough | whole | quick
+    "fill": "original",           # where the dub has nothing: original | silence
+    "fill_captions": True,        # forced captions for such places
     "dub_out": "",                # folder of finished films ("" = next to the good film)
     "advanced": False,            # Settings show the advanced options
     "help_open": False,           # Settings show all explanations
@@ -45,7 +49,7 @@ DEFAULTS = {
 LIMITS = {"slots": (1, 4), "check_threads": (1, 8), "gap_min_ms": (500, 60000), "measure_slots": (1, 4), "measure_points": (5, 25)}
 THEMES = ("dark", "light", "oled", "graphite", "contrast")            # web/themes, the same as in HB Cluster
 CHOICES = {"lang": texts.LANGS, "theme": THEMES, "names": ("keep", "drop", "distinct"), "default_flag": ("none", "source", "first"),
-           "fallback": ("", *FALLBACKS)}
+           "fallback": ("", *FALLBACKS), "compare": ("auto", "whole", "quick"), "fill": ("original", "silence")}
 KINDS = ("gap", "dts", "ac3", "roles", "subs", "clean", "style")       # what the check of the library knows
 LANG = re.compile(r"^(orig|\*|[a-z]{2,3})$")
 

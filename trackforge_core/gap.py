@@ -15,6 +15,7 @@ The module works without numpy – the workers of HB Cluster have none. Only fin
 """
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -114,6 +115,20 @@ def last_packet(ctx, path, idx, duration):
                  "-show_entries", "packet=pts_time").get("packets") or []
     t = [safe_float(x.get("pts_time"), -1.0) for x in p]
     return round(max(t) * 1000) if t and max(t) >= 0 else None
+
+
+def ends(ctx, path, idx, duration):
+    """When a track ends (s): the picture often goes on after it. By its packets in the last minute of the file; when there are none, by
+    what the file says about it."""
+    last = last_packet(ctx, path, idx, duration)
+    if last is not None:
+        return min(duration, last / 1000 + FRAME / 48000)
+    s = next((x for x in _ffprobe(ctx, path, "-show_streams").get("streams", []) if x.get("index") == idx), None) or {}
+    end = safe_float(s.get("duration"), 0.0)
+    for k, v in (s.get("tags") or {}).items():
+        m = re.match(r"(\d+):(\d+):(\d+(?:\.\d+)?)", str(v)) if k.lower().split("-")[0] == "duration" else None
+        end = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else end
+    return end if 0 < end < duration else duration
 
 
 def starts(ctx, path, only=None):

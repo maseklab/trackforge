@@ -15,9 +15,9 @@ from tfcheck import Checker, args, cli, ensure_measure_media
 # (name, good, dub, extra arguments, expected)
 SOLVE = [
     ("c51", "c51_good", "c51_dub", ["--mode", "envelope"],
-     {"status": "verified", "tempo": 1.0, "delay": -1.234, "tol": 0.002, "signals": ("no_center", "side")}),
+     {"status": "verified", "tempo": 1.0, "delay": -1.234, "tol": 0.002, "signals": ("bands",)}),
     ("sit", "sit_good", "sit_dub", ["--mode", "envelope"],
-     {"status": "verified", "tempo": 1.0, "delay": 0.800, "tol": 0.005, "signals": ("noise",)}),
+     {"status": "verified", "tempo": 1.0, "delay": 0.800, "tol": 0.005, "signals": ("bands",)}),
     ("add_ok", "add_good", "add_ok", ["--add", "1"],
      {"status": "verified", "tempo": 1.0, "delay": -2.0, "tol": 0.002, "roles": ("reference", "added")}),
     ("add_shift", "add_good", "add_shift", ["--add", "1"],
@@ -73,7 +73,7 @@ def run_solve(c, media, n, case, proto):
         ref = by_role.get("reference", {})
         used = [p.get("method", "").split("+")[0] for p in ref.get("points", []) if p.get("counted")]
         share = sum(1 for u in used if u in exp["signals"]) / max(1, len(used))
-        c.check(f"{n}.5 {name}: anchors from {' / '.join(exp['signals'])} (at least half)", share >= 0.5,
+        c.check(f"{n}.5 {name}: anchors from {' / '.join(exp['signals'])} (at least half)", share >= 0.5 and len(used) >= 0.9 * ref.get("total", 1),
                 f"{share:.0%} of {len(used)}: {sorted(set(used))}")
     if "roles" in exp:
         c.check(f"{n}.6 {name}: checks {', '.join(exp['roles'])} all passed",

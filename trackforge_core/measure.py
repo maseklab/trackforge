@@ -23,6 +23,7 @@ MIXES = ("full", "no_center", "side", "auto")
 FEATURES = ("raw", "onset", "anchor")     # raw = classic, onset = envelope of onsets, anchor = measure_anchor
 METHODS = ("resample", "atempo")
 ANCHOR_MIN_PSR = 8.0                      # a place with PSR below it does not count (noise is about 3–5)
+BANDS = "bands"                           # the signal of align.place
 
 
 @dataclass(frozen=True)
@@ -428,17 +429,30 @@ def measure_anchor(ctx, good, bad, model, t_good, window=20.0, pct=None, same_la
         off, psr, r = xcorr_peak(fg[:n], fb[:n], rate, max_lag=max_lag)
         if off is not None:
             variants[name] = {"offset": round(off, 5), "psr": round(psr, 2), "r": round(r, 3)}
+    # all the bands together (0.36.0-dev.3): the best signal by far, and it has never been seen to be wrong where it is clear
+    from .align import place
+    for src in {"full"} | {n for n in mb if n in mg}:
+        if src not in stretched:
+            stretched[src] = mb[src] if abs(1.0 - model.tempo) <= 1e-9 else np.asarray(stretch_by_resample(mb[src].astype(np.float32), model.tempo), dtype=np.float64)
+    n = min(len(mg["full"]), len(stretched["full"]))
+    names = [k for k in ("no_center", "side") if k in mg and k in mb] + ["full"]
+    cross = [("no_center", "full")] if "no_center" in mg and "no_center" not in mb and not same_lang else []
+    got = place.measure({k: v[:n] for k, v in mg.items()}, {k: v[:n] for k, v in stretched.items()}, [(k, k) for k in names] + cross, max_lag=max_lag)
+    if got:
+        variants[BANDS] = {"offset": round(got[0], 5), "psr": round(got[1], 2), "r": 0.0, "pair": got[2]}
     if not variants:
         p.counted, p.note = False, "silence"
         return p
     best = max(variants, key=lambda k: variants[k]["psr"])
+    if variants.get(BANDS, {}).get("psr", 0.0) >= 0.8 * min_psr:
+        best = BANDS
     v = variants[best]
     p.offset, p.psr, p.quality, p.method = v["offset"], v["psr"], v["psr"], best
     p.counted = v["psr"] >= min_psr
     p.note = None if p.counted else "low_psr"
     p.extra = {"r": v["r"], "variants": variants}
     if p.counted:
-        src = "full" if best == "noise" else best
+        src = v["pair"] if v.get("pair") in stretched and v["pair"] in mg else "full" if best in ("noise", BANDS) else best
         w_off, w_r = wave_peak(mg[src], stretched[src], SR_MEASURE, v["offset"])
         p.extra["wave_r"] = round(w_r, 3)
         if w_off is not None:

@@ -103,37 +103,46 @@ def main():
                     return None
                 time.sleep(0.05)
             return None
-        for at in (0.0, 0.1, 0.4, 0.7, 0.9):
-            quick = 0
-            for _ in range(5):
+        def caught(at):
+            """The same, and once more when a quick machine finished between two looks at it; None = it is always quicker."""
+            for _ in range(6):
                 i = run_to(at)
-                if i or not os.path.exists(fixed):
-                    quick = 0
-                    break
-                os.remove(fixed)                               # a quick machine: finished between two looks at it; once more
-                s.scan()
-                quick = act([begun[-1]], "delete")
-            if not i and quick:
-                c.skip(f"B1 stopped at {at:.0%}", "the job is finished before it can be caught there")
-                continue
-            step = s.job(i).get("step") if i else None
-            t = time.time()
-            ok = i and act([i], "cancel") == 1 and s.until(lambda x: not x["jobs"]["RUNNING"], 15)
-            took = time.time() - t
-            if i and status(i) == "COMPLETED" and at >= 0.9:   # the film got its name in the very moment of the stop
-                c.check("B1 stopped too late: the result is complete", os.path.exists(fixed) and set(s.leftovers()) == set(foreign))
+                if i:
+                    return i
+                clear(begun[-1])
+            return None
+
+        def clear(i):
+            if os.path.exists(fixed):
                 os.remove(fixed)
                 s.scan()
-                act([i], "delete")
+            act([i], "delete")
+        for at in (0.0, 0.1, 0.4, 0.7, 0.9):
+            for _ in range(6):
+                i = caught(at)
+                if not i:
+                    break
+                step = s.job(i).get("step")
+                t = time.time()
+                ok = act([i], "cancel") == 1
+                ok = s.until(lambda x: not x["jobs"]["RUNNING"], 15) and ok
+                took = time.time() - t
+                if status(i) != "COMPLETED":
+                    break
+                # the film got its name in the very moment of the stop: then it has to be complete
+                c.check(f"B1 stopped too late at {at:.0%}: the result is complete", os.path.exists(fixed) and set(s.leftovers()) == set(foreign), s.leftovers())
+                clear(i)
+                i = None
+            if not i:
+                c.skip(f"B1 stopped at {at:.0%}", "the job is finished before it can be stopped there")
                 continue
             c.check(f"B1 stopped at {at:.0%} ({step}): in {took:.1f} s, nothing left, no result", ok and status(i) == "CANCELLED" and took < 5 and set(s.leftovers()) == set(foreign)
-                    and not os.path.exists(fixed), (i and s.job(i), s.leftovers()))
-            if i:
-                act([i], "delete")
+                    and not os.path.exists(fixed), (s.job(i), s.leftovers()))
+            act([i], "delete")
         c.check("B2 the film is untouched", sha(big) == before)
 
         # --- C
-        i = run_to(0.2)
+        i = caught(0.2)
         c.check("C1 pause", act([i], "freeze") == 1)
         time.sleep(1.0)
         x = s.job(i)
@@ -153,7 +162,7 @@ def main():
         act([i], "delete")
         # right now: what runs is set aside and goes on by itself, also when no more jobs are taken
         s.scan()
-        i = run_to(0.1)
+        i = caught(0.1)
         s.api("/api/settings", {"values": {"intake": False}})
         two = s.api("/api/library/queue", {"films": [s.film("a.mkv")["id"], s.film("b.mkv")["id"]]})[1]["jobs"]
         act([two[1]], "pause")
@@ -176,7 +185,7 @@ def main():
 
         # --- D
         s.scan()
-        i = run_to(0.3)
+        i = caught(0.3)
         t = time.time()
         code = s.stop()
         took = time.time() - t
@@ -192,7 +201,7 @@ def main():
 
         # --- E
         s.scan()
-        i = run_to(0.55)
+        i = caught(0.55)
         for n in (1, 2, 3):
             kids = runners(s)
             for k in kids:                                 # a power cut ends everything at once
@@ -234,7 +243,7 @@ def main():
         c.check("F3 a result that exists already: an error at once, the existing file stays", status(i) == "ERROR" and s.job(i)["attempts"] == 1 and os.path.getsize(fixed) == 8, s.job(i))
         os.remove(fixed)
         act([i], "delete")
-        i = run_to(0.2)
+        i = caught(0.2)
         with open(big, "ab") as fh:
             fh.write(b"\0" * 10)
         s.until(lambda q: s.job(i)["attempts"] >= 1 or s.job(i)["status"] != "RUNNING", 60)

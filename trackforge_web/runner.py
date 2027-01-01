@@ -13,10 +13,11 @@ import sys
 import threading
 import time
 
-from trackforge_core import Cancelled, Ctx, ToolError, Tools, context
+from trackforge_core import Cancelled, Ctx, ToolError, Tools, captions, context
 from trackforge_core import dub as core_dub
 from trackforge_core import plan as core_plan
 from trackforge_core import look as core_look
+from trackforge_core import parts as core_parts
 from trackforge_core import upkeep
 from trackforge_core.context import part_path
 from trackforge_core.dts import merge_file
@@ -57,7 +58,9 @@ def _progress():
 
 
 STEPS = {"dts.merge.phase", "gap.start", "gap.fill", "gap.merge", "gap.check", "prescan.start", "radar.point", "candidate", "verify.result", "picture.start", "repair.start",
-         "repair.read", "repair.check", "mux.stretch", "mux.merge", "plan.take", "fallback.encode", "fallback.merge", "finish.step", "work.copy", "upkeep.check"}
+         "repair.read", "repair.check", "mux.stretch", "mux.merge", "plan.take", "fallback.encode", "fallback.merge", "finish.step", "work.copy", "upkeep.check",
+         "whole.listen", "whole.find", "whole.look", "compose.start", "compose.pitch", "retime.start", "make.check", "maps.check", "captions.index", "captions.read",
+         "captions.listen", "captions.fit"}
 
 
 def _event(ev):
@@ -263,9 +266,16 @@ def study(job, ctx):
     if kind == "hear":
         return hear(job, ctx)
     pair = core_dub.Pair(**job["pair"])
-    if kind == "measure":
+    if kind in ("measure", "whole"):
         shutil.rmtree(job["folder"], ignore_errors=True)
-        return core_dub.measure(ctx, pair, job["ref"], job["add"], job["keep"], folder=job["folder"], points=job.get("points") or 10)
+        return core_dub.measure(ctx, pair, job["ref"], job["add"], job["keep"], folder=job["folder"], points=job.get("points") or 10,
+                                way=core_dub.WHOLE if kind == "whole" else job.get("way") or core_dub.AUTO)
+    if kind == "fit":
+        audio = next((t for t in pair.tracks_good["audio"] if t["idx"] == (job.get("ref") or [None])[0]), None) or next(iter(pair.tracks_good["audio"]), None)
+        return captions.fit_files(ctx, pair.good, pair.duration_good, pair.tracks_good["subs"], job["files"], core_parts.track(pair.good, audio) if audio else None,
+                                  captions.voices_file(job["folder"], audio["idx"]) if audio else None, job["by"])
+    if kind == "verify" and job["sync"].get("parts"):
+        return core_dub.verify_maps(ctx, pair, job["sync"])
     if kind == "verify":
         return core_dub.verify_manual(ctx, pair, job["ref"], job["add"], job["keep"], job["sync"]["tempo"], job["sync"]["delay_ms"])
     out, films = {}, [(core_plan.GOOD, pair.good, pair.tracks_good, pair.duration_good)]
@@ -300,7 +310,8 @@ def make(job, ctx):
         return {**res, "reason": "no_space", "detail": folder}
     mine = part_path(folder, "tf")
     try:
-        r = core_dub.make(ctx, pair, mine, job["plan"], job.get("sync"), Finish(**job["finish"]), job["chapters_good"], job["chapters_dub"], job["trim"])
+        r = core_dub.make(ctx, pair, mine, job["plan"], job.get("sync"), Finish(**job["finish"]), job["chapters_good"], job["chapters_dub"], job["trim"],
+                          fill=job.get("fill") or "original", captions=job.get("captions", True))
         res["dub"] = r
         if r["finish"]["problem"]:
             return {**res, "reason": "check:" + r["finish"]["problem"], "detail": r["finish"]["detail"]}

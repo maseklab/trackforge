@@ -26,6 +26,9 @@ python -m trackforge_core [options] <command> ...
   verify GOOD BAD --tempo T --delay D [--mode classic|envelope] [--rule anchors|legacy]
                 [--add IDX...] [--keep-good IDX...]
                                         verification of a given tempo and delay
+  map GOOD BAD [--add IDX...] [--no-picture] [--no-fps]
+                                        where every part of the film is in the dub: another cut, another speed, small steps
+                                        (reads both files from the beginning to the end)
   dts scan PATH... [--report DIR] [--all]   DTS cores: how many files, how big, how much space is saved
   dts verify PATH...                    DTS cores: full proof and the control track for a shifted core (reads whole files)
   dts merge PATH... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
@@ -36,7 +39,7 @@ python -m trackforge_core [options] <command> ...
   tools status                          is the tool set of this version on the disk? (never connects anywhere)
   tools install [--file ARCHIVE]        download the tool set (or take it from a file), check it and switch to it
 
-solve / verify:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe index), otherwise chosen automatically
+solve / verify / map:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe index), otherwise chosen automatically
                  --rule                         anchors (default) or legacy (8 windows of 40 s as up to 0.35.0-dev.2)
                  --add IDX...                   tracks of BAD that will be added: each is checked against GOOD
                  --keep-good IDX...             tracks kept from GOOD (a track of the same language is checked
@@ -172,6 +175,21 @@ about every added track:
 | `track` | ffprobe index of the checked track of the dub file |
 | `points[]` | `pct`, `t_good`, `window`, `offset` (difference from the model in seconds or `null`), `quality`, `psr`, `method` (measured signal: `no_center`, `side`, `full`, `noise`, `…+wave` = refined by the waveform), `counted`, `note` (`low_psr`, `read_error`, `silence`, `before_start`), `extra` (all signals of the place) |
 
+### `map` (since 0.36.0-dev.3)
+
+`pair`, `fps` as in `solve` and `tracks[]`, one for every added track: `track`, `lang`, `status` (`verified`, `unverified`,
+`not_found`), `message` (`reason`: `little` = less than half of the film comes from the dub, `few_places`, `scatter` = the places of a
+part do not agree, `hole` = a long stretch without a clear place (`from`, `to`), `unsure` = `places[]` to be heard by a person), `via`
+(`direct`, `dub_file`), `text` and `reason_text` in `--lang` and `map`:
+
+| Field | Meaning |
+|---|---|
+| `tempo` | as in `solve`, to about a millionth |
+| `parts[]` | `a`, `b` = from, to in the good film (s), `delay` (`t_good = delay + t_dub / tempo` in this part), `clear` / `points` (clear places of the measured ones), `quality`, `curve[]` (place, difference from `delay` in s, quality), `gain` (short parts only: how much better it explains the sound than its neighbours would; under 45 the place is in `unsure`) |
+| `joins[]` | between two parts: `a` → `b` in the good film (more than 0 = the dub does not have this stretch), `c` → `d` in the dub (this stretch is left out), `early`, `late` (the place lies between them), `loud` (s of sound in this range), `by` = `sound` or `picture` |
+| `share`, `clear`, `speech` | share of the film found in the dub; how clear a second of its sound and of its voices is |
+| `tried[]` | the speeds that were tried: tempo, share of the windows, score |
+
 Events (`events[]`, field `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
 `prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (label `added` for
 added tracks, `corrected` with the offset added, `repaired`), `added.result`, `picture.start`, `repair.start`, `repair.read`,
@@ -298,6 +316,26 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
 - Errors: `mux.MuxError` with `code` `output_is_source`, `no_output`, `stretch_failed`, `no_video`, `replace_failed`; a failed tool raises
   `ToolError`. Events: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
 
+### Two films into one (since 0.36.0-dev.2)
+
+`trackforge_core.dub` does all of it: `Pair.read(ctx, good, dub)`, `measure(ctx, pair, ref, add, keep, folder, way="auto")` and
+`make(ctx, pair, items, state, out, options)`. What `measure` returns is plain data (JSON), so the film can be made later or on
+another day. `way`: `quick` = single places (`solve`), `whole` = the whole films (`map`), `auto` = the places first and the whole films
+only when the places do not confirm the dub.
+
+**A dub of another cut** (since 0.36.0-dev.3, `trackforge_core.compose`, `assemble`). The parts of the map are put one after another
+where they belong; what the dub has on top is left out.
+
+- **Missing scenes** get the original of the good film with the loudness of the dub (`fill="original"`), or silence. Their captions are
+  taken from the full subtitles in the language of the dub as a forced track (`captions=True`).
+- **Without encoding:** AC-3 and E-AC-3 up to 5.1 without Atmos at the speed of the film. Whole frames move (a frame is at most 16 ms from
+  its place) and stay bit by bit as they were; the pieces of the original are encoded in the same format.
+- **Encoded** as AC-3 640 kbit/s: everything else, and every dub with another speed. When the music of the dub has the pitch of the
+  original, the pitch is kept; otherwise it is brought back by resampling.
+- **Subtitles and chapters of the dub file** go along the map, PGS and VobSub too, without OCR.
+- **The finished film is measured again** at 24 places against the original in it; a part over 60 ms off is an error and the film is not
+  made. `state["tracks"]` and the log say what came from where.
+
 ### `gap scan`, `gap fix` and the start of the audio (since 0.35.0-dev.7)
 
 A delay of the container leaves a gap: no packets before the first sound. Plex keeps only the last 5 segments while
@@ -347,6 +385,21 @@ Events: `subs.duplicate`, `subs.unreadable`, `subs.empty`, `subs.full`, `subs.as
 `subs.ass_known`, `subs.ass_converted`, `subs.forced_found`, `subs.forced_try`, `subs.forced_unread`, `subs.forced_reader`,
 `subs.forced_count`, `subs.forced_none`.
 
+### Separate subtitles fitted to a film (since 0.36.0-dev.3)
+
+`trackforge_core.captions.fit_files(ctx, film, duration, tracks, files)` finds out how subtitles made for another version belong into
+the film: a delay (up to 10 minutes), another speed, scenes that are missing or added. SRT, ASS, WebVTT, MicroDVD, MPL2, TMPlayer, PGS and
+VobSub. The captions are compared
+
+1. with the **subtitles in the film**, in any language. Only their times are needed and they are in the index of the file, so a film of
+   80 GB takes a moment;
+2. otherwise with the **voices in the sound** (the whole track is read once).
+
+The result is `verified` only when the captions fit clearly better than the same ones in the opposite order, and when nearly every group of
+them agrees with its place. `captions.quality` then says how good they are: captions that are too short to be read, places without a
+translation, adverts; of several files in one language the best one is used. `captions.by_hand` puts them in place by captions a person
+pointed at, `captions.write` makes the copy that goes into the film. The files themselves are never changed.
+
 ### Cleaning, conventions and tags (since 0.35.0-dev.6)
 
 `trackforge_core.clean` works on one finished file and changes it in place; a remux (removing or reordering tracks) is
@@ -382,6 +435,10 @@ and more; noise is 3–5. Each place compares several signals at 200 values per 
 | `side` | L − R | stereo with stereo content in both files |
 | `full` | all channels | the same language, or nothing else is there |
 | `noise` | energy 1.5–3.9 kHz × spectral flatness: laughter, applause | always |
+
+Since 0.36.0-dev.3 there is one more signal, `bands`: onsets of the energy in 24 bands between 90 and 3800 Hz, each of them made even in
+time and against the others. Music and effects stay visible in the bands the speech does not cover, so a worn mono recording from television
+gives clear places too.
 
 When the waveforms of the winning signal agree (the same recording, r ≥ 0.4, one clear peak), the place is refined
 to a fraction of a millisecond (`…+wave`). When short windows find too few clear places (a mono sitcom with music only
@@ -419,4 +476,22 @@ change. Both tracks are decoded once from the beginning to the end and the offse
 (32 ms) are then left out, or silent ones put in, in quiet places; a jump is changed where it happens. All other frames stay as
 they were. The place of a jump is looked for by the sound waves without the centre channel. Where nothing but speech is heard and
 more than 4 s of it may be on the wrong side, the stretch is in `unsure` and the result is not verified. The finished track is measured over the whole film again: at least 90 % of the places within 40 ms, otherwise it is
-not used. A jump over 1 s is another cut and is not repaired; missing scenes are not filled.
+not used. A jump over 1 s is another cut: since 0.36.0-dev.3 the whole films are then compared.
+
+### Whole films (since 0.36.0-dev.3)
+
+`trackforge_core.align` listens to both tracks once from the beginning to the end and keeps 200 values per second of every band, so a film
+of two hours takes about 1 GB of memory and a few minutes.
+
+1. **Speed.** Windows of 41 s are looked for in the whole dub at the usual speeds, and at every speed between 0.90 and 1.11 when none of
+   them fits.
+2. **Parts.** The offsets that came up are put in order over the whole film: a change of the offset costs something, so a single chance
+   match makes no part. Where the music and the effects say nothing (a scene with nothing but dialogue), it helps that both languages speak
+   at the same time. Stretches that are still unclear are looked at again closely, so a scene of a few seconds is found too.
+3. **Milliseconds.** The offset is measured every 4 s along every part; steps of 15 ms and more become parts of their own, a straight
+   line corrects the speed.
+4. **Cuts.** The place between two parts is found by sound, then by the picture of both films (frame exact), and moved into silence where
+   there is some. When neither says enough, the place is in `unsure` and a person has to hear it.
+
+Another film, or another episode of the same series, shares the music and the laughter at most: it is refused when less than 40 % of the film was
+found and the voices do not agree either.

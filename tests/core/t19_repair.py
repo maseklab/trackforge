@@ -75,7 +75,8 @@ def main():
     ctx.run([ctx.tools.mkvmerge, "-q", "-o", late, "--sync", "2:500", m("d_drift")])
     paths = lambda n: late if n == "d_late" else m(n)   # noqa: E731
     for n, (g, b, via, inside) in enumerate((("g_same", "d_drift", "direct", None), ("g_same", "d_late", "direct", None), ("g_mix", "d_drift", "dub_file", None),
-                                             ("g_same", "d_jumps", "direct", (110, 235)), ("g_mix", "d_jumps", "dub_file", (110, 235)))):
+                                             ("g_same", "d_jumps", "direct", (110, 235)), ("g_mix", "d_jumps", "dub_file", (110, 235)),
+                                             ("g_little", "d_drift", "dub_file", None))):      # the good film says that it drifts, but too little for the repair
         out = os.path.join(outd, f"{g}_{b}")
         rc, r, err = cli("solve", m(g), paths(b), "--add", "2", "--repair", out)
         t = (r.get("added_tracks") or [{}])[0] if r else {}
@@ -106,7 +107,7 @@ def main():
             c.check(f"{tag}: the changes are in quiet places", all(e["level"] < -55 for e in t["edits"]), str(t["edits"]))
         c.check(f"{tag}: nothing else is left in the folder", os.listdir(out) == ["track_2_repaired.mka"], str(os.listdir(out)))
 
-    for n, (b, code) in enumerate((("d_cut", "cut"), ("d_aac", "format")), 5):
+    for n, (b, code) in enumerate((("d_cut", "cut"), ("d_aac", "format")), 6):
         out = os.path.join(outd, b)
         rc, r, err = cli("solve", m("g_same"), m(b), "--add", "2", "--repair", out)
         t = (r.get("added_tracks") or [{}])[0] if r else {}
@@ -152,7 +153,7 @@ def main():
         detail = e.code
     finally:
         repair.plan = real
-    c.check("B7 a track that does not fit when measured again is not used", detail == "check", detail)
+    c.check("B8 a track that does not fit when measured again is not used", detail == "check", detail)
 
     # ------------------------------------------------------------------------- C: the desktop app
     suite = load_suite(os.path.join(REPO, "legacy", "TrackForge.py"), "tf_new")

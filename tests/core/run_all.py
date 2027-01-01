@@ -1,4 +1,5 @@
-"""Runs all tests of the core (t01–t09, t13–t15, t17–t19, t21, t23, t30), of the web application (t25–t29, t31–t33) and the regression of the desktop app on the synthetic set.
+"""Runs all tests of the core (t01–t09, t13–t15, t17–t19, t21, t23, t30, t34–t36, t38), of the web
+application (t25–t29, t31–t33, t37, t39) and the regression of the desktop app on the synthetic set.
 
   python tests/core/run_all.py --work <folder> [--ref legacy_0.35.0-dev.1.py] [--dts-sample sample.dts] [--only t01,t03]
                                 [--tools set|path]
@@ -22,8 +23,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_probe", "t05_dts", "t06_gui_smoke",
-         "t07_measure", "t08_control", "t09_fallback", "t13_toolset", "t14_mux", "t15_clean", "t17_gap", "t18_added", "t19_repair", "t21_subs", "t23_release", "t30_upkeep"]
-WEB = ["t25_server", "t26_queue", "t27_results", "t31_dubs", "t32_repairs", "t33_desktop", "t28_browser", "t29_look"]          # tests/web, the web application
+         "t07_measure", "t08_control", "t09_fallback", "t13_toolset", "t14_mux", "t15_clean", "t17_gap", "t18_added", "t19_repair", "t21_subs", "t23_release", "t30_upkeep",
+         "t34_retime", "t35_align", "t36_parts", "t38_captions"]
+# tests/web, the web application
+WEB = ["t25_server", "t26_queue", "t27_results", "t31_dubs", "t32_repairs", "t33_desktop", "t37_map", "t39_caps", "t28_browser", "t29_look"]
 
 
 def web_missing(test):

@@ -20,6 +20,15 @@ přečte a sám změří, jak k sobě sedí.
 - **Ruční nastavení** – najdete stejný okamžik v obou filmech po snímcích; dva okamžiky daleko od sebe určí i rychlost.
 - **Výsledek** – nový film (výchozí), nebo náhrada původního. Obraz a stopy dobrého filmu se nikdy nepřevádějí.
 
+**Dabing z jiného sestřihu** (alfa). Většina filmů se měří na jednotlivých místech. Když to nestačí – dabing je z televize, z jiné verze
+nebo běží nezvyklou rychlostí –, přečtou se oba filmy samy od začátku do konce a v dabingu se najde každá scéna. Na stránce je vidět,
+z jakých částí se dabing skládá; místo, kde se dvě části potkávají, jde přehrát i posunout. Kde v dabingu nic není, zazní původní znění
+s hlasitostí dabingu a jdou k němu přidat vynucené titulky. Hotový film se ještě jednou změří.
+
+**Titulky ze samostatného souboru** (alfa). Titulky stažené k jiné verzi se s filmem srovnají samy: podle titulků, které v něm jsou, nebo
+podle hlasů. Z více souborů se vybere nejlepší. Řádky jde prohledávat a pustit přes film; když se výsledek nepodařilo ověřit, najděte větu,
+kterou poznáte, a stiskněte *Teď*, když ji uslyšíte. Reklamy se vynechají. Seriál dostane titulky ze složky najednou.
+
 Jazyky, pořadí a názvy stop, záložní AC-3, úklid a složka pro hotové filmy jsou v *Nastavení → Dabing*.
 
 ## Knihovna

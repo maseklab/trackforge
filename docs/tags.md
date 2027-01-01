@@ -31,10 +31,11 @@ ffprobe -v error -show_entries format_tags -of default=nw=1 movie.mkv
   a check.
 - `AUDIO_SYNC_METHOD` is one or more of these words, separated by commas: `dub_file` = checked over the original of the dub's own
   file, because the good film has another mix; `offset` = the dub got an offset of its own; `picture` = the picture said how the
-  two files fit together; `repaired` = frames were put in or left out so that the dub no longer drifts or jumps. Without the tag
-  the dub was measured directly.
+  two files fit together; `repaired` = frames were put in or left out so that the dub no longer drifts or jumps; `parts` = the dub
+  is from another cut and was put together from parts (since 0.36.0-dev.3). Without the tag the dub was measured directly.
 - Subtitles from the second (dub) file get the same status as the audio (they are shifted by the same delay and
-  tempo). External subtitles are always `manual`.
+  tempo). External subtitles are `manual`; since 0.36.0-dev.3 they are `verified` when they were fitted to the film by themselves and
+  confirmed.
 - When a dub or subtitles come from somewhere else, the earlier `AUDIO_SYNC_*` / `SUB_SYNC_*` no longer apply: the new
   status replaces them, and when it cannot be determined (batch in optical mode without a measurement), they are
   removed.

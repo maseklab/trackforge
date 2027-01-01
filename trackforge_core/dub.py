@@ -4,7 +4,7 @@ import os
 import shutil
 from dataclasses import asdict, dataclass
 
-from . import finish, mux, plan, repair, sync, tags
+from . import assemble, captions, finish, mux, parts, plan, repair, sync, tags
 from .added import judge, replaced
 from .measure import Model
 from .mux import TRIM_FROM
@@ -14,6 +14,7 @@ from .verify import reference_check, verify
 STRETCH_FROM = 0.2            # s of drift over the whole film: less is not worth an encoding
 STRETCH_MANUAL = 0.0005       # difference of a tempo set by hand from 1
 MANUAL = "manual"
+AUTO, WHOLE, QUICK = "auto", "whole", "quick"      # how a pair is measured: single places first and the whole film when they are not enough
 
 
 @dataclass
@@ -64,10 +65,24 @@ def _state(sol, ref, kept, added, pair):
             "method": sol.verified_by(), "ref": list(ref), "kept": list(kept), "tracks": list(added), "radar": points, "stretchable": pair.duration_dub > 0}
 
 
-def measure(ctx, pair, ref, add, keep=(), folder=None, mode=None, points=10):
+def measure(ctx, pair, ref, add, keep=(), folder=None, mode=None, points=10, way=AUTO):
     """ref: (idx of the good track, idx of the dub track); add: audio tracks of the dub that go into the film (each is verified),
     keep: audio tracks of the good film that stay. folder: where repaired tracks are written (kept until the film is made).
-    mode None = by the languages of the reference pair."""
+    mode None = by the languages of the reference pair. way: single places (QUICK), the whole film from the beginning to the end
+    (WHOLE), or the places first and the whole film when they do not say that the dub fits (AUTO)."""
+    if way == WHOLE:
+        with ctx.span(0.0, 1.0):
+            return _by_whole(ctx, pair, ref, add, keep, manual(1.0, 0, pair.duration_dub), folder)
+    with ctx.span(0.0, 0.4 if way == AUTO else 1.0):
+        state = _by_places(ctx, pair, ref, add, keep, folder, mode, points)
+    if way == AUTO and state["status"] != sync.STATUS_VERIFIED:
+        with ctx.span(0.4, 1.0):
+            state = _by_whole(ctx, pair, ref, add, keep, state, folder)
+    ctx.progress(1.0)
+    return state
+
+
+def _by_places(ctx, pair, ref, add, keep, folder, mode, points):
     g, b = _of(pair.tracks_good, ref[0]), _of(pair.tracks_dub, ref[1])
     good, bad = sync.track_of(pair.good, g), sync.track_of(pair.dub, b)
     kept = [t for t in pair.tracks_good["audio"] if t["idx"] in keep]
@@ -83,6 +98,85 @@ def measure(ctx, pair, ref, add, keep=(), folder=None, mode=None, points=10):
             repair.repair_added(ctx, sol, good, bad, added, pair.duration_good, pair.duration_dub, folder)
     ctx.progress(1.0)
     return _state(sol, ref, keep, add, pair)
+
+
+def _by_whole(ctx, pair, ref, add, keep, before, folder=None):
+    """Both films from the beginning to the end. before: what the single places said; it stays when the whole film says nothing better."""
+    film = parts.track(pair.good, _of(pair.tracks_good, ref[0]))
+    dub = parts.track(pair.dub, _of(pair.tracks_dub, ref[1]))
+    tracks = [parts.track(pair.dub, t) for t in pair.tracks_dub["audio"] if t["idx"] in add] or [dub]
+    found = parts.measure(ctx, film, dub, tracks, (pair.fps_good, pair.fps_dub), voices=captions.voices_file(folder, ref[0]) if folder else None)
+    return with_maps({**before, "ref": list(ref), "kept": list(keep), "tracks": list(add)}, found, pair)
+
+
+def with_maps(state, found, pair, status=None):
+    """A state that puts the film together by maps. found: as parts.measure returns it. status: given by the caller (a person), otherwise
+    by what the maps say. Without a single map the state stays as it was, with the information what was tried."""
+    whole = {"tracks": found}
+    usable = [x for x in found if x["status"] != parts.NOT_FOUND and x["map"]["parts"]]
+    if len(usable) < len(found) or not found:
+        if not usable:                                   # nothing of the dub is in the film: what single places guessed is worth nothing
+            state = {**state, "status": sync.STATUS_REFUSED_PARTS, "message": {"reason": "whole", "valid": 0, "points": 0}}
+        return {**state, "whole": whole, "parts": False}
+    first = usable[0]["map"]
+    tempo, delay = first["tempo"], first["parts"][0]["delay"]
+    drift = abs(1.0 - tempo) * pair.duration_dub
+    words = {"parts"} if any(len(x["map"]["parts"]) > 1 for x in usable) else set()
+    words |= {"dub_file"} if any(x["via"] == "dub_file" for x in usable) else set()
+    sure = all(x["status"] == parts.VERIFIED for x in usable)
+    bad = [x for x in usable if x["status"] != parts.VERIFIED]
+    return {"status": status or (sync.STATUS_VERIFIED if sure else sync.STATUS_UNVERIFIED), "tempo": tempo, "delay": delay, "delay_ms": int(round(delay * 1000)),
+            "drift": drift, "stretch": drift >= STRETCH_FROM, "candidate": tempo_code(tempo), "relation": "sound",
+            "message": None if sure or status else {"reason": "whole", "tracks": [{"track": x["track"], "lang": x["lang"], **(x["message"] or {})} for x in bad]},
+            "verification": None, "added": [], "method": ",".join(sorted(words)), "ref": state.get("ref"), "kept": state.get("kept") or [],
+            "tracks": state.get("tracks") or [], "radar": [], "stretchable": pair.duration_dub > 0, "whole": whole, "parts": True}
+
+
+def tempo_code(tempo):
+    """The name of a usual speed (sync.STANDARD_TEMPOS), otherwise "nonstandard"."""
+    return next((code for code, t in sync.STANDARD_TEMPOS if abs(tempo / t - 1) < 2e-6), "nonstandard")
+
+
+def edit(pair, state, rows, track=None, tempo=None):
+    """The map of one track (None = of all) changed by a person: rows = [{"a", "b", "delay"}]. Returns the new state. ValueError = such a
+    film cannot be made (parts.edited)."""
+    w = state.get("whole") or {"tracks": []}
+    old = w["tracks"] if state.get("parts") else [
+        {"track": t["idx"], "lang": t["lang_raw"], "status": parts.VERIFIED, "message": None, "via": "user",
+         "map": parts.plain(parts.constant(state["tempo"], state["delay"], pair.duration_good, pair.duration_dub))}
+        for t in pair.tracks_dub["audio"] if t["idx"] in (state.get("tracks") or [])]
+    new = []
+    for x in old:
+        if track is None or x["track"] == track:
+            m = parts.edited(parts.Map.from_dict(x["map"]), rows, tempo)
+            x = {**x, "map": parts.plain(m), "status": parts.VERIFIED, "message": None, "via": "user"}
+        new.append(x)
+    return {**with_maps(state, new, pair, MANUAL), "edited": True, "checked": None}
+
+
+def verify_maps(ctx, pair, state):
+    """Measures the maps of a state at single places (after a change by hand): the numbers stay, "checked" says whether they fit and
+    "places" where."""
+    film = parts.track(pair.good, _of(pair.tracks_good, state["ref"][0]))
+    own = _of(pair.tracks_dub, state["ref"][1])
+    out, ok = [], True
+    maps = assemble.maps_of(state)
+    ctx.emit("maps.check")
+    for n, (idx, m) in enumerate(maps.items()):
+        t = _of(pair.tracks_dub, idx)
+        with ctx.span(n / len(maps), (n + 1) / len(maps)):
+            found, fits = parts.check(ctx, film, parts.track(pair.dub, t), m, t["lang_raw"] == film.lang != "und")
+            dim = [p["part"] for p in fits if p["ok"] is None and m.parts[p["part"]].b - m.parts[p["part"]].a > parts.PLACE + 1]
+            if dim and idx != own["idx"]:                # its own sound says nothing there: the original of the same file
+                more, second = parts.check(ctx, film, parts.track(pair.dub, own), m, own["lang_raw"] == film.lang != "und")
+                fits = [s if p["part"] in dim and s["ok"] is not None else p for p, s in zip(fits, second)]
+                found += [x for x in more if x["part"] in dim]
+        known = [p for p in fits if p["ok"] is not None]
+        long = [p for p in fits if m.parts[p["part"]].b - m.parts[p["part"]].a > parts.PLACE + 1]
+        good = bool(known) and all(p["ok"] for p in known) and len(known) >= 0.8 * len(long)
+        ok = ok and good
+        out.append({"track": idx, "ok": good, "places": found, "parts": fits})
+    return {**state, "checked": ok, "checks": out}
 
 
 def manual(tempo, delay_ms, duration_dub=0.0):
@@ -140,33 +234,55 @@ def sync_status(state, confirmed=True):
     return tags.MANUAL if confirmed else None
 
 
-def make(ctx, pair, out, entries, state=None, options=None, chapters_good=True, chapters_dub=False, trim=True):
+def make(ctx, pair, out, entries, state=None, options=None, chapters_good=True, chapters_dub=False, trim=True, fill=assemble.ORIGINAL, captions=True,
+         check=True):
     """Puts the film together and finishes it (finish.Finish). state None = no second film. out: a name of an unfinished film; the
-    caller gives it its final name. Returns {"finish", "left", "trimmed", …}. Raises mux.MuxError."""
+    caller gives it its final name. fill: what is heard where the dub has nothing, captions: forced captions for such places when the
+    original is heard there. check: the finished film is compared with the dub it was made from. Returns {"finish", "left",
+    "trimmed", …}. Raises mux.MuxError."""
     options = options or finish.Finish()
     source_tags = tags.read(ctx, pair.good)              # before anything is written
     tmp = mux.temp_folder(ctx, "tf_plan_")
     try:
         with ctx.span(0.0, 0.05):
-            items, left = plan.items(ctx, entries, pair.good, pair.dub, tmp)
+            items, left = plan.items(ctx, entries, pair.good, pair.dub, tmp, pair.duration_good, options.ads)
         job = mux.Job(good=pair.good, dub=pair.dub if state else None, out=out, items=items, video_ids=pair.tracks_good.get("mkv_v") or [0],
                       chapters_good=bool(chapters_good), chapters_dub=bool(chapters_dub and state))
-        over = 0.0
+        over, made, moved, caps = 0.0, [], {}, {"status": "none"}
         if state:
             apply(items, state)
             job.tempo, job.delay_ms, job.stretch = state["tempo"], state["delay_ms"], bool(state["stretch"])
-            if any(i.src == mux.DUB for i in items):
+            assemble.remember(ctx, items, state, pair)
+            with ctx.span(0.05, 0.4):
+                made = assemble.audio(ctx, pair, items, state, tmp, fill)
+            moved = assemble.subtitles(ctx, pair, items, state, tmp)
+            if made and captions and fill == assemble.ORIGINAL:
+                caps = assemble.captions(ctx, pair, items, made, tmp)
+            if job.chapters_dub and state.get("parts"):
+                job.chapters_file = assemble.chapters(ctx, pair, state, tmp)
+                job.chapters_dub = job.chapters_file is None
+            direct = [i for i in items if i.src == mux.DUB and not i.path]
+            if any(i.kind == "audio" for i in direct) or direct and not made:
                 over = mux.overhang(pair.duration_good, pair.duration_dub, state["tempo"], state["delay"])
             if trim and over > TRIM_FROM and mux.can_trim([i.track for i in items if i.kind == "audio"]):
                 job.trim_to = pair.duration_good
-        with ctx.span(0.05, 0.7):
-            mux.run(ctx, job)
-        status = sync_status(state)
-        with ctx.span(0.7, 1.0):
+        in_film = []
+        with ctx.span(0.4 if made else 0.05, 0.7):
+            mux.run(ctx, job, in_film)
+        status, checked = sync_status(state), None
+        if state and check and any(i.track.get("map") for i in in_film if i.kind == "audio"):
+            with ctx.span(0.7, 0.75):
+                checked = assemble.check(ctx, out, pair, in_film, state)
+            ctx.emit("make.checked", level="info" if checked["ok"] else "error", **checked)
+            if not checked["ok"]:
+                raise mux.MuxError("sync_check", "; ".join(f"[{t['track']}] " + ", ".join(f"{w['t'] / 60:.1f} min {w['ms']:+.0f} ms" for w in t["wrong"][:4])
+                                                          for t in checked["tracks"] if t["wrong"]) or checked.get("reason", ""))
+        with ctx.span(0.75 if checked else 0.7, 1.0):
             f = finish.run(ctx, out, options, expected_duration=pair.duration_good, expect_audio=any(i.kind == "audio" for i in items), source_tags=source_tags,
                            origins=plan.origins(entries, status, (state or {}).get("method") or ""))
         ctx.progress(1.0)
         return {"finish": f.to_dict(), "left": left, "trimmed": round(over, 1) if job.trim_to else 0, "over": round(over, 1), "stretched": job.stretch,
-                "delay_ms": job.delay_ms, "tempo": job.tempo, "sync": status or "", "tracks": len(items)}
+                "delay_ms": job.delay_ms, "tempo": job.tempo, "sync": status or "", "tracks": len(items), "made": made, "subtitles": moved, "captions": caps,
+                "checked": checked}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

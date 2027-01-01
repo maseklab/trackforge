@@ -88,7 +88,7 @@ def main():
     c.check("C3 no empty text", not [k for d in (en, cs) for k in d if not d[k].strip()])
     every = "".join(code.values()) + "".join(read(p) for p in glob.glob(os.path.join(REPO, "trackforge_web", "*.py")) if not p.endswith("runner.py"))
     want = set(re.findall(r"(?:\bt|TF\.t|tr|say)\(\s*['\"]([a-z][a-z0-9_]+)['\"]\s*[,)]", every))
-    counted = set(re.findall(r"\btn\(\s*'([a-z0-9_]+)'", every))
+    counted = set(re.findall(r"\btr?n\(\s*['\"]([a-z0-9_]+)['\"]", every))
     want = {k for k in want if not WORKERS.match(k)}
     c.check("C4 no text missing", want <= set(en) and all(f"{k}_{n}" in en for k in counted for n in (1, 2, 5)), sorted(want - set(en)) + [k for k in counted if f"{k}_1" not in en])
     quoted = set(re.findall(r"['\"]([a-z][a-z0-9_]+)['\"]", every)) | want

@@ -25,6 +25,9 @@ python -m trackforge_core [volby] <příkaz> ...
   verify DOBRÝ DABING --tempo T --delay D [--mode classic|envelope] [--rule anchors|legacy]
                 [--add IDX...] [--keep-good IDX...]
                                         ověření zadaného tempa a posunu
+  map DOBRÝ DABING [--add IDX...] [--no-picture] [--no-fps]
+                                        kde je v dabingu která část filmu: jiný sestřih, jiná rychlost, drobné skoky
+                                        (čte oba soubory od začátku do konce)
   dts scan CESTA... [--report SLOŽKA] [--all]   jádra DTS: kolik souborů, jak velké, kolik místa se ušetří
   dts verify CESTA...                   jádra DTS: úplný důkaz a kontrolní stopa u posunutého jádra (čte celé soubory)
   dts merge CESTA... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
@@ -35,7 +38,7 @@ python -m trackforge_core [volby] <příkaz> ...
   tools status                          je sada nástrojů této verze na disku? (nikam se nepřipojuje)
   tools install [--file ARCHIV]         stáhne sadu nástrojů (nebo ji vezme ze souboru), ověří ji a přepne na ni
 
-solve / verify:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprobe), jinak se vyberou samy
+solve / verify / map:  --ref-good IDX --ref-bad IDX   referenční stopy (index ffprobe), jinak se vyberou samy
                  --rule                         anchors (výchozí) nebo legacy (8 oken po 40 s jako do 0.35.0-dev.2)
                  --add IDX...                   stopy z DABINGU, které se přidají: každá se ověří proti DOBRÉMU
                  --keep-good IDX...             stopy, které z DOBRÉHO zůstanou (stopa stejného jazyka se ověří
@@ -171,6 +174,21 @@ co se ví o každé přidávané stopě:
 | `track` | index ffprobe kontrolované stopy dabingu |
 | `points[]` | `pct`, `t_good`, `window`, `offset` (odchylka od modelu v sekundách nebo `null`), `quality`, `psr`, `method` (měřený signál: `no_center`, `side`, `full`, `noise`, `…+wave` = zpřesněno průběhem vlny), `counted`, `note` (`low_psr`, `read_error`, `silence`, `before_start`), `extra` (všechny signály místa) |
 
+### `map` (od 0.36.0-dev.3)
+
+`pair` a `fps` jako u `solve` a `tracks[]`, jedna položka na každou přidávanou stopu: `track`, `lang`, `status` (`verified`, `unverified`,
+`not_found`), `message` (`reason`: `little` = z dabingu je míň než polovina filmu, `few_places`, `scatter` = místa jedné části se
+neshodují, `hole` = dlouhý úsek bez jednoznačného místa (`from`, `to`), `unsure` = `places[]`, které musí poslechnout člověk), `via`
+(`direct`, `dub_file`), `text` a `reason_text` podle `--lang` a `map`:
+
+| Pole | Význam |
+|---|---|
+| `tempo` | jako u `solve`, s přesností asi na miliontinu |
+| `parts[]` | `a`, `b` = odkud kam v kvalitním filmu (s), `delay` (v téhle části platí `t_dobrý = delay + t_dabing / tempo`), `clear` / `points` (jednoznačná z měřených míst), `quality`, `curve[]` (místo, odchylka od `delay` v s, jednoznačnost), `gain` (jen krátké části: o kolik líp vysvětluje zvuk než její sousedé; pod 45 je místo v `unsure`) |
+| `joins[]` | mezi dvěma částmi: `a` → `b` v kvalitním filmu (víc než 0 = tenhle úsek v dabingu není), `c` → `d` v dabingu (tenhle úsek se vynechá), `early`, `late` (místo leží mezi nimi), `loud` (s zvuku v tomhle rozmezí), `by` = `sound` (zvuk) nebo `picture` (obraz) |
+| `share`, `clear`, `speech` | podíl filmu, který se v dabingu našel; jak jednoznačná je vteřina jeho zvuku a hlasů |
+| `tried[]` | vyzkoušené rychlosti: tempo, podíl oken, skóre |
+
 Události (`events[]`, pole `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
 `prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (u přidávaných stop
 s popiskem `added`, `corrected` s přičteným posunem, `repaired`), `added.result`, `picture.start`, `repair.start`, `repair.read`,
@@ -295,6 +313,26 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
 - Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`, `replace_failed`; selhání nástroje vyvolá
   `ToolError`. Události: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
 
+### Ze dvou filmů jeden (od 0.36.0-dev.2)
+
+Celou práci udělá `trackforge_core.dub`: `Pair.read(ctx, dobrý, dabing)`, `measure(ctx, pair, ref, add, keep, folder, way="auto")`
+a `make(ctx, pair, items, state, out, options)`. Co vrátí `measure`, jsou obyčejná data (JSON), takže film jde vyrobit později nebo jiný
+den. `way`: `quick` = jednotlivá místa (`solve`), `whole` = celé filmy (`map`), `auto` = nejdřív místa a celé filmy, jen když místa
+dabing nepotvrdí.
+
+**Dabing z jiného sestřihu** (od 0.36.0-dev.3, `trackforge_core.compose`, `assemble`). Části mapy se poskládají za sebe tam, kam patří;
+co má dabing navíc, se vynechá.
+
+- **Chybějící scény** dostanou originál z kvalitního filmu s hlasitostí dabingu (`fill="original"`), nebo ticho. Titulky k nim se vezmou
+  z úplných titulků v jazyce dabingu jako vynucená stopa (`captions=True`).
+- **Bez převodu:** AC-3 a E-AC-3 do 5.1 bez Atmosu v rychlosti filmu. Přesouvají se celé rámce (rámec je nejvýš 16 ms od svého místa)
+  a zůstanou bit po bitu, jak byly; kousky originálu se převedou do stejného formátu.
+- **Převod** do AC-3 640 kb/s: všechno ostatní a každý dabing v jiné rychlosti. Když má hudba v dabingu výšku originálu, výška se
+  zachová; jinak se vrátí převzorkováním.
+- **Titulky a kapitoly ze souboru s dabingem** jdou podle mapy taky, i PGS a VobSub, bez OCR.
+- **Hotový film se změří znovu** na 24 místech proti originálu, který je v něm; část o víc než 60 ms vedle je chyba a film nevznikne.
+  Co odkud je, říká `state["tracks"]` a log.
+
 ### `gap scan`, `gap fix` a začátek zvuku (od 0.35.0-dev.7)
 
 Posun v kontejneru nechá díru: před prvním zvukem nejsou žádné pakety. Plex při převodu (DASH) drží jen posledních
@@ -343,6 +381,21 @@ Události: `subs.duplicate`, `subs.unreadable`, `subs.empty`, `subs.full`, `subs
 `subs.ass_known`, `subs.ass_converted`, `subs.forced_found`, `subs.forced_try`, `subs.forced_unread`, `subs.forced_reader`,
 `subs.forced_count`, `subs.forced_none`.
 
+### Samostatné titulky srovnané s filmem (od 0.36.0-dev.3)
+
+`trackforge_core.captions.fit_files(ctx, film, duration, tracks, files)` zjistí, jak do filmu patří titulky udělané pro jinou verzi:
+posun (do 10 minut), jiná rychlost, scény, které chybějí nebo přebývají. SRT, ASS, WebVTT, MicroDVD, MPL2, TMPlayer, PGS a VobSub.
+Řádky se porovnávají
+
+1. s **titulky, které ve filmu jsou**, v kterémkoli jazyce. Stačí jejich časy a ty jsou v rejstříku souboru, takže i film o 80 GB zabere
+   jen chvilku;
+2. jinak s **hlasy ve zvuku** (celá stopa se jednou přečte).
+
+Výsledek je `verified`, jen když řádky sedí zřetelně líp než tytéž řádky v opačném pořadí a když se skoro každá jejich skupina shodne na
+svém místě. `captions.quality` pak řekne, jak jsou titulky dobré: řádky, které se nedají stihnout přečíst, místa bez překladu, reklamy;
+z více souborů v jednom jazyce se použije nejlepší. `captions.by_hand` je srovná podle řádků, které ukázal člověk, `captions.write` vyrobí
+kopii, která jde do filmu. Samotné soubory se nikdy nemění.
+
 ### Úklid, zvyklosti a tagy (od 0.35.0-dev.6)
 
 `trackforge_core.clean` pracuje s jedním hotovým souborem a mění ho na místě; remux (odebrání nebo přeřazení stop) vzniká
@@ -377,6 +430,9 @@ s jednoznačnou shodou: PSR (špička minus medián lomeno směrodatnou odchylko
 | `side` | L − R | stereo se stereofonním obsahem v obou souborech |
 | `full` | všechny kanály | stejný jazyk, nebo když nic jiného není |
 | `noise` | energie 1,5–3,9 kHz × spektrální plochost: smích, potlesk | vždy |
+
+Od 0.36.0-dev.3 je tu ještě signál `bands`: nástupy energie ve 24 pásmech mezi 90 a 3800 Hz, každé pásmo vyrovnané v čase i proti
+ostatním. Hudba a ruchy zůstanou vidět v pásmech, která řeč nezakrývá, takže jednoznačná místa dá i ohraná mono nahrávka z televize.
 
 Když se průběhy vlny vítězného signálu shodují (stejná nahrávka, r ≥ 0,4, jedna zřetelná špička), místo se zpřesní na
 zlomek milisekundy (`…+wave`). Když krátká okna najdou málo jednoznačných míst (mono sitcom s hudbou jen na začátku
@@ -414,5 +470,21 @@ se jednou dekódují od začátku do konce a posun se změří v úsecích po 16
 (32 ms), nebo se vloží tiché; skok se srovná tam, kde nastal – místo se hledá
 podle zvukových vln bez středového kanálu. Kde je slyšet jen řeč a na špatné straně by mohly být víc než 4 s, je úsek v `unsure`
 a výsledek není ověřený. Všechny ostatní rámce zůstanou, jak byly. Hotová stopa se znovu
-změří po celém filmu: aspoň 90 % míst do 40 ms, jinak se nepoužije. Skok nad 1 s je jiný sestřih a neopravuje se; chybějící
-scény se nedoplňují.
+změří po celém filmu: aspoň 90 % míst do 40 ms, jinak se nepoužije. Skok nad 1 s je jiný sestřih: od 0.36.0-dev.3 se pak porovnají
+celé filmy.
+
+### Celé filmy (od 0.36.0-dev.3)
+
+`trackforge_core.align` si obě stopy jednou poslechne od začátku do konce a z každého pásma si nechá 200 hodnot za sekundu. Dvouhodinový
+film tak zabere asi 1 GB paměti a pár minut.
+
+1. **Rychlost.** Okna po 41 s se hledají v celém dabingu v obvyklých rychlostech, a když nesedí žádná, v každé rychlosti mezi 0,90 a 1,11.
+2. **Části.** Nalezené posuny se seřadí přes celý film: změna posunu něco stojí, takže jedna náhodná shoda část neudělá. Kde hudba a ruchy
+   nic neříkají (scéna jen s dialogem), pomůže to, že v obou jazycích se mluví ve stejnou chvíli. Nejasná místa se prohlédnou ještě jednou
+   zblízka, takže se najde i scéna dlouhá pár vteřin.
+3. **Milisekundy.** Posun se měří každé 4 s po celé části; skoky od 15 ms jsou samostatné části, rovná šikmá čára opraví rychlost.
+4. **Střihy.** Místo mezi dvěma částmi se najde podle zvuku, potom podle obrazu obou filmů (na snímek přesně) a posune se do ticha, když
+   tam nějaké je. Když nestačí ani jedno, je místo v `unsure` a musí si ho poslechnout člověk.
+
+Jiný film nebo jiný díl téhož seriálu má společnou nanejvýš hudbu a smích: když se našlo míň než 40 % filmu a neshodují se ani hlasy,
+odmítne se.

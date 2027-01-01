@@ -3,21 +3,21 @@ flags. The entries are plain dictionaries, so an application can show them, let 
 
 One entry: key, src (GOOD, DUB, EXTERNAL), kind ("audio" | "subs"), t (the track by probe.probe_tracks), include, name, default,
 forced, comment, vi, hi, role (None or what is known about it, see apply_roles), and for some also
-  external {"path", "delay_ms"}    a separate file with one track
+  external {"path", "delay_ms", "fit"}    a separate file with one track; fit: where its captions belong (captions.py)
   virtual  {"of", "n"}             captions with the forced flag, taken out of the picture subtitles of the entry `of`"""
 import os
 import re
 import unicodedata
 from dataclasses import dataclass, field
 
-from . import clean, roles, subs, tags
+from . import captions, clean, roles, subs, tags
 from .context import ToolError
 from .mux import Flags, Item
 from .probe import ffprobe_json, normalize_lang, safe_float, score_audio_track, sort_audio_tracks
 
 GOOD, DUB, EXTERNAL = 0, 1, 2
 DEFAULT_NONE, DEFAULT_SOURCE, DEFAULT_FIRST = "none", "source", "first"
-SUB_CODECS = {".srt": "subrip", ".ass": "ass", ".ssa": "ssa", ".sup": "hdmv_pgs_subtitle", ".idx": "dvd_subtitle"}
+SUB_CODECS = {".srt": "subrip", ".ass": "ass", ".ssa": "ssa", ".sup": "hdmv_pgs_subtitle", ".idx": "dvd_subtitle", ".sub": "subrip", ".vtt": "subrip"}
 EXT_AUDIO = (".ac3", ".eac3", ".ec3", ".dts", ".dtshd", ".thd", ".truehd", ".flac", ".wav", ".mka", ".aac", ".m4a", ".mp3", ".opus")
 FLAGS = ("name", "default", "forced", "comment", "vi", "hi")
 LANG_CODES = {"cs", "cz", "cze", "ces", "sk", "slo", "slk", "en", "eng", "de", "ger", "deu", "fr", "fre", "fra", "es", "spa", "it", "ita", "ru", "rus",
@@ -221,8 +221,16 @@ def is_external(path):
     return ext in SUB_CODECS or ext in EXT_AUDIO
 
 
+def is_subtitles(path):
+    return os.path.splitext(path)[1].lower() in SUB_CODECS
+
+
 def external(ctx, path, n):
-    """The entry of a separate file with subtitles or one audio track; n makes its key unique. ToolError when it holds no sound."""
+    """The entry of a separate file with subtitles or one audio track; n makes its key unique. ToolError when it holds no sound (or no
+    captions)."""
+    pictures = os.path.splitext(path)[0] + ".idx"
+    if path.lower().endswith(".sub") and os.path.exists(pictures):
+        path = pictures                              # the two files of a VobSub
     ext, name = os.path.splitext(path)[1].lower(), os.path.basename(path)
     kind, codec, ch, rate = "subs", SUB_CODECS.get(ext), 0, 0
     if codec is None:
@@ -230,6 +238,8 @@ def external(ctx, path, n):
         if s is None:
             raise ToolError(1, f"no audio in {name}")
         kind, codec, ch, rate = "audio", s.get("codec_name", ext[1:]), int(s.get("channels") or 0), int(safe_float(s.get("bit_rate"), 0))
+    elif ext in (".sub", ".vtt") and not captions.texts_of(path):
+        raise ToolError(1, f"no captions in {name}")
     low = plain(name)
     forced, sdh = bool(kind == "subs" and re.search(r"forced|vynucen", low)), bool(kind == "subs" and re.search(r"\bsdh\b|\bcc\b|\bhi\b|neslys", low))
     t = {"idx": f"x{n}", "mkv_id": 0, "lang_raw": guess_language(name), "codec": codec, "channels": ch, "bit_rate": rate, "title_raw": "", "forced": int(forced),
@@ -253,9 +263,10 @@ def take_forced(ctx, path, track, tmp, name):
     return out if subs.filter_forced(src, out) else None
 
 
-def items(ctx, entries, good, dub, tmp):
-    """mux.Item of every included entry, audio first. Returns (items, left out [key]): a separate file that is gone or captions that
-    cannot be taken out are reported, never silently missing."""
+def items(ctx, entries, good, dub, tmp, duration=0.0, ads=False):
+    """mux.Item of every included entry, audio first. duration: of the film (s), for separate subtitles that are moved; ads: without the
+    adverts of the pages they come from. Returns (items, left out [key]): a separate file that is gone or captions that cannot be taken
+    out are reported, never silently missing."""
     out, left, by_key = [], [], {e["key"]: e for e in entries}
     for kind in ("audio", "subs"):
         for n, e in enumerate(x for x in entries if x["kind"] == kind and x["include"]):
@@ -277,6 +288,11 @@ def items(ctx, entries, good, dub, tmp):
                 if not os.path.exists(path):
                     left.append(e["key"])
                     continue
+                if kind == "subs" and captions.needs_copy(path, e["external"].get("fit"), ads):
+                    path = captions.write(path, e["external"].get("fit"), duration or float("inf"), os.path.join(tmp, f"own_{n}"), ads)[0]
+                    if not path:
+                        left.append(e["key"])
+                        continue
             out.append(Item(e["src"], kind, e["t"], Flags(default=bool(e["default"]), forced=bool(e["forced"]), comment=bool(e["comment"]), vi=bool(e["vi"]),
                                                           hi=bool(e["hi"]), name=e["name"] or ""), path, delay))
     return out, left
@@ -288,8 +304,9 @@ def origins(entries, status, method=""):
     out = []
     for kind in ("audio", "subs"):
         mine = [e for e in inc if e["kind"] == kind]
-        ext, dub = any(e.get("external") for e in mine), any(e["src"] == DUB for e in mine)
-        o = tags.Origin(ext or dub, tags.MANUAL if ext else status if dub else None)
+        own, dub = [e["external"] for e in mine if e.get("external")], any(e["src"] == DUB for e in mine)
+        measured = all((x.get("fit") or {}).get("status") == tags.VERIFIED and not x.get("delay_ms") for x in own)
+        o = tags.Origin(bool(own) or dub, tags.MANUAL if own and not measured else status if dub else tags.VERIFIED if own else None)
         if kind == "audio" and o.status == tags.VERIFIED:
             o.method = method
         out.append(o)

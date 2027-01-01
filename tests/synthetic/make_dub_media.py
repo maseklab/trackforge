@@ -1,8 +1,9 @@
 """Synthetic pairs for checking and repairing an added dub (0.35.0-dev.9) with a KNOWN correct answer.
 
 A "film" of 6 minutes: music and effects (shared), English and Czech speech, moving picture with scenes. The good film
-comes in two sound versions: g_same (the same mix as in the dub file) and g_mix (another mix of the original: the shared
-music and effects are nearly gone, other ones are there instead – only the English speech is common). Every dub file starts
+comes in three sound versions: g_same (the same mix as in the dub file), g_mix (another mix of the original: the shared music and
+effects are gone, other ones are there instead – only the English speech is common) and g_little (the shared ones are there, 25 dB
+under the other ones: enough for the measuring in bands since 0.36.0-dev.3). Every dub file starts
 later by 1.256 s (delay −1.256 s) and has English (0:1) and Czech (0:2, E-AC-3 in d_jumps, AAC in d_aac, else AC-3).
 
   d_ok       Czech in sync                       d_offset   Czech later by 91 ms than its English, all the way
@@ -26,7 +27,7 @@ from make_measure_media import SR, bed, effects, ff, n_of, run, shift, speech, w
 DUR = 360.0
 FPS = 24000 / 1001
 LATER = 1.256
-MEDIA_VERSION = "2"
+MEDIA_VERSION = "3"
 TALK, TALK_JUMP, FAINT = (150.0, 185.0), 160.0, 0.25        # s, s, how loud the music is under the speech in g_faint
 
 
@@ -93,7 +94,7 @@ def main(out):
     other = bed(44, DUR) + 2.0 * effects(45, DUR)
     en, cz = pauses(speech(46, DUR), 43), pauses(speech(47, DUR), 43)
     own_en, own_cz = me + 1.2 * en, 0.9 * me + 1.2 * cz
-    sound = {"g_same": own_en, "g_mix": 0.05 * me + 0.9 * other + 1.6 * en, "en": shift(own_en, LATER),
+    sound = {"g_same": own_en, "g_mix": 0.9 * other + 1.6 * en, "g_little": 0.05 * me + 0.9 * other + 1.6 * en, "en": shift(own_en, LATER),
              "en_wobble": shift(curve(own_en, [(0, 0.04), (60, 0.04), (60, 0.14), (120, 0.14), (120, -0.05), (190, -0.05), (190, 0.10), (270, 0.10),
                                                (270, 0.0), (DUR, 0.0)]), LATER),
              "cz_ok": shift(own_cz, LATER), "cz_offset": shift(own_cz, LATER + 0.091),
@@ -117,7 +118,7 @@ def main(out):
     film(p("v_cut.mkv"), 0.0, n - 12, skip=(n // 2, 12))
     film(p("v_dub.mkv"), LATER, n)
     lead = round((int(round(LATER * FPS)) / FPS - LATER) * 1000)      # whole frames: the picture is moved to the exact offset
-    for name, v, a in (("g_same", "v_good", "g_same"), ("g_mix", "v_good", "g_mix"), ("p_good", "v_bars", "g_same"), ("p_cut", "v_cut", "g_same"),
+    for name, v, a in (("g_same", "v_good", "g_same"), ("g_mix", "v_good", "g_mix"), ("g_little", "v_good", "g_little"), ("p_good", "v_bars", "g_same"), ("p_cut", "v_cut", "g_same"),
                        ("g_talk", "v_good", "g_talk"), ("g_faint", "v_good", "g_faint")):
         run(["mkvmerge", "-q", "-o", p(name + ".mkv"), p(v + ".mkv"), "--language", "0:eng", p(a + ".ac3")])
     for name, e, c in (("d_ok", "en", "cz_ok.ac3"), ("d_offset", "en", "cz_offset.ac3"), ("d_drift", "en", "cz_drift.ac3"),

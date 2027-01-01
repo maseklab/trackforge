@@ -94,6 +94,7 @@ class Job:
     stretch: bool = False         # the dub is re-encoded with another tempo (otherwise only moved, lossless)
     chapters_good: bool = True
     chapters_dub: bool = False
+    chapters_file: str = None     # chapters made by the caller (XML of mkvextract)
     trim_to: float = None         # seconds; the result ends here
     track_order: bool = True      # False = the order mkvmerge gives by itself (file by file)
     dub_always: bool = False      # the dub file is an input even when nothing is taken from it
@@ -286,6 +287,8 @@ def build_command(mkvmerge, job, out, stretched=None):
         token[n] = f"{n_in}:0"
         n_in += 1
 
+    if job.chapters_file:
+        cmd += ["--chapters", job.chapters_file]
     if job.track_order:
         cmd += ["--track-order", ",".join([f"0:{v}" for v in job.video_ids] + [token[n] for n in range(len(items))])]
     return cmd
@@ -339,10 +342,11 @@ def _fill_gaps(ctx, job, stretched, tmp):
     return replace(job, items=items, track_order=True), moved, kept
 
 
-def run(ctx, job):
+def run(ctx, job, made_of=None):
     """Puts the movie together. Returns the path of the result. No audio track begins later than gap.LIMIT_MS (Plex could
     not transcode it), except originals that cannot be filled without a loss. Nothing is left behind after an error or a
-    cancellation, and an older file at the output stays until the new one is complete."""
+    cancellation, and an older file at the output stays until the new one is complete. made_of: a list that gets the items
+    as they are in the film, in its order (with the tracks that were added to the job here)."""
     check_output(job.out, job.good, job.dub, *[i.path for i in job.items if i.path])
     if not job.video_ids:
         raise MuxError("no_video", job.good)
@@ -368,6 +372,8 @@ def run(ctx, job):
                 stretched[n] = (path, 0 if late else delay)
                 ctx.progress(0.7 * k / len(todo))
         job, stretched, kept = _fill_gaps(ctx, job, stretched, tmp)
+        if made_of is not None:
+            made_of[:] = job.items
         ctx.emit("mux.merge", out=job.out)
         ctx.run(build_command(ctx.tools.mkvmerge, job, os.path.join(folder, base + ext), stretched),
                 tick=ctx.watch_output(os.path.join(folder, base + ("-001" if job.trim_to else "") + ext), os.path.getsize(job.good)))

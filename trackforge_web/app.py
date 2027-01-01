@@ -268,7 +268,7 @@ def dubs_action(data: DubsAction):
         return {"ok": bool(added), "added": len(added), "skipped": skipped}
     if data.action == "delete":
         return {"ok": True, "changed": dubs.remove(data.ids)}
-    if data.action not in ("measure", "listen", "verify", "read", "stop"):
+    if data.action not in ("measure", "whole", "listen", "verify", "read", "stop"):
         raise HTTPException(status_code=400, detail="unknown_action")
     return {"ok": True, "changed": dubs.ask(data.ids, data.action)}
 
@@ -297,6 +297,29 @@ def dubs_file(dub_id: int, data: FileData):
     return dubs.detail(dub_id)
 
 
+@app.post("/api/dubs/series/{group_id}/subtitles")
+def dubs_series_subtitles(group_id: int, data: FileData):
+    films, files = _allowed(dubs.add_subtitles, group_id, data.path)
+    return {"ok": True, "films": films, "files": files}
+
+
+@app.get("/api/dubs/{dub_id}/captions")
+def dubs_captions(dub_id: int, key: str):
+    return _allowed(dubs.captions, dub_id, key)
+
+
+class CaptionsData(BaseModel):
+    key: str
+    by: str = "auto"
+    pins: Optional[list] = None
+
+
+@app.post("/api/dubs/{dub_id}/captions")
+def dubs_fit_captions(dub_id: int, data: CaptionsData):
+    _allowed(dubs.fit_captions, dub_id, data.key, data.by, data.pins)
+    return dubs.detail(dub_id)
+
+
 @app.post("/api/dubs/{dub_id}/series")
 def dubs_to_series(dub_id: int):
     return {"ok": True, "changed": _allowed(dubs.apply_to_all, dub_id)}
@@ -321,8 +344,8 @@ def dubs_pictures(dub_id: int, side: str = "good", t: float = 0.0, seconds: floa
 
 @app.get("/api/dubs/{dub_id}/sound")
 def dubs_sound(dub_id: int, t: float = 0.0, seconds: float = 8.0, mode: str = "both", good: Optional[int] = None, dub: Optional[int] = None,
-               tempo: Optional[float] = None, delay_ms: Optional[float] = None):
-    return Response(_sample(listen.sound, dub_id, t, seconds, mode, good, dub, tempo, delay_ms), media_type="audio/wav")
+               tempo: Optional[float] = None, delay_ms: Optional[float] = None, map: str = ""):
+    return Response(_sample(listen.sound, dub_id, t, seconds, mode, good, dub, tempo, delay_ms, map), media_type="audio/wav")
 
 
 # --- jobs -------------------------------------------------------------------------------------------

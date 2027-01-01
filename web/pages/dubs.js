@@ -13,7 +13,7 @@
     const s = TF.dubState(f);
     if (f.state === 'running') return { c: 'hb-chip-run', t: t('st_running') };
     if (f.state === 'reading') return { c: 'hb-chip-accent', t: t(f.work ? 'dst_reading' : 'dst_waits') };
-    if (f.state === 'measuring') return { c: 'hb-chip-accent', t: t(!f.work ? 'dst_waits' : f.why_code === 'listen' ? 'dst_listening' : 'dst_measuring') };
+    if (f.state === 'measuring') return { c: 'hb-chip-accent', t: t(!f.work ? 'dst_waits' : f.why_code === 'listen' ? 'dst_listening' : f.why_code === 'fit' ? 'dst_fitting' : 'dst_measuring') };
     return { ready: { c: 'hb-chip-ok', t: t('dst_ready') }, check: { c: 'hb-chip-warn', t: t('st_check') }, queue: { c: 'hb-chip-accent', t: t('st_queue') }, done: { c: 'hb-chip-ok', t: t('dst_done') },
       error: { c: 'hb-chip-bad', t: t('st_error') } }[s] || { c: '', t: s };
   };
@@ -65,7 +65,7 @@
   };
 
   TF.pages.dubs = {
-    data: () => ({ k: keep, films: [], groups: [], loaded: false, add: '', busy: false }),
+    data: () => ({ k: keep, films: [], groups: [], loaded: false, add: '', busy: false, subsFor: 0 }),
     computed: {
       one() { return Number(this.S.sub) || 0; },
       pills() {
@@ -87,7 +87,7 @@
       picked() { return new Set(this.k.sel); },
       sel() { return this.films.filter(f => this.picked.has(f.id)); },
       selReady() { return this.sel.filter(f => f.state === 'ready').length; },
-      selCheck() { return this.sel.filter(f => TF.dubState(f) === 'check' && ['unverified', 'optical', 'unsure'].includes(f.why_code)).length; },
+      selCheck() { return this.sel.filter(f => TF.dubState(f) === 'check' && ['unverified', 'optical', 'unsure', 'captions'].includes(f.why_code)).length; },
     },
     watch: { 'S.revs.dubs'() { this.load(); }, one(v) { if (!v) this.load(); } },
     mounted() { this.load(); this.timer = setInterval(() => { if (!this.one && this.films.some(f => f.work || ['reading', 'measuring'].includes(f.state))) this.load(); }, 1500); },
@@ -116,6 +116,12 @@
         this.load(); TF.poll();
       },
       del(ids, key) { if (TF.confirmed(key)) this.act(ids, 'delete'); },
+      async subtitles(path) {
+        const g = this.subsFor; this.subsFor = 0;
+        const r = await api(`/api/dubs/series/${g}/subtitles`, { path });
+        if (!r.ok) return toast(t('err_' + (r.data.detail || 'unknown')), 'warn');
+        toast(tn('sub_series', r.data.films, r.data.files)); this.load(); TF.poll();
+      },
       added(r) { this.add = ''; this.k.state = 'all'; this.load(); },
       second(f) { return f.dub_name || t('dub_none'); },
       line(f) { return f.error || (f.job && f.job.reason) || f.text || f.why; },
@@ -138,14 +144,14 @@
   <div v-for="b in blocks" :key="b.g ? b.g.id : 0" class="hb-card" :data-group="b.g ? b.g.id : 0">
     <div v-if="b.g" class="flex items-center gap-2.5 px-3.5 py-3 border-b border-line flex-wrap"><input type="checkbox" class="hb-check" :checked="b.rows.every(f => picked.has(f.id))" @change="pickAll(b.rows)" :aria-label="t('pick_page')"><button type="button" class="flex items-center gap-2 min-w-0 cursor-pointer" @click="k.shut[b.g.id] = !k.shut[b.g.id]" :aria-expanded="!k.shut[b.g.id]"><tf-ico :n="k.shut[b.g.id] ? 'chevron-right' : 'chevron-down'" class="text-mute"></tf-ico><span class="hb-title truncate">{{ b.g.name }}</span></button><span class="hb-chip">{{ tn('episodes', b.rows.length) }}</span>
       <span v-if="b.g.spare.length" class="hb-dev" :data-tip-text="t('dub_spare_tip', b.g.spare.map(x => x.name).slice(0, 12).join(', '))">{{ tn('dub_spare', b.g.spare.length) }}</span>
-      <div class="ml-auto flex gap-2"><button v-if="ready(b.rows).length" type="button" class="hb-btn hb-btn-pri" :disabled="busy" @click="act(ready(b.rows), 'queue')"><tf-ico n="queue-add"></tf-ico>{{ t('dub_queue_ready', ready(b.rows).length) }}</button><tf-sq icon="trash" :label="t('dub_remove_series')" :armed="'grp' + b.g.id" :question="t('dub_q_remove')" class="hb-sq-danger" @click="del(b.rows.map(f => f.id), 'grp' + b.g.id)"></tf-sq></div></div>
+      <div class="ml-auto flex gap-2"><button v-if="ready(b.rows).length" type="button" class="hb-btn hb-btn-pri" :disabled="busy" @click="act(ready(b.rows), 'queue')"><tf-ico n="queue-add"></tf-ico>{{ t('dub_queue_ready', ready(b.rows).length) }}</button><tf-sq icon="doc" :label="t('sub_series_btn')" @click="subsFor = b.g.id" data-series-subs></tf-sq><tf-sq icon="trash" :label="t('dub_remove_series')" :armed="'grp' + b.g.id" :question="t('dub_q_remove')" class="hb-sq-danger" @click="del(b.rows.map(f => f.id), 'grp' + b.g.id)"></tf-sq></div></div>
     <div v-show="!b.g || !k.shut[b.g.id]" class="divide-y divide-line">
       <div v-for="f in b.rows" :key="f.id" class="p-3.5 grid gap-x-4 gap-y-2.5 md:grid-cols-[1.25rem_minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1.1fr)_7.25rem] items-start" :class="picked.has(f.id) ? 'bg-accent-tint/25' : ''" :data-dub="f.id" :data-state="f.state">
         <input type="checkbox" class="hb-check mt-1 hidden md:block" :checked="picked.has(f.id)" :disabled="f.state === 'running'" @change="toggle(f)" :aria-label="t('pick_film', f.name)">
         <div class="min-w-0 flex gap-2.5"><input type="checkbox" class="hb-check mt-1 md:hidden" :checked="picked.has(f.id)" :disabled="f.state === 'running'" @change="toggle(f)" :aria-label="t('pick_film', f.name)"><div class="min-w-0"><button type="button" class="block max-w-full text-left font-bold text-sm text-ink hover:text-accent-text break-words cursor-pointer" @click="open(f)">{{ f.name }}</button><div class="text-xs mt-0.5 flex items-start gap-1.5 min-w-0" :class="f.dub_name ? 'text-soft' : 'text-mute'"><tf-ico v-if="f.dub_name" n="plus" c="w-3 h-3" class="text-accent-text mt-0.5"></tf-ico><span class="break-words min-w-0">{{ second(f) }}</span></div></div></div>
         <tf-dub-tracks :f="f"></tf-dub-tracks>
         <div class="min-w-0 space-y-1.5"><div class="flex flex-wrap gap-1.5"><button v-if="f.job && ['queued', 'running'].includes(f.state)" type="button" class="hb-chip hb-chip-go" :class="chip(f).c" @click="reveal(f.job.id)">{{ chip(f).t }}<tf-ico n="chevron-right" c="w-3 h-3"></tf-ico></button><span v-else class="hb-chip" :class="chip(f).c">{{ chip(f).t }}</span>
-          <span v-if="f.repaired" class="hb-dev is-info" :data-tip-text="t('dub_repaired_tip')">{{ t('dub_repaired') }}</span><span v-if="f.why_code === 'manual'" class="hb-dev is-info">{{ t('dub_manual') }}</span><span v-if="f.in_place" class="hb-dev">{{ t('res_over_s') }}</span></div>
+          <span v-if="f.parts > 1" class="hb-dev is-info" :data-tip-text="t('dub_parts_tip')">{{ tn('dub_parts', f.parts) }}</span><span v-if="f.repaired" class="hb-dev is-info" :data-tip-text="t('dub_repaired_tip')">{{ t('dub_repaired') }}</span><span v-if="f.why_code === 'manual'" class="hb-dev is-info">{{ t('dub_manual') }}</span><span v-if="f.in_place" class="hb-dev">{{ t('res_over_s') }}</span></div>
           <tf-work v-if="f.work" :w="f.work"></tf-work><div v-else class="text-xs leading-snug break-words" :class="f.error || (f.job && f.job.reason) ? 'text-bad-text' : chip(f).c === 'hb-chip-warn' ? 'text-warn-text' : 'text-mute'">{{ line(f) }}</div><div v-if="f.out" class="text-[11px] text-mute font-mono break-all">{{ f.out }}</div></div>
         <div class="flex gap-1.5 justify-end" :class="S.narrow ? 'hb-touch' : ''"><tf-sq v-if="f.state === 'ready'" icon="queue-add" :label="t('act_queue')" class="hb-sq-pri" :disabled="busy" @click="act([f.id], 'queue')" size="w-5 h-5" data-row-queue></tf-sq><tf-sq v-if="f.work || ['reading', 'measuring'].includes(f.state)" icon="stop-sign" :label="t('dub_stop')" class="hb-sq-stop" @click="act([f.id], 'stop')"></tf-sq>
           <tf-sq icon="pencil" :label="t('dub_open')" class="text-accent-text" @click="open(f)" size="w-5 h-5" data-row-open></tf-sq><tf-sq v-if="!['queued', 'running'].includes(f.state)" icon="trash" :label="t('dub_remove')" :armed="'dub' + f.id" :question="t('dub_q_remove')" class="hb-sq-danger" @click="del([f.id], 'dub' + f.id)"></tf-sq></div>
@@ -156,6 +162,7 @@
     <button v-if="selCheck" type="button" class="hb-btn" :class="S.arm === 'force' ? 'hb-btn-warn hb-pulse' : 'hb-btn-sec'" :disabled="busy" @click="TFconfirmed('force') && act(k.sel, 'queue', true)">{{ S.arm === 'force' ? t('dub_q_force') : t('dub_force_n', selCheck) }}</button>
     <tf-sq icon="refresh" :label="t('dub_measure_again')" @click="act(k.sel, 'measure')"></tf-sq><tf-sq icon="trash" :label="t('dub_remove')" armed="seldel" :question="t('dub_q_remove')" class="hb-sq-danger" @click="del(k.sel, 'seldel')"></tf-sq><tf-sq icon="x" :label="t('unselect')" @click="k.sel = []"></tf-sq></div>
   <tf-dub-add v-if="add" :start="add" @close="add = ''" @added="added"></tf-dub-add>
+  <tf-pick-win v-if="subsFor" kind="dir" side="track" :title="t('sub_series_btn')" :hint="t('sub_series_h')" :yes="t('pick_this_dir')" @done="subtitles" @close="subsFor = 0"></tf-pick-win>
 </div>`,
     created() { this.TFconfirmed = TF.confirmed; },
   };

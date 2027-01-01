@@ -21,6 +21,17 @@ TrackForge reads both files and measures by itself how they fit.
 - **By hand** – find the same moment in both films frame by frame; two moments far apart also give the speed.
 - **Result** – a new film (default), or the original replaced. The picture and the tracks of the good film are never encoded.
 
+**A dub of another cut** (alpha). Most films are measured at single places of the film. When that is not enough – the dub comes from
+television, from another version, or runs at an unusual speed – both films are read from the beginning to the end by themselves and every
+scene is looked for in the dub. The page shows which parts the dub consists of; every place where two of them meet can be played and moved.
+Where the dub has nothing, the original sound is heard with the loudness of the dub, and forced captions can be added there. The finished
+film is measured once more.
+
+**Subtitles from a separate file** (alpha). Subtitles downloaded for another version are fitted to the film by themselves: by the
+subtitles that are in it, or by the voices. Of several files the best one is taken. The captions can be searched and watched over the film;
+when the result could not be confirmed, find a sentence you will recognise and press *Now* when you hear it. Adverts are left out. A series
+gets its subtitles from a folder at once.
+
 Languages, order and names of tracks, the AC-3 fallback, the clean-up and the folder for finished films are in *Settings → Dubbing*.
 
 ## Library

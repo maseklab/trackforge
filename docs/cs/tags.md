@@ -30,9 +30,10 @@ ffprobe -v error -show_entries format_tags -of default=nw=1 film.mkv
   „přesto pokračovat“ po nepotvrzeném měření, optický režim v záložce 1, ruční oprava bez kontroly.
 - `AUDIO_SYNC_METHOD` je jedno nebo víc z těchto slov oddělených čárkou: `dub_file` = ověřeno přes originál ze souboru s dabingem,
   protože kvalitní film má jiný mix; `offset` = dabing dostal vlastní posun; `picture` = jak k sobě soubory sedí, řekl obraz;
-  `repaired` = vložené nebo vynechané rámce, aby dabing neplaval a neskákal. Bez tagu se dabing měřil přímo.
+  `repaired` = vložené nebo vynechané rámce, aby dabing neplaval a neskákal; `parts` = dabing je z jiného sestřihu a složil se po
+  částech (od 0.36.0-dev.3). Bez tagu se dabing měřil přímo.
 - Titulky z horšího souboru dostanou stejný stav jako zvuk (posouvají se stejným posunem a tempem).
-  Externí titulky jsou vždy `manual`.
+  Externí titulky jsou `manual`; od 0.36.0-dev.3 jsou `verified`, když se s filmem srovnaly samy a srovnání se potvrdilo.
 - Když do filmu přijde dabing nebo titulky odjinud, dřívější `AUDIO_SYNC_*` / `SUB_SYNC_*` neplatí: nahradí je nový
   stav, a když ho nejde určit (dávka v optickém režimu bez měření), zmizí.
 

@@ -252,8 +252,24 @@ def ensure_gap_media(work):
 def ensure_dub_media(work):
     """Pairs of make_dub_media.py (another mix, an offset, a drift and jumps of the added dub, the picture)."""
     d = os.path.join(work, "dub")
-    if not os.path.exists(os.path.join(d, "d_wobble.mkv")) or _media_version(d) != "2":
+    if not os.path.exists(os.path.join(d, "d_wobble.mkv")) or _media_version(d) != "3":
         subprocess.run([sys.executable, os.path.join(SYNTH, "make_dub_media.py"), d], check=True, env=media_env())
+    return d
+
+
+def ensure_parts_media(work):
+    """Films of make_parts_media.py (a dub of another cut, of another speed, without the end, of another film)."""
+    d = os.path.join(work, "parts")
+    if not os.path.exists(os.path.join(d, "other.mkv")) or _media_version(d) != "1":
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_parts_media.py"), d], check=True, env=media_env())
+    return d
+
+
+def ensure_captions_media(work):
+    """A film with sentences at known times (make_captions_media.py), for separate subtitles."""
+    d = os.path.join(work, "captions")
+    if not os.path.exists(os.path.join(d, "silent.mkv")) or _media_version(d) != "1":
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_captions_media.py"), d], check=True, env=media_env())
     return d
 
 

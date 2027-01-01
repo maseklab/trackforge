@@ -54,8 +54,10 @@
 
   // a few seconds of the result: the picture of the good film and the sound of both
   TF.parts['tf-listen'] = {
-    props: { id: Number, duration: Number, places: { default: () => [] }, tempo: { default: null }, delay: { default: null }, tracks: { default: () => [] } },
-    data: () => ({ at: 0, len: 8, mode: 'both', track: '', busy: false, on: false, src: '', shown: '', err: '' }),
+    props: { id: Number, duration: Number, places: { default: () => [] }, tempo: { default: null }, delay: { default: null }, parts: { default: null }, tracks: { default: () => [] },
+      caps: { default: null }, start: { default: 'both' }, solo: Boolean },          // caps: [[from, to, text]] shown over the picture
+    emits: ['now'],
+    data() { return { at: 0, len: 8, mode: this.solo ? 'good' : this.start, track: '', busy: false, on: false, src: '', shown: '', err: '', said: '' }; },
     computed: { quick() { return [10, 30, 50, 70, 90].map(p => ({ t: Math.round(this.duration * p / 100), l: p + ' %' })); } },
     mounted() { this.at = Math.round(this.duration * 0.3); this.audio = new Audio(); this.audio.onended = () => this.stop(); },
     beforeUnmount() { this.stop(); if (this.src) URL.revokeObjectURL(this.src); },
@@ -69,6 +71,7 @@
         if (this.tempo !== null) s.set('tempo', this.tempo);
         if (this.delay !== null) s.set('delay_ms', this.delay);
         if (this.track !== '') s.set('dub', this.track);
+        if (this.parts) s.set('map', this.parts);
         const [snd, pic] = await Promise.all([fetch(`/api/dubs/${this.id}/sound?${s}`, { credentials: 'same-origin' }).catch(() => null), api(`/api/dubs/${this.id}/pictures?side=good&${q}`)]);
         this.busy = false;
         if (!snd || !snd.ok) { const d = snd ? await snd.json().catch(() => ({})) : {}; this.err = t('err_' + (d.detail || 'no_sample')); return; }
@@ -79,17 +82,24 @@
         this.audio.src = this.src;
         try { await this.audio.play(); } catch (e) { this.err = t('err_no_play'); return; }
         this.on = true;
-        const step = () => { if (!this.on) return; const n = Math.min(frames.length - 1, Math.floor(this.audio.currentTime * fps)); if (n >= 0) this.shown = frames[n]; this.raf = requestAnimationFrame(step); };
+        const began = this.at;
+        const step = () => {
+          if (!this.on) return;
+          const s = this.audio.currentTime, n = Math.min(frames.length - 1, Math.floor(s * fps));
+          if (n >= 0) this.shown = frames[n];
+          if (this.caps) { const c = this.caps.find(c => began + s >= c[0] && began + s < c[1]); this.said = c ? c[2] : ''; this.$emit('now', began + s); }
+          this.raf = requestAnimationFrame(step);
+        };
         step();
       },
     },
     template: `
-<div class="grid md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] gap-4 items-start" data-listen><div class="hb-well aspect-video overflow-hidden flex items-center justify-center"><img v-if="shown" :src="'data:image/jpeg;base64,' + shown" class="w-full h-full object-contain" :alt="t('listen_picture')"><tf-ico v-else n="film" c="w-10 h-10" :w="1.2" class="text-faint"></tf-ico></div>
-  <div class="space-y-3 min-w-0"><div class="flex items-center gap-2 flex-wrap"><button type="button" class="hb-btn" :class="on ? 'hb-btn-sec' : 'hb-btn-pri'" :disabled="busy" @click="on ? stop() : play()" data-play><tf-ico :n="on ? 'pause' : 'play'"></tf-ico>{{ t(busy ? 'listen_wait' : on ? 'listen_stop' : 'listen_play') }}</button><div class="hb-seg"><button v-for="m in ['both', 'dub', 'good']" :key="m" type="button" :class="mode === m ? 'is-on' : ''" @click="mode = m">{{ t('listen_' + m) }}</button></div><select v-model.number="len" class="hb-field" :aria-label="t('listen_len')"><option v-for="n in [5, 8, 15, 20]" :key="n" :value="n">{{ n }} s</option></select>
+<div class="grid md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] gap-4 items-start" data-listen><div class="hb-well aspect-video overflow-hidden flex items-center justify-center relative"><div v-if="said" class="absolute inset-x-2 bottom-2 text-center pointer-events-none"><span class="inline-block bg-deep/80 text-strong text-sm font-bold rounded px-2 py-1 whitespace-pre-line leading-snug">{{ said }}</span></div><img v-if="shown" :src="'data:image/jpeg;base64,' + shown" class="w-full h-full object-contain" :alt="t('listen_picture')"><tf-ico v-else n="film" c="w-10 h-10" :w="1.2" class="text-faint"></tf-ico></div>
+  <div class="space-y-3 min-w-0"><div class="flex items-center gap-2 flex-wrap"><button type="button" class="hb-btn" :class="on ? 'hb-btn-sec' : 'hb-btn-pri'" :disabled="busy" @click="on ? stop() : play()" data-play><tf-ico :n="on ? 'pause' : 'play'"></tf-ico>{{ t(busy ? 'listen_wait' : on ? 'listen_stop' : 'listen_play') }}</button><div v-if="!solo" class="hb-seg"><button v-for="m in ['both', 'dub', 'good']" :key="m" type="button" :class="mode === m ? 'is-on' : ''" @click="mode = m">{{ t('listen_' + m) }}</button></div><select v-model.number="len" class="hb-field" :aria-label="t('listen_len')"><option v-for="n in [5, 8, 15, 20]" :key="n" :value="n">{{ n }} s</option></select>
       <select v-if="tracks.length > 1" v-model="track" class="hb-field max-w-[14rem]" :aria-label="t('listen_track')"><option value="">{{ t('listen_track') }}</option><option v-for="a in tracks" :key="a.idx" :value="a.idx">[{{ a.idx }}] {{ a.lang }} {{ a.label }}</option></select></div>
     <div class="flex items-center gap-3"><input type="range" min="0" :max="Math.max(1, Math.floor(duration) - 1)" step="1" v-model.number="at" class="flex-1 accent-accent-hi" :aria-label="t('listen_at')"><span class="font-mono text-xs text-ink w-16 text-right">{{ clock(at) }}</span></div>
     <div class="flex gap-1.5 flex-wrap"><button v-for="x in quick" :key="x.l" type="button" class="hb-btn hb-btn-sec hb-btn-s" :disabled="busy" @click="go(x.t)">{{ x.l }}</button><button v-for="(x, i) in places" :key="'p' + i" type="button" class="hb-btn hb-btn-s hb-btn-sec !border-warn !text-warn-text" :disabled="busy" @click="go(x.t)" :data-tip-text="x.why">{{ clock(x.t) }}</button></div>
-    <p class="hb-help">{{ t(mode === 'both' ? 'listen_both_h' : 'listen_one_h') }}</p><div v-if="err" class="text-xs text-warn-text">{{ err }}</div></div></div>`,
+    <p class="hb-help">{{ t(caps ? 'caps_listen_h' : mode === 'both' ? 'listen_both_h' : 'listen_one_h') }}</p><div v-if="err" class="text-xs text-warn-text">{{ err }}</div></div></div>`,
   };
 
   // by hand: the same moment in both films gives the delay, two moments far apart also the tempo

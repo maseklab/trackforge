@@ -19,13 +19,13 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from . import gap
-from .added import DRIFTS, JUMPS, OWN_FILE, shape
+from .added import DRIFTS, JUMPS, OWN_FILE, ROLE_OWN, RULE_OWN, shape
 from .context import ToolError
 from .dsp import ENV_STEP_FINE, SR_MEASURE, noise_envelope, onset_envelope, xcorr_peak
 from .measure import ANCHOR_MIN_PSR, Model, Track, channel_mixes, pair_signals, stream_info
 from .mux import TIMELINE_FILTER, temp_folder
 from .probe import get_duration
-from .verify import added_checks, run_check
+from .verify import Check, added_checks, run_check
 
 FRAME_S = gap.FRAME / 48000                  # 32 ms
 RATE = SR_MEASURE // ENV_STEP_FINE           # values of an envelope per second
@@ -546,49 +546,64 @@ def repair_added(ctx, sol, good, bad, added, dur_g, dur_b, folder):
     todo, changed = wanted_tracks(sol), False
     for n, t in enumerate(todo):
         track, same_good = next(a for a in added if a[0].idx == t.track)
-        ref, own = t.base.good, t.where == OWN_FILE
         ctx.emit("repair.start", idx=t.track, lang=t.lang, where=t.where, verdict=t.verdict)
-        tmp = temp_folder(ctx, "tf_repair_")
-        try:
-            if abs(1.0 - sol.tempo) > 1e-6:
-                raise RepairError("tempo")
-            with ctx.span(n / len(todo), (n + 1) / len(todo)):
-                r = repair_track(ctx, ref, track, 0.0 if own else sol.delay, tmp, t.base.is_same_lang(), f"track_{t.track}")
-            path = os.path.join(folder, os.path.basename(r.path))
-            shutil.move(r.path, path)
-            move = sol.delay if own else 0.0
-            delay = int(round(r.delay_ms + move * 1000))
-            for x in r.edits:
-                x["t"] = round(x["t"] + move, 2)                      # in the time of the good film
-            for x in r.unsure:
-                x["from"], x["to"] = round(x["from"] + move, 1), round(x["to"] + move, 1)
-            fixed = Track(path, 0, track.channels, track.lang)
-            checks = [run_check(ctx, Model(1.0, r.delay_ms / 1000), replace(t.base, bad=fixed), dur_b if own else dur_g, get_duration(ctx, path))]
-            for c in added_checks(good, fixed, same_good):
-                if (c.good.path, c.good.idx) != (ref.path, ref.idx):
-                    checks.append(run_check(ctx, Model(1.0, delay / 1000), c, dur_g, get_duration(ctx, path)))
-            for c in checks:
-                c.track = t.track
-                ctx.emit("verify.result", label="repaired", check=c.to_dict())
-            if not checks[0].passed or any(shape(c) not in (None, "fits") for c in checks[1:]):
-                raise RepairError("check", ", ".join(c.reason or "" for c in checks if not c.passed))
-            for c in sol.verification.checks:
-                if c.track == t.track and not c.passed and c.role not in ("reference", "picture"):
-                    c.replaced = True
-            for c in checks[1:]:
-                c.replaced = not c.passed
-            sol.verification.checks += checks
-            t.ok, t.repaired, t.path, t.delay_ms, t.inserted, t.dropped, t.edits, t.share = not r.unsure, True, path, delay, r.inserted, r.dropped, r.edits, r.share
-            t.unsure = r.unsure
-            t.via = "dub_file" if own else "direct"
-            changed = True
-        except (RepairError, gap.GapError) as e:
-            t.repair_error, t.repair_detail = e.code, e.detail
-        except ToolError as e:
-            t.repair_error, t.repair_detail = "tool", str(e)[-300:]
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+        bases = [(t.base, t.where)]
+        if t.where != OWN_FILE and (track.path, track.idx) != (bad.path, bad.idx):      # the good film may say that it drifts, but not where exactly
+            same = (bad.lang or "und") == (track.lang or "und") != "und"
+            bases.append((Check(role=ROLE_OWN, good=bad, bad=track, signal=t.base.signal, rule=RULE_OWN, same_lang=same), OWN_FILE))
+        for k, (base, where) in enumerate(bases):
+            tmp = temp_folder(ctx, "tf_repair_")
+            try:
+                if abs(1.0 - sol.tempo) > 1e-6:
+                    raise RepairError("tempo")
+                with ctx.span((n + k / len(bases)) / len(todo), (n + (k + 1) / len(bases)) / len(todo)):
+                    _repair_one(ctx, sol, t, good, track, same_good, base, where, dur_g, dur_b, folder, tmp)
+                changed = True
+                break
+            except (RepairError, gap.GapError) as e:
+                if k == 0:
+                    t.repair_error, t.repair_detail = e.code, e.detail
+                if e.code not in ("few_places", "hole"):
+                    break
+            except ToolError as e:
+                t.repair_error, t.repair_detail = "tool", str(e)[-300:]
+                break
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
         ctx.emit("repair.result", **t.to_dict())
     if changed and all(t.ok for t in sol.added):
         sol.status, sol.message, sol.verification.passed = "verified", None, True
     return changed
+
+
+def _repair_one(ctx, sol, t, good, track, same_good, base, where, dur_g, dur_b, folder, tmp):
+    """One track repaired against base.good; what was found goes into t (added.AddedTrack)."""
+    ref, own = base.good, where == OWN_FILE
+    r = repair_track(ctx, ref, track, 0.0 if own else sol.delay, tmp, base.is_same_lang(), f"track_{t.track}")
+    path = os.path.join(folder, os.path.basename(r.path))
+    shutil.move(r.path, path)
+    move = sol.delay if own else 0.0
+    delay = int(round(r.delay_ms + move * 1000))
+    for x in r.edits:
+        x["t"] = round(x["t"] + move, 2)                              # in the time of the good film
+    for x in r.unsure:
+        x["from"], x["to"] = round(x["from"] + move, 1), round(x["to"] + move, 1)
+    fixed = Track(path, 0, track.channels, track.lang)
+    checks = [run_check(ctx, Model(1.0, r.delay_ms / 1000), replace(base, bad=fixed), dur_b if own else dur_g, get_duration(ctx, path))]
+    for c in added_checks(good, fixed, same_good):
+        if (c.good.path, c.good.idx) != (ref.path, ref.idx):
+            checks.append(run_check(ctx, Model(1.0, delay / 1000), c, dur_g, get_duration(ctx, path)))
+    for c in checks:
+        c.track = t.track
+        ctx.emit("verify.result", label="repaired", check=c.to_dict())
+    if not checks[0].passed or any(shape(c) not in (None, "fits") for c in checks[1:]):
+        raise RepairError("check", ", ".join(c.reason or "" for c in checks if not c.passed))
+    for c in sol.verification.checks:
+        if c.track == t.track and not c.passed and c.role not in ("reference", "picture"):
+            c.replaced = True
+    for c in checks[1:]:
+        c.replaced = not c.passed
+    sol.verification.checks += checks
+    t.ok, t.repaired, t.path, t.delay_ms, t.inserted, t.dropped, t.edits, t.share = not r.unsure, True, path, delay, r.inserted, r.dropped, r.edits, r.share
+    t.unsure, t.repair_error, t.repair_detail = r.unsure, None, ""
+    t.where, t.via = where, "dub_file" if own else "direct"

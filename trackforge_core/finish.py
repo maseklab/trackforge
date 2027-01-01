@@ -25,6 +25,7 @@ class Finish:
     remove_fonts: bool = True
     empty: bool = False
     dedup: bool = False
+    ads: bool = False                # separate subtitles without the adverts of the pages they come from
     clean: bool = False
     style: bool = False
     order: list = None

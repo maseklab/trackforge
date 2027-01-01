@@ -25,3 +25,8 @@ def tr(key, *args):
     for i, a in enumerate(args):
         s = s.replace("{%d}" % i, str(a))
     return s
+
+
+def trn(key, n, *args):
+    """A text by the number of things: key_1, key_2 (2–4), key_5; the number is {0}."""
+    return tr(f"{key}_{1 if n == 1 else 2 if 2 <= n <= 4 else 5}", n, *args)

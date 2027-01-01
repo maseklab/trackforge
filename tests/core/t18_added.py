@@ -23,6 +23,7 @@ CASES = [   # good, dub, status, verdict, via, own offset, relation, roles that 
     ("g_same", "d_wobble", "verified", "fits", "direct", 0.0, "picture", {"reference", "picture", "added"}),
     ("p_good", "d_wobble", "verified", "fits", "direct", 0.0, "picture", {"reference", "picture", "added"}),
     ("p_cut", "d_wobble", "unverified", None, None, 0.0, "sound", {"reference", "picture"}),
+    ("g_little", "d_offset", "verified", "offset", "direct", -0.091, "sound", {"reference", "added"}),
 ]
 
 
@@ -84,9 +85,9 @@ def main():
             c.check(f"{tag}: the reason says so", r["message"]["reason"] == "added" and r["message"]["checks"][0]["verdict"] == verdict
                     and r["message"]["checks"][0]["where"] == ("own" if g == "g_mix" else "good"), str(r["message"])[:300])
     rc, r, _e = cli("verify", m("g_mix"), m("d_ok"), "--tempo", "1", "--delay", str(-LATER), "--add", "2")
-    c.check("A12 verify over the original of the dub's own file", rc == 0 and r["passed"] and r["added_tracks"][0]["via"] == "dub_file")
+    c.check("A13 verify over the original of the dub's own file", rc == 0 and r["passed"] and r["added_tracks"][0]["via"] == "dub_file")
     rc, r, _e = cli("verify", m("g_same"), m("d_offset"), "--tempo", "1", "--delay", str(-LATER), "--add", "2")
-    c.check("A13 verify of a given delay does not pass when the track needs another one", rc == 0 and not r["passed"]
+    c.check("A14 verify of a given delay does not pass when the track needs another one", rc == 0 and not r["passed"]
             and abs(r["added_tracks"][0]["extra"] + 0.091) < 0.002, str(r and r["added_tracks"]))
 
     # the delay of the picture and a dub 40 ms later than its picture: it gets the 40 ms, though it would be within the limit
@@ -96,7 +97,7 @@ def main():
     ctx, dur = Ctx(), 360.0
     pair = Track(m("g_same"), 1, 2, "eng"), Track(m("d_ok"), 1, 2, "eng"), Track(m("d_ok"), 2, 2, "cze"), None, Model(1.0, -LATER - 0.04), dur, dur + LATER
     small, picture = judge(ctx, *pair)[0], judge(ctx, *pair, refine=True)[0]
-    c.check("A14 a small offset is kept after a measurement by sound and added after one by the picture", small.ok and small.extra == 0.0
+    c.check("A15 a small offset is kept after a measurement by sound and added after one by the picture", small.ok and small.extra == 0.0
             and picture.ok and abs(picture.extra - 0.04) < 0.002, f"{small} {picture}")
     judgement(c)
 

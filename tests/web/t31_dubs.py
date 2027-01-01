@@ -71,7 +71,7 @@ def main():
     try:
         s.start()
         s.ready()
-        s.api("/api/settings", {"values": {"lang": "cs"}})
+        s.api("/api/settings", {"values": {"lang": "cs", "compare": "quick"}})
 
         # --- A
         outside = os.path.join(s.dir, "outside.mkv")

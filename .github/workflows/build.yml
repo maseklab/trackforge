@@ -81,8 +81,8 @@ jobs:
           # security.py is the unchanged file of HB Cluster (t25 compares it), its unused names are not a matter of this project
           find trackforge_web -name '*.py' ! -name security.py -print0 | xargs -0 python -m pyflakes tests/web windows scripts/ci_image_test.py scripts/windows_package.py
 
-      - name: Web tests t25–t29, t31–t33 (tool set)
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t25,t26,t27,t28,t29,t31,t32,t33 --shots "$RUNNER_TEMP/shots"
+      - name: Web tests t25–t29, t31–t33, t37, t39 (tool set)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t25,t26,t27,t28,t29,t31,t32,t33,t37,t39 --shots "$RUNNER_TEMP/shots"
 
       - name: Summary
         if: ${{ !cancelled() }}

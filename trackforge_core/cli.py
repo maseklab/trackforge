@@ -7,6 +7,7 @@
                                  [--rule anchors|legacy] [--add IDX ...] [--keep-good IDX ...] [--no-fps]
   python -m trackforge_core verify GOOD BAD --tempo T --delay D [--ref-good IDX --ref-bad IDX] [--mode classic|envelope]
                                  [--rule anchors|legacy] [--add IDX ...] [--keep-good IDX ...]
+  python -m trackforge_core map GOOD BAD [--ref-good IDX --ref-bad IDX] [--add IDX ...] [--no-picture] [--no-fps]
   python -m trackforge_core dts scan PATH... [--no-recursive] [--report DIR]
   python -m trackforge_core dts verify PATH... [--no-recursive]
   python -m trackforge_core dts merge PATH... [--in-place] [--no-recursive] [--suffix .dts_slouceno] [--accept-shifted]
@@ -260,6 +261,22 @@ def cmd_verify(args, ctx):
     return out
 
 
+def cmd_map(args, ctx):
+    """Where every part of the good film is in the dub: both films are read from the beginning to the end, nothing is written."""
+    from . import parts
+    from .probe import get_video_fps
+    from .texts import map_reason_text, map_text
+    good, bad, _dur_g, _dur_b, added = _pair(args, ctx)
+    fps = (None, None) if args.no_fps else (get_video_fps(ctx, args.good), get_video_fps(ctx, args.bad))
+    found = parts.measure(ctx, good, bad, [t for t, _same in added] or [bad], fps, picture=not args.no_picture)
+    out = _base("map")
+    out["pair"] = {"good": good.idx, "bad": bad.idx, "lang": good.lang, "lang_bad": bad.lang}
+    out["fps"] = {"good": fps[0], "bad": fps[1]} if fps[0] else None
+    out["tracks"] = [{**x, "text": map_text(x["map"], args.lang), "reason_text": map_reason_text(x["message"], args.lang) if x["message"] else ""} for x in found]
+    out["events"] = ctx.events
+    return out
+
+
 def cmd_dts(args, ctx):
     from . import dts
     if args.dts_cmd == "scan":
@@ -382,6 +399,16 @@ def build_parser():
             p.add_argument("--delay", type=float, required=True, help="seconds, positive = delay the dub")
             p.add_argument("--mode", choices=("classic", "envelope"), default="classic")
 
+    p = sub.add_parser("map", help="where every part of the film is in the dub: another cut, another speed, small steps (reads both films, writes nothing)")
+    p.add_argument("good", help="file with the best picture")
+    p.add_argument("bad", help="file with the dub")
+    p.add_argument("--ref-good", type=int, help="ffprobe index of the reference track in GOOD (default: automatic)")
+    p.add_argument("--ref-bad", type=int, help="ffprobe index of the reference track in BAD (default: automatic)")
+    p.add_argument("--add", type=int, nargs="+", metavar="IDX", help="ffprobe indexes of tracks in BAD to look at (default: the reference track)")
+    p.add_argument("--no-picture", action="store_true", help="only by sound; the exact places of the cuts are not looked for in the picture")
+    p.add_argument("--no-fps", action="store_true", help="do not use the frame rates of the videos")
+    p.set_defaults(keep_good=None)
+
     p = sub.add_parser("dts", help="DTS core as a separate track next to DTS-HD")
     dsub = p.add_subparsers(dest="dts_cmd", required=True)
     q = dsub.add_parser("scan", help="analysis: how many files, how big, how much space is saved (reads headers only)")
@@ -438,7 +465,7 @@ def main(argv=None):
         res.update(ok=False, error={"code": "not_found", "message": "; ".join(missing)})
         _out(res, args)
         return 1
-    handlers = {"probe": cmd_probe, "roles": cmd_roles, "subs": cmd_subs, "solve": cmd_solve, "verify": cmd_verify, "dts": cmd_dts,
+    handlers = {"probe": cmd_probe, "roles": cmd_roles, "subs": cmd_subs, "solve": cmd_solve, "verify": cmd_verify, "map": cmd_map, "dts": cmd_dts,
                 "gap": cmd_gap}
     try:
         if args.cmd == "tools":

@@ -9,13 +9,16 @@ import time
 
 from sqlalchemy import func
 
+from trackforge_core import compose as core_compose
 from trackforge_core import dub as core_dub
 from trackforge_core import mux as core_mux
+from trackforge_core import parts as core_parts
 from trackforge_core import plan as core_plan
 from trackforge_core import sync as core_sync
 from trackforge_core import texts as core_texts
+from trackforge_core.align import Map
 
-from . import config, library, live, logs, settings, texts, tools
+from . import config, library, live, logs, settings, subtitles, texts, tools
 from .db import ACTIVE, Dub, DubGroup, Job, read, write
 from .proc import Proc, progress_view
 
@@ -46,7 +49,7 @@ def finish_options():
     from trackforge_core.finish import Finish
     g = settings.get
     return Finish(fallback=g("fallback"), forced=(settings.langs() or ["cze"])[0] if g("take_forced") else "", ass=g("ass_to_srt"), empty=g("drop_empty"),
-                  dedup=g("dedup_subs"), clean=g("clean"), style=g("clean"), locked=True)
+                  dedup=g("dedup_subs"), ads=g("drop_ads"), clean=g("clean"), style=g("clean"), locked=True)
 
 
 def new_plan(info, group=None):
@@ -136,8 +139,8 @@ def add(good, dub=""):
     return i
 
 
-def films_in(folder):
-    """Films of a series: the folder and its seasons. Reads the disk."""
+def films_in(folder, want=lambda name: name.lower().endswith(config.VIDEO_EXT)):
+    """Films of a series (or other files of it): the folder and its seasons. Reads the disk."""
     out, todo = [], [(folder, 0)]
     while todo:
         d, depth = todo.pop()
@@ -146,7 +149,7 @@ def films_in(folder):
                 for e in it:
                     if e.is_dir() and depth < 2 and not config.skipped_dir(e.name):
                         todo.append((e.path, depth + 1))
-                    elif e.is_file() and e.name.lower().endswith(config.VIDEO_EXT) and not e.name.startswith("."):
+                    elif e.is_file() and want(e.name) and not e.name.startswith("."):
                         out.append(e.path)
         except OSError as err:
             logs.say("log_folder_unreadable", d, str(err)[:160], level="warn", src="dub")
@@ -224,12 +227,15 @@ def _merge_plan(plan, rows):
         e = by.pop(str(r.get("key")), None)
         if e is None:
             continue
+        was = e["include"]
         for k in EDIT:
             if k in r and r[k] != e[k]:
                 e[k] = str(r[k])[:200] if k == "name" else bool(r[k])
                 if k != "include":
                     e["edited"] = sorted(set(e.get("edited") or []) | {k})
         if e.get("external"):
+            if "include" in r and bool(r["include"]) != was:
+                e["external"]["own"] = True                   # the user chose: of several files nothing is chosen for him any more
             if "delay_ms" in r:
                 e["external"]["delay_ms"] = max(-3600000, min(3600000, int(r["delay_ms"] or 0)))
             if r.get("lang"):
@@ -242,16 +248,33 @@ def _merge_plan(plan, rows):
 
 
 def _again(d):
-    """Measured again when something new goes into the film."""
+    """Measured again when something new goes into the film; separate subtitles get their turn when nothing else waits."""
     if needs_measure(d):
         d.sync, d.decided = None, False
         if settings.get("auto_measure") and d.want != "read":
             d.want, d.error = "measure", ""
+    if not d.want and d.info and subtitles.waiting(d.plan):
+        d.want = "fit"
+
+
+MAP_ERRORS = ("order", "overlap", "outside", "empty")
+
+
+def _rows(data):
+    """Parts of a map from the page: [{"a", "b", "delay"}] in s."""
+    if not isinstance(data, list) or len(data) > 500:
+        raise ValueError("outside")
+    return [{k: float(x[k]) for k in ("a", "b", "delay")} for x in data]
+
+
+def pair_of(d):
+    return core_dub.Pair(**{k: v for k, v in d.info.items() if k not in ("size", "size_dub")})
 
 
 def change(dub_id, data):
     """data: plan [{key, include, name, …}], opts {out_name, out_dir, in_place, chapters_good, chapters_dub, trim, ref}, manual {tempo, delay_ms} or None,
-    decided, dub (another second film, "" = none)."""
+    decided, dub (another second film, "" = none), map [{a, b, delay}] (the parts of the film changed by hand; track = only this one, verify = measure
+    them at once)."""
     with write() as s:
         d = _editable(s, dub_id)
         if "plan" in data and d.plan:
@@ -272,6 +295,8 @@ def change(dub_id, data):
                     o[k] = [int(v[0]), int(v[1])] if ok else None
                 elif k in ("in_place", "chapters_good", "chapters_dub", "trim"):
                     o[k] = bool(v)
+                elif k == "fill":
+                    o[k] = v if v in settings.CHOICES["fill"] else None
             d.opts, d.done_at = o, 0.0
         if data.get("manual") is not None:
             m = data["manual"]
@@ -281,6 +306,16 @@ def change(dub_id, data):
             WORK.stop([d.id])
             d.done_at, d.out_path = 0.0, ""
             d.sync, d.decided, d.want, d.error = core_dub.manual(tempo, int(round(delay)), (d.info or {}).get("duration_dub") or 0.0), False, "", ""
+        if data.get("map") is not None:
+            if not d.sync or not d.info:
+                raise NotAllowed("not_measured")
+            try:
+                new = core_dub.edit(pair_of(d), d.sync, _rows(data["map"]), data.get("track"))
+            except (ValueError, TypeError, KeyError) as e:
+                raise NotAllowed("map_" + (str(e) if str(e) in MAP_ERRORS else "outside")) from e
+            WORK.stop([d.id])
+            d.done_at, d.out_path = 0.0, ""
+            d.sync, d.decided, d.want, d.error = new, False, "verify" if data.get("verify") else "", ""
         if "decided" in data:
             d.decided = bool(data["decided"])
         if "dub" in data:
@@ -327,9 +362,81 @@ def add_file(dub_id, path):
         d = _editable(s, dub_id)
         rows = copy.deepcopy(d.plan)
         last = max([i for i, x in enumerate(rows) if x["kind"] == e["kind"]] or [-1 if e["kind"] == "audio" else len(rows) - 1])
-        d.plan, d.edited = rows[:last + 1] + [e] + rows[last + 1:], True
+        if subtitles.is_ours(e):
+            e["external"]["want"] = "auto"
+            if e["t"]["lang_raw"] == "und" and settings.langs():
+                e["t"]["lang_raw"] = settings.langs()[0]      # the name does not say it: probably what the user adds to his films
+        d.plan, d.edited, d.done_at, d.out_path = rows[:last + 1] + [e] + rows[last + 1:], True, 0.0, ""
+        _again(d)
     live.bump("dubs")
+    WORK.wake()
     return e["key"]
+
+
+def add_subtitles(group_id, folder):
+    """Separate subtitles for a whole series: every file goes to the episode its name belongs to. Returns (episodes, files)."""
+    folder = config.readable(folder)
+    if not folder or not os.path.isdir(folder):
+        raise NotAllowed("not_a_folder")
+    with read() as s:
+        rows = [(d.id, core_plan.episode_key(d.good), {e["external"]["path"] for e in d.plan or [] if e.get("external")}) for d in s.query(Dub).filter(Dub.group_id == group_id).all()
+                if d.plan and _busy(s, d) is None]
+    langs, by = settings.langs(), {}
+    for p in films_in(folder, core_plan.is_subtitles):
+        if os.path.splitext(p)[1].lower() == ".sub" and os.path.exists(os.path.splitext(p)[0] + ".idx"):
+            continue                                          # the second file of a VobSub
+        if not langs or core_plan.guess_language(p) in ("und", *langs):
+            by.setdefault(core_plan.episode_key(p), []).append(p)
+    films = files = 0
+    for i, key, have in rows:
+        n = 0
+        for p in by.get(key, []) if key else []:
+            if p not in have:
+                try:
+                    add_file(i, p)
+                    n += 1
+                except NotAllowed:
+                    continue
+        films, files = films + (n > 0), files + n
+    if not files:
+        raise NotAllowed("no_subtitles")
+    return films, files
+
+
+def captions(dub_id, key):
+    """All captions of a separate file as they will be in the film."""
+    with read() as s:
+        d = s.get(Dub, dub_id)
+    if d is None or subtitles.find(d.plan, key) is None:
+        raise NotAllowed("not_found")
+    try:
+        return subtitles.rows(d, key)
+    except (OSError, ValueError, IndexError) as e:
+        raise NotAllowed("film_gone" if isinstance(e, FileNotFoundError) else "not_a_track") from e
+
+
+def fit_captions(dub_id, key, by=None, pins=None):
+    """Separate subtitles fitted again (by: auto | subs | speech), or by captions whose place the user knows."""
+    with write() as s:
+        d = _editable(s, dub_id)
+        plan = copy.deepcopy(d.plan)
+        e = subtitles.find(plan, key)
+        if e is None:
+            raise NotAllowed("not_found")
+        if pins is not None:
+            try:
+                subtitles.by_hand(e, [(int(n), float(t)) for n, t in pins])
+            except (ValueError, TypeError) as err:
+                raise NotAllowed("bad_pins") from err
+            except OSError as err:
+                raise NotAllowed("film_gone") from err
+        else:
+            e["external"]["want"] = by if by in subtitles.BY else "auto"
+            e["external"]["delay_ms"] = 0
+        d.plan, d.done_at, d.out_path, d.decided = plan, 0.0, "", False
+        _again(d)
+    live.bump("dubs")
+    WORK.wake()
 
 
 def apply_to_all(dub_id):
@@ -347,7 +454,7 @@ def apply_to_all(dub_id):
                 x.plan, x.edited = core_plan.follow(own, g.sample), True
                 _again(x)
                 n += 1
-        opts = {k: v for k, v in (d.opts or {}).items() if k in ("out_dir", "in_place", "chapters_good", "chapters_dub", "trim")}
+        opts = {k: v for k, v in (d.opts or {}).items() if k in ("out_dir", "in_place", "chapters_good", "chapters_dub", "trim", "fill")}
         for x in s.query(Dub).filter(Dub.group_id == g.id, Dub.id != d.id).all():
             if not x.done_at and _busy(s, x) is None:
                 x.opts = {**(x.opts or {}), **opts}
@@ -358,7 +465,7 @@ def apply_to_all(dub_id):
 
 
 def ask(ids, what):
-    """measure | listen | verify | read (again) | stop."""
+    """measure | whole (from the beginning to the end at once) | listen | verify | read (again) | stop."""
     if what == "stop":
         WORK.stop(ids)
     n = 0
@@ -374,8 +481,8 @@ def ask(ids, what):
                 if d.dub or not d.group_id:
                     d.want, d.error, d.info, d.plan, d.sync, d.found, d.decided, d.edited = "read", "", {}, [], None, {}, False, False
                     n += 1
-            elif what == "measure" and d.dub:
-                d.want, d.error, d.sync, d.decided, d.done_at = "measure", "", None, False, 0.0
+            elif what in ("measure", "whole") and d.dub:
+                d.want, d.error, d.sync, d.decided, d.done_at = what, "", None, False, 0.0
                 n += 1
             elif what in ("listen", "verify") and (what == "listen" or d.sync and d.sync["status"] == core_dub.MANUAL):
                 d.want, d.error = what, ""
@@ -431,6 +538,11 @@ def queue(ids, confirm=False):
     return added, skipped
 
 
+def fill_of(d):
+    """What is heard in the film where the dub has nothing."""
+    return (d.opts or {}).get("fill") or settings.get("fill")
+
+
 def task_of(j):
     """What the process of a job gets: the film as it is set at the moment the job starts."""
     with read() as s:
@@ -441,7 +553,7 @@ def task_of(j):
     info = {k: v for k, v in d.info.items() if k not in ("size", "size_dub")}
     return {"kind": "dub", "path": d.good, "in_place": j.in_place, "out": d.good if j.in_place else out_path(d, lang), "pair": info, "plan": d.plan,
             "sync": d.sync if d.dub else None, "finish": finish_options().__dict__, "chapters_good": o.get("chapters_good", settings.get("keep_chapters")),
-            "chapters_dub": o.get("chapters_dub", False), "trim": o.get("trim", True)}
+            "chapters_dub": o.get("chapters_dub", False), "trim": o.get("trim", True), "fill": fill_of(d), "captions": settings.get("fill_captions")}
 
 
 def sources(j):
@@ -537,8 +649,10 @@ class Work:
         t = {"kind": d.want, "path": d.good, "dub": d.dub}
         if d.want != "read":
             info = {k: v for k, v in d.info.items() if k not in ("size", "size_dub")}
-            t.update(pair=info, ref=reference(d), add=added_audio(d), keep=kept_audio(d), folder=work_dir(d.id), points=settings.get("measure_points"),
+            t.update(pair=info, ref=reference(d), add=added_audio(d), keep=kept_audio(d), folder=work_dir(d.id), points=settings.get("measure_points"), way=settings.get("compare"),
                      sync=d.sync if d.want == "verify" else None)
+            if d.want == "fit":
+                t.update(subtitles.task(d, work_dir(d.id)))
         return t
 
     def _watch(self, run, dub_id, what, name):
@@ -585,15 +699,19 @@ class Work:
                 d.plan = new_plan(data, s.get(DubGroup, d.group_id) if d.group_id else None)
                 if d.dub and settings.get("auto_measure") and needs_measure(d):
                     d.want = "measure"
-            elif what in ("measure", "verify"):
+            elif what in ("measure", "whole", "verify"):
                 d.sync = data
                 _again(d)
             elif what == "listen":
                 d.found = {k: _slim(v) for k, v in data.items()}
                 d.plan = with_roles(copy.deepcopy(d.plan), data)
                 _again(d)
+            elif what == "fit":
+                d.plan = subtitles.done(copy.deepcopy(d.plan), data)
+                d.decided = False if subtitles.asks([e for e in d.plan if e["include"]]) else d.decided
+            _again(d)
             st, why = state_of(d)
-        if what in ("measure", "verify"):
+        if what in ("measure", "whole", "verify"):
             logs.say("log_dub_ok" if st == "ready" else "log_dub_check", name, headline(d), src="dub", level="info" if st == "ready" else "warn")
 
 
@@ -605,8 +723,8 @@ WORK = Work()
 
 
 # --- what the pages show -------------------------------------------------------------------------------------
-CONFIRMABLE = ("unverified", "optical", "unsure")
-DEEP = ("measure", "verify", "listen")
+CONFIRMABLE = ("unverified", "optical", "unsure", "captions")
+DEEP = ("measure", "whole", "verify", "listen", "fit")
 
 
 def state_of(d, job=None):
@@ -629,6 +747,13 @@ def state_of(d, job=None):
     inc = [e for e in d.plan or [] if e["include"]]
     if not any(e["kind"] == "audio" for e in inc):
         return "check", "no_audio"
+    st, why = _state_of_dub(d, inc)
+    if st == "ready" and not d.decided and subtitles.asks(inc):
+        return "check", "captions"
+    return st, why
+
+
+def _state_of_dub(d, inc):
     if not d.dub:
         return "ready", "single"
     if not any(e["src"] == core_plan.DUB for e in inc):
@@ -641,6 +766,10 @@ def state_of(d, job=None):
         return "ready", "" if st == core_sync.STATUS_VERIFIED else "manual"
     if st in (core_sync.STATUS_REFUSED_CUT, core_sync.STATUS_REFUSED_PARTS):
         return "check", "refused"
+    m = s.get("message") or {}
+    if s.get("parts"):
+        why = "unsure" if all(x.get("reason") == "unsure" for x in m.get("tracks") or []) else "unverified"
+        return ("ready", "decided") if d.decided else ("check", why)
     why = "optical" if st == core_sync.STATUS_OPTICAL else "unsure" if all(a.get("ok") or a.get("repaired") for a in s.get("added") or []) and any(
         a.get("unsure") for a in s.get("added") or []) else "unverified"
     return ("ready", "decided") if d.decided else ("check", why)
@@ -653,12 +782,16 @@ def headline(d):
         return ""
     ms = f"{s['delay_ms']:+,d}".replace(",", " ").replace("-", "−") + " ms"
     tempo = f", {core_texts.tempo_name(s['candidate'], lang)}" if s.get("stretch") and s.get("candidate") else f", ×{s['tempo']:.6f}" if s.get("stretch") else ""
+    if s.get("parts"):
+        return _parts_line(s, lang)
     if s["status"] == core_dub.MANUAL:
         ver = s.get("verification")
         return texts.tr("sync_manual", ms + tempo) + ("" if not ver else " " + texts.tr("sync_manual_ok" if s.get("checked") else "sync_manual_bad"))
     if s["status"] == core_sync.STATUS_VERIFIED:
         return texts.tr("sync_ok", ms + tempo)
     m = s.get("message") or {}
+    if (s.get("whole") or {}).get("tracks") and m.get("reason") == "whole":
+        return texts.tr("sync_whole_none")
     if s["status"] == core_sync.STATUS_REFUSED_CUT:
         return texts.tr("sync_cut", round(m.get("offset_before", 0), 2), round(m.get("offset_after", 0), 2), round(m.get("around_pct", 0) * 100))
     if s["status"] == core_sync.STATUS_REFUSED_PARTS:
@@ -671,6 +804,21 @@ def headline(d):
             f"[{a['track']}] {a['lang'].upper()} {core_texts.added_text(a, lang)}" for a in bad)
     ref = next((c for c in (s.get("verification") or {}).get("checks", []) if c.get("role") == "reference"), None)
     return texts.tr("sync_bad", core_texts.verify_reason_text(ref, lang) if ref else "")
+
+
+def _parts_line(s, lang):
+    """The same for a film that was compared as a whole."""
+    tracks = s["whole"]["tracks"]
+    text = core_texts.map_text(tracks[0]["map"], lang)
+    text = text[0].upper() + text[1:]
+    if s.get("stretch"):
+        text += ", " + (core_texts.tempo_name(s["candidate"], lang) if s["candidate"] != "nonstandard" else f"×{s['tempo']:.6f}")
+    if s["status"] == core_sync.STATUS_VERIFIED:
+        return texts.tr("sync_whole_ok", text)
+    if s["status"] == core_dub.MANUAL:
+        return texts.tr("sync_whole_manual", text) + ("" if s.get("checked") is None else " " + texts.tr("sync_manual_ok" if s["checked"] else "sync_manual_bad"))
+    bad = (s.get("message") or {}).get("tracks") or []
+    return text + ". " + "; ".join((f"[{x['track']}] {x['lang'].upper()} " if len(tracks) > 1 else "") + core_texts.map_reason_text(x, lang) for x in bad) + "."
 
 
 def summary(d):
@@ -714,7 +862,7 @@ def entry_view(e):
     out.update(lang=t["lang_raw"], idx=t["idx"], label=track_label(e), rate=round((rate or est) / 1000), est=not rate and bool(est), title=t.get("title_raw") or "",
                frames=t.get("frames") or 0, role=role_view(e), taken=bool(e.get("virtual")))
     if e.get("external"):
-        out.update(file=os.path.basename(e["external"]["path"]), delay_ms=e["external"].get("delay_ms") or 0)
+        out.update(file=os.path.basename(e["external"]["path"]), delay_ms=e["external"].get("delay_ms") or 0, fit=subtitles.view(e) if subtitles.is_ours(e) else None)
     return out
 
 
@@ -739,7 +887,36 @@ def sync_view(d):
             "added": [{"track": a["track"], "lang": a["lang"], "ok": bool(a["ok"]), "repaired": bool(a.get("repaired")), "text": core_texts.added_text(a, lang),
                        "error": core_texts.repair_error_text(a, lang), "unsure": a.get("unsure") or [],
                        "edits": [{"t": x["t"], "ms": x["frames"] * 32} for x in a.get("edits") or []]} for a in s.get("added") or []],
-            "radar": s.get("radar") or [], "manual": s["status"] == core_dub.MANUAL}
+            "radar": s.get("radar") or [], "manual": s["status"] == core_dub.MANUAL, "maps": maps_view(d)}
+
+
+def maps_view(d):
+    """The parts of the film for the page, one entry for every track that was compared as a whole. A track that was not found has no parts."""
+    s, lang = d.sync, texts.current
+    used, out = bool(s.get("parts")), []
+    checks = {x["track"]: x for x in s.get("checks") or []}
+    for x in (s.get("whole") or {}).get("tracks") or []:
+        m = Map.from_dict(x["map"])
+        why = core_texts.map_reason_text(x["message"], lang) if x.get("message") else ""
+        v = {"track": x["track"], "lang": x["lang"], "ok": x["status"] == core_parts.VERIFIED, "used": used, "via": x["via"], "text": core_texts.map_text(x["map"], lang), "why": why,
+             "tempo": m.tempo, "parts": [], "pieces": [], "joins": [], "points": []}
+        if m.parts:
+            film = (d.info or {}).get("duration_good") or m.film
+            fits = {p["part"]: p for p in (checks.get(x["track"]) or {}).get("parts", [])}
+            v["parts"] = [{"a": p.a, "b": p.b, "delay": p.delay, "ok": fits.get(n, {}).get("ok"), "offset": fits.get(n, {}).get("offset")} for n, p in enumerate(m.parts)]
+            v["pieces"] = [{"a": p.a, "b": p.b, "kind": p.kind} for p in core_compose.pieces(m, film, fill_of(d))]
+            ask = {round(p["at"], 1) for p in (x.get("message") or {}).get("places") or []}
+            v["joins"] = [{"a": j.a, "b": j.b, "missing": max(0.0, j.b - j.a), "extra": max(0.0, (j.d - j.c) / m.tempo), "step": m.parts[n + 1].delay - m.parts[n].delay, "by": j.by,
+                           "range": max(0.0, (j.late or j.a) - (j.early or j.a)), "ask": round(j.a, 1) in ask} for n, j in enumerate(m.joins)]
+            v["points"] = [{"p": round(c[0] / film * 100, 2), "ms": round(c[1] * 1000, 1), "q": c[2]} for p in m.parts for c in p.curve if c[2] >= core_parts.CLEAR]
+        out.append(v)
+    return out
+
+
+def _count_parts(d):
+    """How many pieces the dub is put together from, 0 = it is not."""
+    w = (d.sync or {}).get("whole") or {}
+    return max([len(x["map"]["parts"]) for x in w.get("tracks") or []] or [0]) if (d.sync or {}).get("parts") else 0
 
 
 def view(d, job=None):
@@ -751,7 +928,7 @@ def view(d, job=None):
            "state": st, "why": texts.tr("dub_why_" + why) if why else "", "why_code": why, "text": headline(d) if st not in ("reading", "error") and why not in ("no_audio", "nothing_added", "no_reference") else "", "error": d.error,
            "size": info.get("size", 0), "duration": info.get("duration_good", 0), "edited": bool(d.edited), "in_place": bool((d.opts or {}).get("in_place")),
            "job": {"id": job.id, "status": job.status, "reason": _job_reason(job)} if job is not None and job.status != "COMPLETED" else None,
-           "out": os.path.basename(d.out_path) if d.out_path else "", "done_at": d.done_at, "stretch": bool((d.sync or {}).get("stretch")),
+           "out": os.path.basename(d.out_path) if d.out_path else "", "done_at": d.done_at, "stretch": bool((d.sync or {}).get("stretch")), "parts": _count_parts(d),
            "repaired": any(a.get("repaired") for a in (d.sync or {}).get("added") or [])}
     out.update(summary(d) if d.plan else {"audio": [], "subs": []}, dub_name=os.path.basename(d.dub or ""))
     out["dub"] = config.shown(d.dub) if d.dub else ""
@@ -814,7 +991,7 @@ def detail(dub_id):
     return {**view(d, job), "plan": [entry_view(e) for e in d.plan or []], "sync": sync_view(d), "films": [film("good"), film("dub")], "ref": reference(d),
             "series": {"id": g.id, "name": g.name, "films": around, "spare": [{"path": p, "name": os.path.basename(p)} for p in g.spare or []]} if g else None,
             "opts": {"out_name": o.get("out_name") or "", "out_dir": o.get("out_dir") or "", "in_place": bool(o.get("in_place")), "trim": o.get("trim", True),
-                     "chapters_good": o.get("chapters_good", settings.get("keep_chapters")), "chapters_dub": bool(o.get("chapters_dub"))},
+                     "chapters_good": o.get("chapters_good", settings.get("keep_chapters")), "chapters_dub": bool(o.get("chapters_dub")), "fill": fill_of(d)},
             "out_path": config.shown(out) if out else "", "out_exists": bool(out) and not o.get("in_place") and os.path.exists(out), "out_folder": config.shown(folder) if folder else "",
             "can_replace": bool(config.inside(d.good)), "decided": bool(d.decided), "finish": finish_view(d), "listened": bool(d.found), "tempos": TEMPOS}
 
