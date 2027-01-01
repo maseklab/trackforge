@@ -20,6 +20,9 @@ python -m trackforge_core [options] <command> ...
   probe FILE...                         tracks of files as the desktop app reads them
   roles PATH... [--no-audio]            commentary and audio description among the audio tracks
   subs PATH...                          forced, SDH and commentary among the subtitles, forced captions inside PGS (reads whole files)
+  ocr PATH... [--langs LANG,LANG] [--srt DIR]
+                                        picture subtitles (Blu-ray, DVD) read as text, with the captions it is not sure of
+                                        (films, .sup and .idx files; reads whole files)
   solve GOOD BAD [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
                 [--add IDX...] [--keep-good IDX...] [--no-fps] [--repair DIR]
                                         tempo and delay of a dub + verification over the whole film
@@ -54,7 +57,7 @@ solve / verify / map:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe 
                  --no-fps                       do not use the frame rates of the videos (solve)
                  --repair DIR                   an added AC-3 / E-AC-3 track that drifts or jumps is repaired without
                                                 a loss into this folder (solve)
-roles / subs / dts / own / quality: --no-recursive   folders are otherwise searched for .mkv recursively
+roles / subs / ocr / dts / own / quality: --no-recursive   folders are otherwise searched for .mkv recursively
 Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool paths (otherwise the tool set,
                                                 otherwise PATH)
                  --tools auto|set|path          which tools: the set when it is installed, only the set, never the set
@@ -63,8 +66,8 @@ Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool
                  --temp DIR, --workers N
 ```
 
-Only `dts merge` and `gap fix` write to films; `solve --repair` writes new tracks into its folder; `tools install` writes only into the folder of the tool sets; every other command only
-reads.
+Only `dts merge` and `gap fix` write to films; `solve --repair` writes new tracks into its folder; `ocr --srt` writes SRT files into its folder; `tools install`
+writes only into the folder of the tool sets; every other command only reads.
 
 **The output is always one JSON object** on stdout (UTF-8), also after an error:
 
@@ -239,6 +242,24 @@ what belongs together – the offset is measured by `solve` or `map`.
 | `noise_db` | how far the hiss lies under the loud moments (25 = a tape, 40 = clean); `null` = there is none to be heard |
 | `loud_db`, `clipped` | level of the loud moments, share of samples that are cut off |
 | `grade`, `score`, `text` | `good`, `fair`, `poor`; one number for choosing between two copies of a dub; the same as a sentence in `--lang` |
+
+### `ocr` (since 0.36.0-dev.6)
+
+`files[]`: `path`, `error` and `tracks[]`. Of a film those tracks are read whose language has no subtitles as text; the forced captions of a
+track come as a track of their own.
+
+| Field | Meaning |
+|---|---|
+| `idx`, `mkv_id`, `lang`, `codec`, `title` | the track (`idx` = ffprobe index, `mkv_id` = number in mkvmerge) |
+| `role` | `full`, `forced`, `sdh` (also recognised by what is written in it), `comment` |
+| `status` | `read`; `empty` = no captions; `strange` = letters it does not know; `failed` (`detail` = why) |
+| `captions`, `cues` | captions in the track, captions with text |
+| `sure`, `doubt` | how sure it is on the whole (0 to 1), number of captions somebody should look at |
+| `doubtful[]` | those captions: `start` (s), `text`, `sure` |
+| `srt` | the file written with `--srt` |
+
+It reads 22 languages in Latin letters, among them Czech, Slovak, Polish, Hungarian, German, French, Spanish and English. How the letters were
+taught is in [`scripts/ocr`](../scripts/ocr/README.md).
 
 ### `dts scan`, `dts verify`, `dts merge`
 

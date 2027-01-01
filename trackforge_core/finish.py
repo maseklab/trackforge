@@ -6,21 +6,26 @@ from dataclasses import asdict, dataclass, field
 
 from . import clean as cleaning
 from . import fallback as fallbacks
-from . import subs_fix, tags
+from . import ocr, subs_fix, tags
 from .mux import MIN_OUTPUT, MuxError
 from .probe import mkvmerge_info, probe_tracks
 
 FALLBACKS = {"ac3_640": ("ac3", "640k"), "eac3_480": ("eac3", "480k"), "ac3_448": ("ac3", "448k")}
-STEPS = ("fallback", "forced", "ass", "empty", "dedup", "clean", "style")
+STEPS = ("fallback", "forced", "text", "ass", "empty", "dedup", "clean", "style")
 
 
 @dataclass
 class Finish:
-    """fallback: "" or a key of FALLBACKS. forced: language of the captions to take out of PGS ("" = no). order, names, clear_default,
-    clear_title: conventions (cleaning.Style); locked = the order, names and flags come from the plan and stay as they are."""
+    """fallback: "" or a key of FALLBACKS. forced: language of the captions to take out of PGS ("" = no). text: languages whose picture
+    subtitles are read and added as text, ["*"] = all it can read; texts: what was read before (files of ocr.save), text_to: folder where
+    that is kept when it is read now. order, names, clear_default, clear_title: conventions (cleaning.Style); locked = the order, names and
+    flags come from the plan and stay as they are."""
     fallback: str = ""
     fallback_name: str = ""          # "" = by the codec and bit rate
     forced: str = ""
+    text: list = None
+    texts: list = None
+    text_to: str = ""
     ass: bool = False
     remove_fonts: bool = True
     empty: bool = False
@@ -76,6 +81,23 @@ def _subs(r):
     return {"status": r.status, "reason": r.reason, "detail": r.detail, "removed": len(r.removed), "added": len(r.added)}
 
 
+def _text(ctx, path, opt):
+    """Picture subtitles read and added as text. Those nothing could be read from are said, they do not stop anything."""
+    if opt.texts:
+        got = [ocr.load(p) for p in opt.texts]
+    else:
+        subs = probe_tracks(ctx, path, estimate=False)["subs"]
+        tracks = ocr.wanted(subs, None if "*" in opt.text else opt.text)
+        if not tracks:
+            return {"status": "nothing"}
+        with ctx.span(0.0, 0.7):
+            got = ocr.read_tracks(ctx, path, tracks, others=subs)
+    r = ocr.add(ctx, path, got)
+    if r.status == "changed" and opt.text_to:                 # so that it can be put right later
+        ocr.save_all(opt.text_to, got)
+    return {**_subs(r), "added": r.added, "unread": [{"lang": x.lang, "why": x.status} for x in got if x.status in ("strange", "failed")]}
+
+
 def _clean(ctx, path, opt, global_tags):
     r = cleaning.clean(ctx, path, title=opt.clear_title, tags=True, attachments=True, default_flags=opt.clear_default and not opt.locked, global_tags=global_tags)
     if not r.readable:
@@ -104,6 +126,7 @@ def run(ctx, path, opt, expected_duration=None, expect_audio=True, source_tags=N
     steps = [(k, fn) for k, on, fn in (
         ("fallback", bool(opt.fallback), lambda: _fallback(ctx, path, opt)),
         ("forced", bool(opt.forced), lambda: _subs(subs_fix.add_forced(ctx, path, opt.forced, clear_default=opt.clear_default and not opt.locked))),
+        ("text", bool(opt.text or opt.texts), lambda: _text(ctx, path, opt)),
         ("ass", opt.ass, lambda: _subs(subs_fix.ass_to_srt(ctx, path, remove_fonts=opt.remove_fonts))),
         ("empty", opt.empty, lambda: _subs(subs_fix.drop_empty(ctx, path))),
         ("dedup", opt.dedup, lambda: _subs(subs_fix.dedup(ctx, path))),

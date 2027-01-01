@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from trackforge_core import Cancelled, Ctx, ToolError, Tools, alike, captions, context, quality
+from trackforge_core import Cancelled, Ctx, ToolError, Tools, alike, captions, context, ocr, quality
 from trackforge_core import dub as core_dub
 from trackforge_core import plan as core_plan
 from trackforge_core import look as core_look
@@ -61,7 +61,7 @@ def _progress():
 STEPS = {"dts.merge.phase", "gap.start", "gap.fill", "gap.merge", "gap.check", "prescan.start", "radar.point", "candidate", "verify.result", "picture.start", "repair.start",
          "repair.read", "repair.check", "mux.stretch", "mux.merge", "plan.take", "fallback.encode", "fallback.merge", "finish.step", "work.copy", "upkeep.check",
          "whole.listen", "whole.find", "whole.look", "compose.start", "compose.pitch", "retime.start", "make.check", "maps.check", "captions.index", "captions.read",
-         "captions.listen", "captions.fit", "alike.film", "alike.dub", "alike.whole", "quality"}
+         "captions.listen", "captions.fit", "alike.film", "alike.dub", "alike.whole", "quality", "ocr.take", "ocr.read", "ocr.add"}
 
 
 def _event(ev):
@@ -103,7 +103,7 @@ def _owner_of_folder(folder, new):
         pass
 
 
-MORE = ("ac3", "subs", "clean", "style")
+MORE = ("ac3", "subs", "text", "clean", "style")
 
 
 def work(job, ctx):
@@ -144,7 +144,7 @@ def work(job, ctx):
                     return error("check:" + r.problem, r.detail)
                 return {**res, "outcome": "fixed" if r.changed else "nothing", "out_path": film if r.changed else "", "size_after": os.path.getsize(film)}
         if "more" in parts:
-            twice = bool(set(more) & {"subs", "style"}) or len(parts) > 1 or bool(drop and more)     # a step on the copy needs the place once more
+            twice = bool(set(more) & {"subs", "text", "style"}) or len(parts) > 1 or bool(drop and more)     # a step on the copy needs the place once more
             if shutil.disk_usage(folder).free < st.st_size * (2.05 if twice else 1.05):
                 return error("no_space", folder)
         elif "sync" in parts and shutil.disk_usage(folder).free < st.st_size * (2.05 if len(parts) > 1 else 1.05):
@@ -270,6 +270,15 @@ def hear(job, ctx):
     return out
 
 
+def texts(job, ctx):
+    """Reads the picture subtitles of a film (ocr.wanted) into a folder."""
+    subs = probe_tracks(ctx, job["path"], estimate=False)["subs"]
+    tracks = ocr.wanted(subs, job["langs"] or None)
+    got = ocr.read_tracks(ctx, job["path"], tracks, others=subs) if tracks else []
+    ocr.save_all(job["folder"], got)
+    return [r.brief() for r in got]
+
+
 def own(job, ctx):
     """Measures the dubs of a finished film against the original next to them. Returns the column Film.dubs."""
     said = "" if job.get("again") else core_own.said_before(ctx, job["path"])
@@ -318,6 +327,8 @@ def study(job, ctx):
         return hear(job, ctx)
     if kind == "own":
         return own(job, ctx)
+    if kind == "texts":
+        return texts(job, ctx)
     if kind == "pair":
         allowed = None if job.get("allowed") is None else {(a, b) for a, b in job["allowed"]}
         return alike.match_files(ctx, job["films"], job["dubs"], job["temp"], job["langs"], None if allowed is None else lambda a, b: (a, b) in allowed, job.get("whole", True))

@@ -241,11 +241,11 @@ def run(ctx, film, copy, opt, dropped=(), gone=(), started=False, changed_subs=0
     if direct or r.problem or not r.changed:
         return r
     steps = {d["step"]: d for d in r.done if d["status"] == "changed"}
-    remuxed = started or set(steps) & {"fallback", "forced", "ass", "empty", "dedup"} or steps.get("clean", {}).get("pictures") or steps.get("style", {}).get("reordered")
+    remuxed = started or set(steps) & {"fallback", "forced", "text", "ass", "empty", "dedup"} or steps.get("clean", {}).get("pictures") or steps.get("style", {}).get("reordered")
     if remuxed:
         ctx.emit("upkeep.check", path=film)
         with ctx.span(0.6, 1.0):
-            wrong = compare(ctx, film, copy, gone=set(gone) | set(dropped), lost_subs=changed_subs + sum(steps.get(k, {}).get("removed", 0) for k in ("ass", "empty", "dedup")),
+            wrong = compare(ctx, film, copy, gone=set(gone) | set(dropped), lost_subs=changed_subs + sum(steps.get(k, {}).get("removed", 0) for k in ("text", "ass", "empty", "dedup")),
                             pictures=steps.get("clean", {}).get("pictures", 0), names=bool({"style", "forced"} & set(steps)), attachments=bool({"clean", "ass"} & set(steps)))
         if wrong:
             r.problem, r.detail = "packets", wrong

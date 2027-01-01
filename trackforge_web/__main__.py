@@ -7,9 +7,10 @@ from . import config
 
 def selftest():
     from trackforge_core import toolset
+    from trackforge_core.ocr.net import Net
 
     from . import app, texts
-    assert texts.tr("log_start", "x") != "log_start" and app.app.routes
+    assert texts.tr("log_start", "x") != "log_start" and app.app.routes and len(Net().alphabet) > 200
     st = toolset.status(None)
     print("TF-SELFTEST-OK", config.VERSION, st.state)
     return 0

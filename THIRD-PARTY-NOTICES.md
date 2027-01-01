@@ -43,6 +43,12 @@ source code (`tf-tools-…-sources.tar`).
 
 Their own dependencies are installed by `pip` from PyPI under their respective licenses.
 
+## Reading of picture subtitles
+
+`trackforge_core/ocr/letters.npz` was made for TrackForge by [`scripts/ocr`](scripts/ocr/README.md) from made-up lines: words from the lists
+[FrequencyWords](https://github.com/hermitdave/FrequencyWords) (Hermit Dave, CC BY-SA 4.0), drawn with free fonts from the packages of Ubuntu.
+Neither the lists nor the fonts are part of TrackForge.
+
 ## Docker image
 
 The image `ghcr.io/maseklab/trackforge` is based on Debian (`python:3.12-slim-bookworm`) and contains the unmodified [tool set](#tool-sets)

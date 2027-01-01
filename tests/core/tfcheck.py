@@ -289,6 +289,17 @@ def ensure_subs_media(work):
     return d
 
 
+def ensure_pictures_media(work):
+    """Picture subtitles with known words (make_pictures_media.py); None = there are no fonts to draw them with."""
+    d = os.path.join(work, "pictures")
+    if not os.path.exists(os.path.join(d, "texts.json")) or _media_version(d) != "2":
+        names = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True).stdout if shutil.which("fc-list") else ""
+        if not all(n in names for n in ("Liberation Sans", "Liberation Serif", "DejaVu Sans")):
+            return None
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_pictures_media.py"), d], check=True, env=media_env(), stdout=subprocess.DEVNULL)
+    return d
+
+
 def ensure_roles_media(work):
     d = os.path.join(work, "roles")
     if not os.path.exists(os.path.join(d, "roles.mkv")):

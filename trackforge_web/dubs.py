@@ -58,7 +58,8 @@ def finish_options(own=False):
     g = settings.get
     if own:
         return Finish()                                   # everything but the dub stays as it is
-    return Finish(fallback=g("fallback"), forced=(settings.langs() or ["cze"])[0] if g("take_forced") else "", ass=g("ass_to_srt"), empty=g("drop_empty"),
+    return Finish(fallback=g("fallback"), forced=(settings.langs() or ["cze"])[0] if g("take_forced") else "", text=(settings.text_langs() or ["*"]) if g("sub_text") else None,
+                  ass=g("ass_to_srt"), empty=g("drop_empty"),
                   dedup=g("dedup_subs"), ads=g("drop_ads"), clean=g("clean"), style=g("clean"), locked=True)
 
 

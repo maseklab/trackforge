@@ -7,7 +7,7 @@
   const S = TF.S = reactive({
     loaded: false, offline: false, tab: 'dubs', sub: '', lang: document.documentElement.lang || 'en',
     version: '', build: '', settings: {}, library: { states: {}, saving: 0, kinds: {} }, dubs: {}, jobs: {}, check: {}, tools: {}, storage: { folders: [] }, security: {},
-    session: false, desktop: null, container: null, revs: {}, frozen: 0, toasts: [], help: {}, advPeek: false, arm: '', film: 0, job: 0, wizard: false, flash: 0, narrow: false,
+    session: false, desktop: null, container: null, revs: {}, frozen: 0, toasts: [], help: {}, advPeek: false, arm: '', film: 0, job: 0, words: 0, wizard: false, flash: 0, narrow: false,
   });
 
   // --- texts ------------------------------------------------------------------------------------------
@@ -116,7 +116,7 @@
   TF.openWindow = (what, id) => { S[what] = id; history.pushState({ tab: S.tab, sub: S.sub, win: what }, '', '/'); };
   TF.closeWindow = what => { if (history.state && history.state.win === what) history.back(); else S[what] = 0; };
   window.addEventListener('popstate', e => {
-    S.film = 0; S.job = 0;
+    S.film = 0; S.job = 0; S.words = 0;
     const st = e.state || TF.fromHash();
     if (st) { S.tab = st.tab; S.sub = st.sub || ''; }
     if (!e.state) history.replaceState({ tab: S.tab, sub: S.sub }, '', '/');   // a link with # on an open page: the address is clean again
@@ -127,7 +127,7 @@
   };
   // from a label anywhere to the job it is about: Queue or Completed, there it flashes
   TF.reveal = (id, done) => {
-    S.film = 0;
+    S.film = 0; S.words = 0;
     TF.go(done ? 'done' : 'queue');
     S.flash = id;
     setTimeout(() => { const el = document.querySelector(`[data-job="${id}"]`); if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 450);
@@ -151,7 +151,7 @@
     if (x === 'orig' || x === '*') return TF.t(x === '*' ? 'lang_all' : 'lang_orig');
     try { return TWO[x] ? new Intl.DisplayNames([S.lang], { type: 'language' }).of(TWO[x]) : x; } catch (e) { return x; }
   };
-  TF.KINDS = ['sync', 'gap', 'dts', 'ac3', 'roles', 'subs', 'clean', 'style'];        // findings of the library, in the order of the pages
+  TF.KINDS = ['sync', 'gap', 'dts', 'ac3', 'roles', 'subs', 'text', 'clean', 'style'];        // findings of the library, in the order of the pages
 
   TF.ico = (name, cls = 'w-4 h-4', w = 2) =>
     `<svg class="${cls}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">${TF.icons[name] || TF.icons.info}</svg>`;
@@ -208,6 +208,7 @@
           for (const a of f.roles || []) add('roles', `${a.lang} ${a.label}`, TF.t('role_' + a.role), a.title || TF.t('tip_role'));
           const s = f.subs || {};
           for (const k of ['ass', 'empty', 'twice', 'forced']) if ((s[k] || []).length) add('subs', [...new Set(s[k])].join(' '), TF.t('fnd_' + k), TF.t('tip_' + k));
+          for (const a of f.text || []) add('text', `${a.lang} ${a.label}`, TF.t('fnd_text' + (a.role === 'forced' ? '_forced' : '')), TF.t('tip_text'));
           const c = f.clean || {}, junk = [c.title && TF.t('fnd_title'), c.tags && TF.t('fnd_tags'), c.attachments && TF.t('fnd_att'), c.pictures && TF.t('fnd_pic')].filter(Boolean);
           if (junk.length) add('clean', TF.t('kind_clean'), junk.join(', '), TF.t('tip_clean', c.title || '–', c.tags || 0, c.attachments || 0));
           const y = f.style || {}, st = [y.order && TF.t('fnd_order'), y.names && TF.t('fnd_names'), y.defaults && TF.t('fnd_defaults')].filter(Boolean);

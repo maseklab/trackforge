@@ -19,6 +19,9 @@ python -m trackforge_core [volby] <příkaz> ...
   probe SOUBOR...                       stopy souborů tak, jak je čte desktopová aplikace
   roles CESTA... [--no-audio]           komentáře a zvukový popis mezi zvukovými stopami
   subs CESTA...                         forced, SDH a komentáře mezi titulky, forced titulky uvnitř PGS (čte celé soubory)
+  ocr CESTA... [--langs JAZYK,JAZYK] [--srt SLOŽKA]
+                                        obrázkové titulky (Blu-ray, DVD) přečtené jako text, s titulky, kterými si není jistý
+                                        (filmy, soubory .sup a .idx; čte celé soubory)
   solve DOBRÝ DABING [--points 5|10|15|25] [--mode classic|envelope|optical] [--rule anchors|legacy]
                 [--add IDX...] [--keep-good IDX...] [--no-fps] [--repair SLOŽKA]
                                         tempo a posun dabingu + ověření po celé délce filmu
@@ -53,7 +56,7 @@ solve / verify / map:  --ref-good IDX --ref-bad IDX   referenční stopy (index 
                  --no-fps                       nepoužít snímkování videí (solve)
                  --repair SLOŽKA                přidávaná stopa AC-3 / E-AC-3, která plave nebo skáče, se bez převodu
                                                 opraví do této složky (solve)
-roles / subs / dts / own / quality: --no-recursive   jinak se ve složkách hledají .mkv i v podsložkách
+roles / subs / ocr / dts / own / quality: --no-recursive   jinak se ve složkách hledají .mkv i v podsložkách
 Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak sada nástrojů,
                                                 jinak PATH)
                  --tools auto|set|path          které nástroje: sada, když je stažená / jen sada / nikdy sada
@@ -62,8 +65,8 @@ Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cest
                  --temp SLOŽKA, --workers N
 ```
 
-Filmy zapisuje jen `dts merge` a `gap fix`; `tools install` zapisuje jen do složky se sadami nástrojů; všechny ostatní příkazy jen
-čtou.
+Filmy zapisuje jen `dts merge` a `gap fix`; `solve --repair` zapisuje nové stopy a `ocr --srt` soubory SRT do své složky; `tools install`
+zapisuje jen do složky se sadami nástrojů; všechny ostatní příkazy jen čtou.
 
 **Výstup je vždy jeden objekt JSON** na stdout (UTF-8), i po chybě:
 
@@ -238,6 +241,24 @@ změří `solve` nebo `map`.
 | `noise_db` | jak hluboko pod hlasitými místy je šum (25 = kazeta, 40 = čistý zvuk); `null` = žádný není slyšet |
 | `loud_db`, `clipped` | úroveň hlasitých míst, podíl uříznutých vzorků |
 | `grade`, `score`, `text` | `good`, `fair`, `poor` (dobrý, ucházející, špatný); jedno číslo pro výběr mezi dvěma kopiemi dabingu; totéž jako věta v `--lang` |
+
+### `ocr` (od 0.36.0-dev.6)
+
+`files[]`: `path`, `error` a `tracks[]`. Z filmu se čtou stopy, jejichž jazyk nemá titulky jako text; vynucené titulky jedné stopy jsou v seznamu jako
+samostatná stopa.
+
+| Pole | Význam |
+|---|---|
+| `idx`, `mkv_id`, `lang`, `codec`, `title` | stopa (`idx` = index z ffprobe, `mkv_id` = číslo v mkvmerge) |
+| `role` | `full` = celé titulky, `forced` = vynucené, `sdh` = pro neslyšící (pozná je i podle toho, co je v nich napsané), `comment` = komentář |
+| `status` | `read` = přečteno; `empty` = žádné titulky; `strange` = písmo, které nezná; `failed` = chyba (`detail` = proč) |
+| `captions`, `cues` | titulků ve stopě, titulků s textem |
+| `sure`, `doubt` | jak moc si je celkově jistý (0 až 1), kolik titulků má někdo prohlédnout |
+| `doubtful[]` | tyto titulky: `start` (s), `text`, `sure` |
+| `srt` | soubor zapsaný s `--srt` |
+
+Čte 22 jazyků psaných latinkou, mezi nimi češtinu, slovenštinu, polštinu, maďarštinu, němčinu, francouzštinu, španělštinu a angličtinu. Jak se
+písmena učila, popisuje [`scripts/ocr`](../../scripts/ocr/README.md).
 
 ### `dts scan`, `dts verify`, `dts merge`
 

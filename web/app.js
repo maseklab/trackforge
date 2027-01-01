@@ -54,7 +54,7 @@
   <main class="max-w-[1640px] mx-auto px-2.5 sm:px-5 pt-4"><component v-if="S.loaded" :is="page"></component><div v-else class="p-16 text-center text-mute text-sm">{{ t(S.offline ? 'offline_text' : 'loading') }}</div></main>
 
   <nav class="md:hidden fixed inset-x-0 z-40 bg-deep border-t border-line hb-mnav" :aria-label="t('pages')"><div class="grid grid-cols-[repeat(6,minmax(0,1fr))]"><button v-for="m in items" :key="m.id" type="button" class="relative flex flex-col items-center justify-center gap-0.5 min-h-[56px] cursor-pointer" :class="S.tab === m.id ? 'text-accent-text' : 'text-mute'" @click="go(m.id)" :data-mtab="m.id"><tf-ico :n="m.icon" c="w-6 h-6"></tf-ico><span class="text-[9px] min-[400px]:text-[10px] tracking-tighter min-[400px]:tracking-normal font-bold uppercase leading-none">{{ t('mtab_' + m.id) }}</span><span v-if="m.n" class="hb-badge absolute top-1 left-1/2 ml-2 !text-[9px]" :class="m.cls">{{ num(m.n) }}</span><span v-if="S.tab === m.id" class="absolute top-0 inset-x-4 h-0.5 rounded-full bg-accent-line"></span></button></div></nav>
-  <tf-film v-if="S.film" :key="'f' + S.film"></tf-film><tf-job v-if="S.job" :key="'j' + S.job"></tf-job><tf-wizard v-if="S.wizard"></tf-wizard>
+  <tf-film v-if="S.film" :key="'f' + S.film"></tf-film><tf-job v-if="S.job" :key="'j' + S.job"></tf-job><tf-read v-if="S.words" :key="'w' + S.words"></tf-read><tf-wizard v-if="S.wizard"></tf-wizard>
   <div class="fixed right-4 bottom-20 md:bottom-4 z-[80] flex flex-col gap-2 items-end pointer-events-none max-w-[92vw]" role="status" data-toasts><div v-for="n in S.toasts" :key="n.id" class="hb-toast" :class="'is-' + n.type">{{ n.msg }}</div></div>
 </div>`,
   };
@@ -70,7 +70,7 @@
   TF.S.tab = from ? from.tab : 'dubs';
   TF.S.sub = from ? from.sub || '' : '';
   history.replaceState({ tab: TF.S.tab, sub: TF.S.sub }, '', '/');
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (TF.S.job) TF.closeWindow('job'); else if (TF.S.film) TF.closeWindow('film'); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (TF.S.words) TF.closeWindow('words'); else if (TF.S.job) TF.closeWindow('job'); else if (TF.S.film) TF.closeWindow('film'); } });
   app.mount('#app');
   TF.poll();
 })();

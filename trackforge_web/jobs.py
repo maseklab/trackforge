@@ -11,7 +11,7 @@ from sqlalchemy import func
 from trackforge_core import texts as core_texts
 from trackforge_core.context import PART_NAME
 
-from . import config, dubs, library, live, logs, settings, texts, tools
+from . import config, dubs, library, live, logs, reading, settings, texts, tools
 from .db import ACTIVE, Film, Job, read, write
 from .proc import Proc, progress_view
 
@@ -52,7 +52,7 @@ def add(film_ids, in_place=None, fixes=None, confirm=False, drop=None):
                 can.append("roles")
             want = [k for k in can if k in wanted]
             if not want:
-                skip("confirm" if f.dts == "check" and not confirm else "listen" if f.sync == "check" and "sync" in wanted else "nothing")
+                skip("confirm" if f.dts == "check" and not confirm else "listen" if f.sync == "check" and "sync" in wanted else "read" if f.text == "check" and "text" in wanted else "nothing")
                 continue
             j = Job(film_id=f.id, path=f.path, folder=f.folder, name=f.name, pos=pos, fixes=want, in_place=in_place, created=time.time(),
                     accept=list(f.proposals or []) if "dts" in want and confirm else [], findings=library.findings(f), size_before=f.size,
@@ -67,6 +67,25 @@ def add(film_ids, in_place=None, fixes=None, confirm=False, drop=None):
         live.bump("queue", "library")
         QUEUE.wake()
     return added, skipped
+
+
+def add_text(film_id, in_place=None):
+    """The text that was read (and put right) goes into the film, also when an older version of it is there already. Returns the id of the job."""
+    with write() as s:
+        f = s.get(Film, film_id)
+        if f is None or not reading.ready(f) or s.query(Job.id).filter(Job.film_id == film_id, Job.status.in_(ACTIVE)).first():
+            return 0
+        f.texts = reading.change(f, "", ok=True)
+        j = Job(film_id=f.id, path=f.path, folder=f.folder, name=f.name, pos=(s.query(func.max(Job.pos)).filter(Job.status.in_(ACTIVE)).scalar() or 0) + 1, fixes=["text"],
+                in_place=settings.get("in_place") if in_place is None else bool(in_place), created=time.time(), findings=library.findings(f), size_before=f.size)
+        s.add(j)
+        s.flush()
+        job_id = j.id
+        library.judge(f, fresh=False)
+    logs.say("log_jobs_added", 1, src="job")
+    live.bump("queue", "library")
+    QUEUE.wake()
+    return job_id
 
 
 def leave(film_ids, kind="dts"):
@@ -112,10 +131,11 @@ class Running(Proc):
 
 def task_of(j):
     """What the process gets to do."""
-    if j.kind == "dub":
-        return dubs.task_of(j)
-    return {"kind": "fix", "path": j.path, "fixes": j.fixes, "in_place": j.in_place, "accept": j.accept or [], "out": out_name(j.path, settings.get("lang")),
-            **library.task_for(j.film_id, j.fixes, j.drop)}
+    task = dubs.task_of(j) if j.kind == "dub" else {"kind": "fix", "path": j.path, "fixes": j.fixes, "in_place": j.in_place, "accept": j.accept or [],
+                                                    "out": out_name(j.path, settings.get("lang")), **library.task_for(j.film_id, j.fixes, j.drop)}
+    if (task.get("finish") or {}).get("text"):
+        task["finish"]["text_to"] = reading.job_folder(j.id)
+    return task
 
 
 def _set(job_id, **values):
@@ -396,10 +416,15 @@ class Queue:
             if f is not None:
                 _note_film(f, j, r, now)
             film_id = j.film_id
+        if fixed:                                         # before the library looks at the film
+            reading.keep(out, job_id)
+            reading.touch(out)
         if kind == "dub":
             dubs.finished(dub_id, out)
             if fixed:
                 library.look_new(out, (r.get("dub") or {}).get("sync") or "")
+        elif fixed and not in_place and "text" in fixes:
+            library.look_new(out)                         # so that its captions can be looked at
         elif fixed and in_place:
             # the film on the disk is another one now: read it again, the list must show what is really there
             library.recheck([film_id])
@@ -620,8 +645,18 @@ def job_view(j, full=False):
         d.update(progress_view(v), step=step_text(v["step"]), aside=j.id in QUEUE.aside)
     if full:
         d.update(path=j.path, out_path=j.out_path, detail=j.detail, result=result_view(j.result or {}), confirmed_text=[
-            core_texts.dts_proposal_text(p, texts.current) for p in j.accept or []])
+            core_texts.dts_proposal_text(p, texts.current) for p in j.accept or []], words=_words(j))
     return d
+
+
+def _words(j):
+    """The film whose subtitles this job has read, when somebody should look at some captions."""
+    if j.outcome != "fixed" or not j.out_path:
+        return None
+    with read() as s:
+        f = s.query(Film).filter(Film.path == j.out_path).first()
+    n = reading.doubt(f.texts) if f is not None else 0
+    return {"film": f.id, "doubt": n} if n else None
 
 
 def result_view(r):

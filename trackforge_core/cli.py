@@ -3,6 +3,7 @@
   python -m trackforge_core probe FILE...
   python -m trackforge_core roles PATH... [--no-audio] [--no-recursive]
   python -m trackforge_core subs PATH... [--no-recursive]
+  python -m trackforge_core ocr PATH... [--langs cze,eng] [--srt DIR] [--no-recursive]
   python -m trackforge_core solve GOOD BAD [--ref-good IDX --ref-bad IDX] [--points 10] [--mode classic|envelope|optical]
                                  [--rule anchors|legacy] [--add IDX ...] [--keep-good IDX ...] [--no-fps]
   python -m trackforge_core verify GOOD BAD --tempo T --delay D [--ref-good IDX --ref-bad IDX] [--mode classic|envelope]
@@ -18,7 +19,8 @@
   python -m trackforge_core tools install [--file ARCHIVE]
 
 Only `dts merge` writes to films: a new file next to the original, or with --in-place the original is replaced after the
-full check passed. `tools install` writes only into the folder of the tool set. Everything else only reads. When the separate core has the same sound as DTS-HD at another time, it
+full check passed. `tools install` writes only into the folder of the tool set, `ocr --srt` only SRT files into the given folder. Everything else
+only reads. When the separate core has the same sound as DTS-HD at another time, it
 is removed only with --accept-shifted, otherwise the file waits (status "waiting", nothing is written). DTS-HD is never
 moved. Another track of the same language (the control track) is measured against both as information.
 
@@ -180,6 +182,43 @@ def cmd_subs(args, ctx):
             text = f"{subs_role_text(r['role'], args.lang)} ({subs_confidence_text(r['confidence'], args.lang)}): {subs_reason_text(r, args.lang)}"
             items.append(dict(t, **r, text=text, forced_text=subs_forced_text(r, args.lang)))
         out["files"].append({"path": f, "tracks": items})
+    return out
+
+
+def cmd_ocr(args, ctx):
+    """Picture subtitles as text: of films (the tracks worth reading), or of .sup and .idx files. Writes only the SRT files into --srt."""
+    from . import ocr
+    from .dts import list_media
+    from .probe import probe_tracks
+    langs = [x.strip() for x in args.langs.split(",") if x.strip()] or None
+    single = [p for p in args.paths if p.lower().endswith((".sup", ".idx"))]
+    films = [p for p in args.paths if p not in single]
+    todo = [(p, None) for p in single] + [(p, True) for p in (list_media(films, recursive=not args.no_recursive) if films else [])]
+    out = _base("ocr")
+    out["files"] = []
+    if args.srt:
+        os.makedirs(args.srt, exist_ok=True)
+    for n, (f, film) in enumerate(todo):
+        ctx.check()
+        row = {"path": f, "error": None, "tracks": []}
+        try:
+            with ctx.span(n / len(todo), (n + 1) / len(todo)):
+                if film:
+                    subs = probe_tracks(ctx, f, estimate=False)["subs"]
+                    tracks = ocr.wanted(subs, langs)
+                    got = ocr.read_tracks(ctx, f, tracks, others=subs) if tracks else []
+                else:
+                    got = [ocr.read_file(ctx, f, langs[0] if langs else "und")]
+            for r in got:
+                t = {**r.brief(), "doubtful": [{"start": r.cues[i][0], "text": r.cues[i][2], "sure": r.cues[i][3]} for i in r.doubt], "srt": None}
+                if args.srt and r.cues:
+                    name = os.path.splitext(os.path.basename(f))[0] + (f".{r.idx}.{r.lang}" + (f".{r.role}" if r.role != ocr.FULL else "") if film else "") + ".srt"
+                    t["srt"] = os.path.join(args.srt, name)
+                    ocr.write_srt(t["srt"], r)
+                row["tracks"].append(t)
+        except (ToolError, OSError, ValueError, RuntimeError) as e:
+            row["error"] = str(e)[:300]
+        out["files"].append(row)
     return out
 
 
@@ -433,6 +472,12 @@ def build_parser():
     p.add_argument("paths", nargs="+")
     p.add_argument("--no-recursive", action="store_true")
 
+    p = sub.add_parser("ocr", help="picture subtitles (Blu-ray, DVD) read as text, with the captions it is not sure of (reads whole films)")
+    p.add_argument("paths", nargs="+", help="films, folders, .sup or .idx files")
+    p.add_argument("--langs", default="", help="languages of a film (cze,eng; default: all it can read), or the language of a .sup / .idx file")
+    p.add_argument("--srt", help="folder for the text as SRT files")
+    p.add_argument("--no-recursive", action="store_true")
+
     for name, hlp in (("solve", "tempo and delay of a dub + verification (writes nothing)"),
                       ("verify", "verification of a given tempo and delay over the whole film")):
         p = sub.add_parser(name, help=hlp)
@@ -541,7 +586,7 @@ def main(argv=None):
         res.update(ok=False, error={"code": "not_found", "message": "; ".join(missing)})
         _out(res, args)
         return 1
-    handlers = {"probe": cmd_probe, "roles": cmd_roles, "subs": cmd_subs, "solve": cmd_solve, "verify": cmd_verify, "map": cmd_map, "own": cmd_own, "pair": cmd_pair,
+    handlers = {"probe": cmd_probe, "roles": cmd_roles, "subs": cmd_subs, "ocr": cmd_ocr, "solve": cmd_solve, "verify": cmd_verify, "map": cmd_map, "own": cmd_own, "pair": cmd_pair,
                 "quality": cmd_quality, "dts": cmd_dts, "gap": cmd_gap}
     try:
         if args.cmd == "tools":

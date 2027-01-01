@@ -18,7 +18,7 @@ from trackforge_core.dts import scan_file as dts_scan
 from trackforge_core.finish import Finish
 from trackforge_core.gap import scan_file as gap_scan
 
-from . import config, live, logs, settings, texts, tools
+from . import config, live, logs, reading, settings, texts, tools
 from .db import ACTIVE, Film, Job, Setting, read, write
 from .proc import Proc
 
@@ -43,9 +43,9 @@ def codec_label(codec, profile="", channels=0):
 
 
 # --- one film ---------------------------------------------------------------------------------------
-LOOKS = ("ac3", "roles", "subs", "clean", "style")     # findings of trackforge_core.look
-STATE_KEYS = {"watch", "fallback", "ass_to_srt", "drop_empty", "dedup_subs", "langs", "order", "names", "default_flag", "lang", "sync_limit_ms"}    # Settings that decide about them
-ROLES, DUBS = "roles", "sync"      # what listening looks for: commentaries and the like, or whether the dub fits
+LOOKS = ("ac3", "roles", "subs", "text", "clean", "style")     # findings of trackforge_core.look
+STATE_KEYS = {"watch", "fallback", "ass_to_srt", "drop_empty", "dedup_subs", "langs", "text_langs", "order", "names", "default_flag", "lang", "sync_limit_ms"}    # Settings that decide about them
+ROLES, DUBS, TEXTS = "roles", "sync", "text"      # what reading whole films looks for: commentaries and the like, whether the dub fits, what its pictures of subtitles say
 OPEN = "open_check"                # row of the settings: a check of dubs that goes on after the server starts again
 
 
@@ -94,6 +94,9 @@ def found(look, heard):
             out[k] = look[k]
     if "ac3" in out and not settings.get("fallback"):
         del out["ac3"]
+    pictures = core_look.text(look["tracks"], settings.text_langs() or None) if look.get("tracks") else None
+    if pictures:
+        out["text"] = {"tracks": pictures}
     style = core_look.style(look["tracks"], conventions()) if look.get("tracks") else None
     if style:
         out["style"] = style
@@ -159,6 +162,10 @@ def judge(f, fresh=True):
             new[k] = (was if was in ("kept", "check") else "todo") if todo[k] else ""
         if new["sync"] == "todo" and not all(t["sure"] for t in off):
             new["sync"] = "check"                         # a person should hear it first
+        if new["text"] == "todo" and (get("texts") or {}).get("state") == "read" and reading.doubt(get("texts")):
+            new["text"] = "check"                         # a person should look at the captions it is not sure of
+        elif new["text"] == "check" and not reading.doubt(get("texts")):
+            new["text"] = "todo"
         new["dub"] = dub_state(get("look"), get("dubs"))
         if get("fixed_out"):                              # the repaired film lies next to this one
             new.update({k: "" for k in settings.KINDS})
@@ -173,7 +180,7 @@ def judge(f, fresh=True):
 def state_of(states, fixed_at=0):
     """states: {kind: "" | todo | check | kept}. Only what the user watches makes a film one to be repaired."""
     watch = settings.get("watch")
-    if states.get("dts") == "check" or states.get("sync") == "check" and "sync" in watch:
+    if states.get("dts") == "check" or any(states.get(k) == "check" and k in watch for k in ("sync", "text")):
         return "check"
     if any(states.get(k) == "todo" for k in watch):
         return "fix"
@@ -195,12 +202,14 @@ def restate():
 
 
 def begin():
-    """After the start of the server: films of an older database learn whether they have a dub, a check of dubs that was not finished goes on."""
+    """After the start of the server: films of an older database learn whether they have a dub and only pictures of subtitles, a check of dubs
+    that was not finished goes on."""
     def run():
         with read() as s:
-            old = s.query(Film.id).filter(Film.dub.is_(None)).first()
+            old = s.query(Film.id).filter(or_(Film.dub.is_(None), Film.text.is_(None))).first()
         if old:
             restate()
+        reading.tidy()
         CHECK.resume()
     threading.Thread(target=run, name="library", daemon=True).start()
 
@@ -221,6 +230,7 @@ def save(rows, again=False):
         f = old.get(r["path"])
         same = f is not None and not r["error"] and (f.size, f.mtime_ns) == (r["size"], r["mtime_ns"])
         r["heard"], r["dubs"] = ((f.heard or {}), (f.dubs or {})) if same else ({}, {})
+        r["texts"] = (f.texts or {}) if same and f.texts else reading.about(r["path"], r["size"], r["mtime_ns"])
         if same and f.fixed_out and os.path.exists(f.fixed_out):
             r.update(fixed_at=f.fixed_at, fixed_out=f.fixed_out)
         keep = same and not again and f.rev != CHECK_REV      # read only because the check of a newer version looks for more
@@ -274,6 +284,7 @@ def finish_for(f, fixes):
     g, have = settings.get, found(f.look, f.heard) if f is not None else {}
     subs = have.get("subs") or {}
     return Finish(fallback=(g("fallback") or "ac3_640") if "ac3" in fixes else "", forced=subs["forced"][0] if "subs" in fixes and subs.get("forced") else "",
+                  text=(settings.text_langs() or ["*"]) if "text" in fixes else None, texts=reading.ready(f) if "text" in fixes and f is not None else None,
                   ass="subs" in fixes and g("ass_to_srt"), empty="subs" in fixes and g("drop_empty"), dedup="subs" in fixes and g("dedup_subs"),
                   clean="clean" in fixes, style="style" in fixes, order=settings.order() if "style" in fixes else None, names=g("names") if "style" in fixes else "keep",
                   clear_default="style" in fixes and g("default_flag") == "none", clear_title="clean" in fixes)
@@ -318,6 +329,28 @@ def measure_dub(path, stopped=lambda: False, again=False):
     verified. What is nearer than the smallest limit of Settings counts as in place, the rest is decided by judge()."""
     return _in_process({"kind": "own", "path": path, "langs": dub_langs(), "limit": settings.LIMITS["sync_limit_ms"][0] / 1000, "whole": settings.get("compare") != "quick",
                         "again": again}, stopped)
+
+
+def read_texts(path, stopped=lambda: False):
+    """Reads the picture subtitles of one film into its folder; returns the column texts."""
+    d = reading.folder(path)
+    _in_process({"kind": "texts", "path": path, "langs": settings.text_langs(), "folder": d}, stopped)
+    return reading.note(path, "read", d)
+
+
+def note_texts(path, column):
+    """What was read is in the folder of the film; the library learns about it. A writing nobody can read is not offered again."""
+    with write() as s:
+        f = s.query(Film).filter(Film.path == path).first()
+        if f is None:
+            return ""
+        f.texts, f.text = column, ""
+        f.reason = " ".join(x for x in (f.reason or "").split() if not x.startswith("text:"))
+        judge(f, fresh=False)
+        if f.text and column.get("state") == "read" and not any(t["status"] == "read" for t in column["tracks"]):
+            f.text, f.reason = "kept", (f.reason + " text:" + ("strange" if any(t["status"] == "strange" for t in column["tracks"]) else "unread")).strip()
+            f.state = state_of(states(f), f.fixed_at)
+        return f.text
 
 
 def note_heard(path, heard):
@@ -366,7 +399,7 @@ class Check:
                      "started": 0.0, "finished": 0.0, "stopped": False, "now": "", "warnings": []}
 
     def start(self, names=None, again=False, film_ids=None, deep="", since=0.0):
-        """deep: ROLES listens to the tracks of the given films (film_ids), DUBS measures their dubs – without film_ids those of all films
+        """deep: ROLES listens to the tracks of the given films (film_ids), TEXTS reads their picture subtitles, DUBS measures their dubs – without film_ids those of all films
         that were not measured yet (again: of all, but not those measured after since). The films are not read anew then."""
         with self.lock:
             if self.view["running"]:
@@ -480,11 +513,13 @@ class Check:
         """Listening reads much more than the check and uses all processors: one film after another. Measuring dubs mostly waits for the
         disk, so as many films at once as Settings allow for films with a dub."""
         v, stopped, it, lock = self.view, self.stop_flag.is_set, iter(todo), threading.Lock()
-        logs.say("log_hear_start" if what == ROLES else "log_dubs_start", len(todo), src="check")
+        logs.say({ROLES: "log_hear_start", DUBS: "log_dubs_start", TEXTS: "log_texts_start"}[what], len(todo), src="check")
 
         def one(p):
             if what == ROLES:
                 return note_heard(p, hear(p, stopped)) == "fix"
+            if what == TEXTS:
+                return note_texts(p, read_texts(p, stopped)) in ("todo", "check")
             return note_dubs(p, measure_dub(p, stopped, again)) in ("todo", "check")
 
         def work():
@@ -508,7 +543,7 @@ class Check:
                     v["found"] += new
                     v["done"] += 1
                 live.bump("library")
-        threads = [threading.Thread(target=work, name=f"deep-{n}", daemon=True) for n in range(1 if what == ROLES else settings.get("measure_slots"))]
+        threads = [threading.Thread(target=work, name=f"deep-{n}", daemon=True) for n in range(settings.get("measure_slots") if what == DUBS else 1)]
         for t in threads:
             t.start()
         for t in threads:
@@ -570,6 +605,31 @@ def _dubs_to_do(names, again, since):
             x = x.filter(Film.folder.in_(names))
         rows = x.order_by(func.lower(Film.name), Film.id).all()
     return [p for p, st, d in rows if st == "wait" or again and (d or {}).get("at", 0) < since]
+
+
+def texts_page(film_id, track, which, q, offset):
+    """Captions of a track that was read; None = there is no such."""
+    with read() as s:
+        f = s.get(Film, film_id)
+    try:
+        return reading.rows(f, track, which, q, offset) if f is not None else None
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+def texts_change(film_id, track, new, done):
+    """A person has put captions right, or said that they are. False = there is no such track."""
+    with write() as s:
+        f = s.get(Film, film_id)
+        try:
+            if f is None or not track:
+                return False
+            f.texts = reading.change(f, track, new, done)
+        except (KeyError, OSError, ValueError):
+            return False
+        judge(f, fresh=False)
+    live.bump("library")
+    return True
 
 
 # --- what the pages show ----------------------------------------------------------------------------
@@ -654,8 +714,22 @@ def findings(f):
               "core": codec_label("dts", p["core"]["profile"], p["core"]["channels"]), "saving": p["saving"]} for p in f.pairs or []]
     more = found(f.look, f.heard)
     return {"sync": [dub_view(t) for t in off_dubs(f.dubs)] if f.sync else [], "gaps": gaps, "lost": lost, "pairs": pairs, "saving": f.saving or 0, "ac3": [track_name(t) for t in (more.get("ac3") or {}).get("tracks", [])],
-            "roles": [track_name(t) for t in (more.get("roles") or {}).get("tracks", [])], "subs": more.get("subs") or {}, "clean": more.get("clean") or {},
+            "roles": [track_name(t) for t in (more.get("roles") or {}).get("tracks", [])], "subs": more.get("subs") or {}, "text": [text_view(t) for t in (more.get("text") or {}).get("tracks", [])], "clean": more.get("clean") or {},
             "style": more.get("style") or {}}
+
+
+def text_view(t):
+    """A picture track without a text, or a track that was read, for the pages."""
+    return {"lang": t["lang"], "label": SUB_NAMES.get(t["codec"], t["codec"]), "role": t["role"], "n": t.get("captions") or (t.get("frames") or 0) // (2 if t["codec"] == "hdmv_pgs_subtitle" else 1)}
+
+
+def texts_view(f):
+    """What was read in the picture subtitles of a film. None = nothing was."""
+    c = f.texts or {}
+    if not c.get("tracks"):
+        return None
+    return {"state": c["state"], "at": c["at"], "doubt": reading.doubt(c), "edited": bool(c.get("edited")), "tracks": [
+        {**text_view(t), "file": t["file"], "status": t["status"], "cues": t["cues"], "doubt": t["doubt"], "sure": t["sure"]} for t in c["tracks"]]}
 
 
 def dub_view(t):
@@ -704,7 +778,7 @@ def reason_text(codes):
     out = []
     for c in (codes or "").split():
         kind, code = c.split(":", 1)
-        out.append(texts.tr("why_left") if code == "left" else core_texts.own_reason_text(code, texts.current) if kind == "sync" else
+        out.append(texts.tr("why_left") if code == "left" else texts.tr("why_text_" + code) if kind == "text" and code != "same" else core_texts.own_reason_text(code, texts.current) if kind == "sync" else
                    core_texts.dts_reason_text(code, texts.current) if kind == "dts" else
                    core_texts.gap_reason_text(code, texts.current) if kind == "gap" else texts.tr("why_same", texts.tr("kind_" + kind)))
     return out
@@ -718,4 +792,4 @@ def detail(film_id):
         busy = _active(s)
         jobs = [{"id": j.id, "status": j.status, "outcome": j.outcome, "finished": j.finished} for j in
                 s.query(Job).filter(Job.film_id == f.id).order_by(Job.id.desc()).limit(10).all()]
-        return {**film_view(f, busy.get(f.id)), "path": f.path, "jobs": jobs, "tracks": tracks_view(f.look), "dubs": dubs_view(f), "error_detail": error_text(f.error) if f.error else ""}
+        return {**film_view(f, busy.get(f.id)), "path": f.path, "jobs": jobs, "tracks": tracks_view(f.look), "dubs": dubs_view(f), "texts": texts_view(f), "error_detail": error_text(f.error) if f.error else ""}

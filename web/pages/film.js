@@ -1,6 +1,9 @@
 // Window with one film of the library: its tracks, what was found, what would be done and what it means.
 (() => {
   const { t, tn, api, toast } = TF;
+  // what was read in the picture subtitles of a film
+  TF.parts['tf-texts'] = { props: { x: Object }, methods: { lang: a => TF.langName(a) }, template: `<ul class="space-y-1"><li v-for="a in x.tracks" :key="a.file" class="text-xs flex flex-wrap gap-x-2"><b class="text-ink">{{ lang(a.lang) }}<template v-if="a.role !== 'full'"> · {{ a.role === 'sdh' ? 'SDH' : t('fl_' + a.role) }}</template></b>
+    <span v-if="a.status === 'read'" class="text-soft">{{ t(x.state === 'added' ? 'rd_st_added' : 'rd_st_read', num(a.cues)) }}</span><span v-else class="text-warn-text">{{ t('why_text_' + (a.status === 'strange' ? 'strange' : 'unread')) }}</span><span v-if="a.status === 'read' && a.doubt" class="text-warn-text">{{ tn('rd_left', a.doubt) }}</span></li></ul>` };
   TF.parts['tf-film'] = {
     data: () => ({ d: null, inPlace: false, fixes: [], drop: [], busy: false, all: false }),
     computed: {
@@ -13,6 +16,7 @@
       nothing() { return !this.found.length && !this.d.error; },
       // the dubs are shown also when they fit: then it is said how well
       dubs() { return this.d.dubs || { state: '', tracks: [] }; },
+      texts() { return this.d.texts; },
       subs() { const s = this.d.found.subs || {}; return ['ass', 'empty', 'twice', 'forced'].filter(k => (s[k] || []).length).map(k => ({ k, langs: [...new Set(s[k])].join(', ') })); },
       junk() { const c = this.d.found.clean || {}; return [c.title && t('fnd_title') + ': ' + c.title, c.tags && t('fnd_tags_n', c.tags), c.attachments && t('fnd_att_n', c.attachments), c.pictures && t('fnd_pic')].filter(Boolean); },
       style() { const y = this.d.found.style || {}; return [y.order && t('fnd_order'), y.names && t('fnd_names_n', y.names), y.defaults && t('fnd_defaults_n', y.defaults)].filter(Boolean); },
@@ -39,7 +43,8 @@
         toast(tn('toast_queued', 1)); TF.poll(); this.close();
       },
       async leave(kind) { const r = await api('/api/library/leave', { films: [this.d.id], kind: kind || 'dts' }); if (!r.ok) return TF.fail(r); toast(tn('toast_left', 1)); TF.poll(); this.close(); },
-      async again(listen, dubs) { const r = await api('/api/library/check', { films: [this.d.id], listen: !!listen, dubs: !!dubs }); if (r.ok) { toast(t(dubs ? 'toast_dubs' : listen ? 'toast_hearing' : 'toast_checking')); TF.poll(); this.close(); } else toast(t('toast_check_running'), 'warn'); },
+      words() { const id = this.d.id; this.S.film = 0; TF.openWindow('words', id); },
+      async again(listen, dubs, texts) { const r = await api('/api/library/check', { films: [this.d.id], listen: !!listen, dubs: !!dubs, texts: !!texts }); if (r.ok) { toast(t(texts ? 'toast_texts' : dubs ? 'toast_dubs' : listen ? 'toast_hearing' : 'toast_checking')); TF.poll(); this.close(); } else toast(t('toast_check_running'), 'warn'); },
       // the page of dubs with the film as both films: there the dub can be heard at every place and put in order by hand
       async listen() { const r = await api(`/api/library/${this.d.id}/dub`, {}); if (!r.ok) return toast(t('err_' + (r.data.detail || 'unknown')), 'warn'); this.S.film = 0; TF.go('dubs', String(r.data.id)); },
       // the tracks by hand: the same page as for a film with a dub, only without the second film
@@ -62,8 +67,11 @@
     <div v-for="x in dubs.tracks" :key="x.idx" class="flex gap-2"><tf-ico :n="x.status === 'unknown' ? 'info' : 'check'" :class="x.status === 'unknown' ? 'text-mute' : 'text-ok-text'"></tf-ico><span class="text-soft"><b class="text-ink">{{ x.lang }} {{ x.label }}</b> {{ x.text }}</span></div>
     <button type="button" class="hb-btn hb-btn-sec hb-btn-s" :disabled="S.check.running" @click="again(false, true)" data-film-measure><tf-ico n="sliders" c="w-3.5 h-3.5"></tf-ico>{{ t(dubs.state === 'wait' ? 'dubs_measure' : 'dubs_measure_again') }}</button></section>
 
+  <section v-if="texts && !found.includes('text') && !d.error" class="hb-well p-3 text-xs space-y-1.5" data-film-texts><div class="flex items-center gap-2"><span class="hb-eyebrow !text-[11px] flex-1">{{ t('rd_title') }}</span><span class="hb-tag">ALFA</span></div>
+    <tf-texts :x="texts"></tf-texts><button type="button" class="hb-btn hb-btn-s" :class="texts.doubt ? 'hb-btn-pri' : 'hb-btn-sec'" @click="words" data-film-words><tf-ico n="eye" c="w-3.5 h-3.5"></tf-ico>{{ t('rd_open') }}</button></section>
+
   <section v-for="k in found" :key="k" class="hb-well p-4 space-y-2.5" :class="d[k] === 'check' ? '!border-warn' : ''" :data-find="k">
-    <div class="flex items-center gap-3"><button v-if="can && kinds.includes(k)" type="button" role="switch" :aria-checked="fixes.includes(k)" :aria-label="t('fix_' + k)" @click="toggle(k)" class="hb-sw" :class="fixes.includes(k) ? 'is-on' : ''"><i></i></button><div class="hb-title flex-1">{{ t('fix_' + k) }}</div><span v-if="k === 'sync'" class="hb-tag">ALFA</span><b v-if="k === 'dts'" class="text-ok-text font-mono text-xs">{{ t('saves', size(d.saving)) }}</b></div>
+    <div class="flex items-center gap-3"><button v-if="can && kinds.includes(k)" type="button" role="switch" :aria-checked="fixes.includes(k)" :aria-label="t('fix_' + k)" @click="toggle(k)" class="hb-sw" :class="fixes.includes(k) ? 'is-on' : ''"><i></i></button><div class="hb-title flex-1">{{ t('fix_' + k) }}</div><span v-if="k === 'sync' || k === 'text'" class="hb-tag">ALFA</span><b v-if="k === 'dts'" class="text-ok-text font-mono text-xs">{{ t('saves', size(d.saving)) }}</b></div>
     <p class="hb-help">{{ t('fix_' + k + '_text') }}</p>
     <template v-if="k === 'sync'"><ul class="space-y-1.5"><li v-for="x in dubs.tracks" :key="x.idx" class="text-xs flex flex-wrap gap-x-2 gap-y-0.5"><b class="text-ink">{{ x.lang }} {{ x.label }}</b><span :class="x.status === 'fits' ? 'text-ok-text' : 'text-warn-text'">{{ x.text }}</span><span v-if="!x.sure" class="text-warn-text w-full">{{ t('dubs_unsure') }}</span></li></ul>
       <div v-if="dubs.ref" class="text-[11px] text-mute">{{ t('dubs_ref', dubs.ref.lang + ' ' + dubs.ref.label) }}</div>
@@ -75,6 +83,8 @@
     <div v-if="k === 'ac3'" class="flex flex-wrap gap-1.5"><span v-for="a in d.found.ac3" :key="a.idx" class="hb-tag"><span>{{ a.lang }} {{ a.label }}</span></span></div>
     <ul v-if="k === 'roles'" class="space-y-1"><li v-for="a in d.found.roles" :key="a.idx"><label class="flex items-center gap-2 text-xs cursor-pointer"><input type="checkbox" class="hb-check" :checked="drop.includes(a.idx)" :disabled="!can || !fixes.includes('roles')" @change="flip(a.idx)"><b class="text-ink">[{{ a.idx }}] {{ a.lang }} {{ a.label }}</b><span class="text-mute">{{ t('role_' + a.role) }}<template v-if="a.title"> · {{ a.title }}</template></span></label></li></ul>
     <ul v-if="k === 'subs'" class="space-y-1 text-xs"><li v-for="x in subs" :key="x.k"><b class="text-ink">{{ x.langs }}</b> <span class="text-mute">{{ t('how_' + x.k) }}</span></li></ul>
+    <template v-if="k === 'text'"><tf-texts v-if="texts" :x="texts"></tf-texts><div v-else class="flex flex-wrap gap-1.5"><span v-for="(a, i) in d.found.text" :key="i" class="hb-tag"><span>{{ a.lang }} {{ a.label }}</span><span v-if="a.n" class="hb-tag-sub">{{ num(a.n) }}×</span><span v-if="a.role !== 'full'" class="hb-tag-sub">{{ a.role === 'sdh' ? 'SDH' : t('fl_' + a.role) }}</span></span></div>
+      <div class="flex gap-2 flex-wrap"><button v-if="texts && texts.tracks.some(x => x.status === 'read')" type="button" class="hb-btn hb-btn-s" :class="d.text === 'check' ? 'hb-btn-pri' : 'hb-btn-sec'" @click="words" data-film-words><tf-ico n="eye" c="w-3.5 h-3.5"></tf-ico>{{ t('rd_open') }}</button><button type="button" class="hb-btn hb-btn-sec hb-btn-s" :disabled="S.check.running" @click="again(false, false, true)" :data-tip-text="t('rd_read_h')" data-film-read><tf-ico n="doc" c="w-3.5 h-3.5"></tf-ico>{{ t(texts ? 'rd_again' : 'rd_read') }}</button></div></template>
     <ul v-if="k === 'clean'" class="space-y-1 text-xs text-soft"><li v-for="x in junk" :key="x" class="break-words">{{ x }}</li></ul>
     <ul v-if="k === 'style'" class="space-y-1 text-xs text-soft"><li v-for="x in style" :key="x">{{ x }}</li></ul>
   </section>

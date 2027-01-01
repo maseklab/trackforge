@@ -79,7 +79,7 @@
       async check(body) {
         this.menu = false;
         const r = await api('/api/library/check', body || {});
-        if (r.ok) { if (body && (body.listen || body.dubs)) this.k.sel = []; TF.poll(); }
+        if (r.ok) { if (body && (body.listen || body.dubs || body.texts)) this.k.sel = []; TF.poll(); }
         else toast(t(r.data.detail === 'tools_missing' ? 'toast_no_tools' : 'toast_check_running'), 'warn');
       },
       async stop() { await api('/api/library/stop', {}); TF.poll(); },
@@ -93,7 +93,8 @@
         if (r.data.added) toast(tn('toast_queued', r.data.added));
         if (s.confirm) toast(tn('toast_need_confirm', s.confirm), 'warn');
         if (s.listen) toast(tn('toast_need_listen', s.listen), 'warn');
-        if (!r.data.added && !s.confirm && !s.listen) toast(t('toast_nothing_queued'), 'warn');
+        if (s.read) toast(tn('toast_need_read', s.read), 'warn');
+        if (!r.data.added && !s.confirm && !s.listen && !s.read) toast(t('toast_nothing_queued'), 'warn');
         this.k.sel = this.k.sel.filter(i => !ids.includes(i));
         this.k.inPlace = null; this.k.fixes = null;
         TF.poll();
@@ -112,6 +113,7 @@
         if (!hard || TF.confirmed('sel')) this.send(this.k.sel, this.allCheck, this.allCheck ? null : this.fixes);
       },
       open(row) { TF.openWindow('film', row.id); },
+      words(row) { TF.openWindow('words', row.id); },
       stateChip(r) {
         if (r.job) return r.job.status === 'RUNNING' ? { c: 'hb-chip-run', t: t('st_running') } : { c: 'hb-chip-accent', t: t(r.job.status === 'PAUSED' ? 'st_paused' : 'st_queue') };
         return { fix: { c: '', t: t('st_fix') }, check: { c: 'hb-chip-warn', t: t('st_check') }, done: { c: 'hb-chip-ok', t: t('st_done') }, kept: { c: '', t: t('st_kept') },
@@ -119,7 +121,7 @@
       },
       why(r) {
         if (r.job) return `#${r.job.id}`;
-        if (r.state === 'check') return r.proposals.map(p => t('core_plays', p.text)).join('; ') || t(r.sync === 'check' ? 'why_listen' : 'why_check');
+        if (r.state === 'check') return r.proposals.map(p => t('core_plays', p.text)).join('; ') || t(r.sync === 'check' ? 'why_listen' : r.text === 'check' ? 'why_read' : 'why_check');
         if (r.state === 'error') return r.error;
         if (r.state === 'done') return fmt.when(r.fixed_at);
         return r.reason.join('; ');
@@ -160,7 +162,7 @@
     </div>
     <div v-if="c.running" class="hb-well px-3 py-2.5 space-y-2" data-lib-progress>
       <div class="flex items-center justify-between gap-3 text-xs">
-        <span class="font-bold text-accent-text truncate">{{ c.phase === 'list' ? t('check_listing', num(c.total)) : t({ roles: 'check_hearing', sync: 'check_dubs' }[c.deep] || 'check_reading', num(c.done), num(c.total)) }}</span>
+        <span class="font-bold text-accent-text truncate">{{ c.phase === 'list' ? t('check_listing', num(c.total)) : t({ roles: 'check_hearing', sync: 'check_dubs', text: 'check_texts' }[c.deep] || 'check_reading', num(c.done), num(c.total)) }}</span>
         <span class="text-mute shrink-0">{{ t('check_found', num(c.found)) }}<template v-if="c.unchanged"> · {{ t('check_unchanged', num(c.unchanged)) }}</template></span>
       </div>
       <div class="hb-bar"><i class="is-check" :class="c.phase === 'list' ? 'hb-pulse' : ''" :style="{ width: (c.phase === 'list' ? 100 : percent) + '%' }"></i></div>
@@ -189,6 +191,7 @@
         <td><div class="flex gap-1.5 justify-end">
           <tf-sq v-if="free.includes(r)" icon="queue-add" :label="t(r.dts === 'check' ? 'act_look' : 'act_queue')" :armed="'row' + r.id" :question="t('q_overwrite')" :disabled="busy" :class="r.dts === 'check' ? 'hb-sq-warn' : 'hb-sq-pri'" @click="sendRow(r)" size="w-5 h-5"></tf-sq>
           <tf-sq v-else-if="!r.job && r.sync === 'check' && watch.includes('sync')" icon="play" :label="t('act_listen')" class="hb-sq-warn" @click="open(r)" size="w-5 h-5"></tf-sq>
+          <tf-sq v-else-if="!r.job && r.text === 'check'" icon="eye" :label="t('rd_open')" class="hb-sq-warn" @click="words(r)" size="w-5 h-5"></tf-sq>
           <tf-sq icon="info" :label="t('act_detail')" class="text-accent-text" @click="open(r)" size="w-5 h-5"></tf-sq></div></td>
       </tr></tbody>
     </table>
@@ -203,6 +206,7 @@
       <div v-if="why(r) && !r.job" class="text-xs pl-6" :class="r.state === 'check' ? 'text-warn-text' : 'text-mute'">{{ why(r) }}</div>
       <div class="flex gap-2 justify-end"><tf-sq v-if="free.includes(r)" icon="queue-add" :label="t('act_queue')" :armed="'row' + r.id" :question="t('q_overwrite')" :disabled="busy" :class="r.dts === 'check' ? 'hb-sq-warn' : 'hb-sq-pri'" class="!w-11 !h-11" @click="sendRow(r)" size="w-5 h-5"></tf-sq>
         <tf-sq v-else-if="!r.job && r.sync === 'check' && watch.includes('sync')" icon="play" :label="t('act_listen')" class="hb-sq-warn !w-11 !h-11" @click="open(r)" size="w-5 h-5"></tf-sq>
+        <tf-sq v-else-if="!r.job && r.text === 'check'" icon="eye" :label="t('rd_open')" class="hb-sq-warn !w-11 !h-11" @click="words(r)" size="w-5 h-5"></tf-sq>
         <tf-sq icon="info" :label="t('act_detail')" class="!w-11 !h-11 text-accent-text" @click="open(r)" size="w-5 h-5"></tf-sq></div>
     </div>
   </div>
@@ -219,6 +223,7 @@
     <button v-if="allCheck" type="button" class="hb-btn hb-btn-sec" @click="leave" data-leave>{{ t('act_leave') }}</button>
     <tf-sq icon="audio" :label="t('hear_sel')" @click="check({ films: k.sel, listen: true })" data-hear></tf-sq>
     <tf-sq icon="sliders" :label="t('dubs_sel')" @click="check({ films: k.sel, dubs: true })" data-dubs-sel></tf-sq>
+    <tf-sq v-if="selRows.some(r => r.text)" icon="doc" :label="t('rd_sel')" @click="check({ films: k.sel, texts: true })" data-read-sel></tf-sq>
     <tf-sq icon="refresh" :label="t('check_again_sel')" @click="check({ films: k.sel })"></tf-sq>
     <tf-sq icon="x" :label="t('unselect')" @click="k.sel = []"></tf-sq>
     <div v-if="readOnly" class="w-full text-xs text-warn-text text-center">{{ t('read_only_sel') }}</div>

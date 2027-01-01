@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = "TrackForge-Windows"
 # what belongs to the program (folder app); nothing else gets in
 FILES = ["VERSION", "LICENSE", "THIRD-PARTY-NOTICES.md", "CHANGELOG.md", "requirements.txt", "requirements-web.txt"]
-TREES = {"trackforge_core": (".py", ".json"), "trackforge_web": (".py",), "web": (".html", ".js", ".css", ".svg", ".woff2", ".png", ".txt"), "windows": (".py", ".pyw", ".bat", ".ico", ".txt")}
+TREES = {"trackforge_core": (".py", ".json", ".npz"), "trackforge_web": (".py",), "web": (".html", ".js", ".css", ".svg", ".woff2", ".png", ".txt"), "windows": (".py", ".pyw", ".bat", ".ico", ".txt")}
 CRLF = (".bat", ".txt")
 
 RC = r'''#include <windows.h>

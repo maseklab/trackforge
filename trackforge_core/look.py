@@ -1,7 +1,7 @@
 """What could be better in a finished film, by its headers only: a language without AC-3, tracks labelled as a commentary or audio
 description, subtitles in ASS, empty ones and those stored twice, junk in the header, order and names of the tracks. Nothing here
 decides; the repairs (finish.py) look at the content themselves."""
-from . import clean, fallback, tags
+from . import clean, fallback, ocr, tags
 from .probe import mkvmerge_info, probe_tracks
 from .roles import label_role
 
@@ -14,7 +14,7 @@ def look(ctx, path):
       roles  {"tracks": [{idx, mkv_id, lang, codec, channels, role}]}     only when another track stays
       subs   {"ass": [lang], "empty": [lang], "twice": [lang]}
       clean  {"title", "tags", "attachments", "pictures"}
-      tracks {"audio": [...], "subs": [...]}     always: what the film has, also for style()"""
+      tracks {"audio": [...], "subs": [...]}     always: what the film has, also for text() and style()"""
     info = mkvmerge_info(ctx, path)
     t = probe_tracks(ctx, path, estimate=False)
     out, audio = {}, t["audio"]
@@ -64,6 +64,13 @@ def _junk(ctx, path, info):
         if now is not None and tags.needs_cleaning(now, tags.keep_global(now)):
             out["tags"] = max(1, len(tags.flat(tags.keep_global(now, None))) - len(tags.flat(tags.keep_global(now))))
     return out if any(out.values()) else None
+
+
+def text(tracks, langs=None):
+    """tracks: look()["tracks"]. Picture subtitles of languages that have none as text: [{idx, lang, codec, role, frames}]; langs None = all
+    that can be read."""
+    rows = [{"idx": s["idx"], "mkv_id": 0, "lang_raw": s["lang"], "codec": s["codec"], "forced": s["forced"], "is_sdh": s["sdh"], "is_comm": s["comment"], "frames": s["frames"]} for s in tracks.get("subs", [])]
+    return [{"idx": s["idx"], "lang": s["lang_raw"], "codec": s["codec"], "role": ocr.role_of(s), "frames": s["frames"]} for s in ocr.wanted(rows, langs)]
 
 
 def style(tracks, conv):

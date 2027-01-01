@@ -26,9 +26,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_probe", "t05_dts", "t06_gui_smoke",
          "t07_measure", "t08_control", "t09_fallback", "t13_toolset", "t14_mux", "t15_clean", "t17_gap", "t18_added", "t19_repair", "t21_subs", "t23_release", "t30_upkeep",
-         "t34_retime", "t35_align", "t36_parts", "t38_captions", "t42_own", "t45_episodes"]
+         "t34_retime", "t35_align", "t36_parts", "t38_captions", "t42_own", "t45_episodes", "t47_ocr"]
 # tests/web, the web application
-WEB = ["t25_server", "t26_queue", "t27_results", "t31_dubs", "t32_repairs", "t33_desktop", "t37_map", "t39_caps", "t43_own", "t44_container", "t46_find", "t28_browser", "t29_look"]
+WEB = ["t25_server", "t26_queue", "t27_results", "t31_dubs", "t32_repairs", "t33_desktop", "t37_map", "t39_caps", "t43_own", "t44_container", "t46_find", "t48_read", "t28_browser", "t29_look"]
 
 
 def web_missing(test):

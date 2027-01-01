@@ -5,3 +5,5 @@
 # Scripts of the command line of Windows need CRLF; the icon is not a text.
 *.bat text eol=crlf
 *.ico binary
+# What the reading of picture subtitles has learned (numbers)
+*.npz binary

@@ -36,6 +36,8 @@ DEFAULTS = {
     "drop_empty": True,
     "dedup_subs": True,
     "drop_ads": True,             # adverts of the pages separate subtitles come from
+    "sub_text": False,            # picture subtitles of the finished film also as text (they are read, trackforge_core.ocr)
+    "text_langs": [],             # languages of picture subtitles worth having as text ([] = those added to films, without any all)
     "take_forced": False,         # captions with the forced flag out of PGS (the whole result is read once more)
     "clean": True,                # title, tags, attachments, pictures
     "measure_slots": 2,           # films measured at once
@@ -52,7 +54,7 @@ LIMITS = {"slots": (1, 4), "check_threads": (1, 8), "gap_min_ms": (500, 60000), 
 THEMES = ("dark", "light", "oled", "graphite", "contrast")            # web/themes, the same as in HB Cluster
 CHOICES = {"lang": texts.LANGS, "theme": THEMES, "names": ("keep", "drop", "distinct"), "default_flag": ("none", "source", "first"),
            "fallback": ("", *FALLBACKS), "compare": ("auto", "whole", "quick"), "fill": ("original", "silence")}
-KINDS = ("sync", "gap", "dts", "ac3", "roles", "subs", "clean", "style")       # what the check of the library knows
+KINDS = ("sync", "gap", "dts", "ac3", "roles", "subs", "text", "clean", "style")       # what the check of the library knows
 KNOWN = "watch_known"             # row of the table: the findings that existed when the user chose what he watches
 LANG = re.compile(r"^(orig|\*|[a-z]{2,3})$")
 
@@ -149,6 +151,12 @@ def change(new):
 def langs():
     """Languages added from the film with the dub. [] = those the good film does not have."""
     return get("langs")
+
+
+def text_langs():
+    """Languages whose picture subtitles should also be text; [] = all."""
+    some = get("text_langs") or get("langs")
+    return [] if "*" in some else [x for x in some if x != "orig"]
 
 
 def order():

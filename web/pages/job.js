@@ -28,6 +28,7 @@
         toast(t('toast_saved')); this.close();
       },
       async openLog() { const r = await api(`/api/logs/history?days=30&job=${this.d.id}`); this.log = r.ok ? r.data.rows : []; },
+      words() { const id = this.d.words.film; this.S.job = 0; TF.openWindow('words', id); },
       film() { const id = this.d.film_id; this.S.job = 0; TF.go('library'); TF.openWindow('film', id); },
       pair() { const id = this.d.dub_id; this.S.job = 0; TF.go('dubs', String(id)); },
     },
@@ -45,6 +46,7 @@
 
   <section v-if="d.outcome" class="hb-well p-4 space-y-3" data-job-result><div class="hb-title">{{ t('job_result') }}</div>
     <ul class="space-y-1.5"><li v-for="(x, i) in [...d.result.gap, ...d.result.dts]" :key="i" class="text-xs flex gap-2"><tf-ico :n="x.ok ? 'check' : 'info'" :class="x.ok ? 'text-ok-text' : 'text-mute'"></tf-ico><span class="text-soft">{{ t('track_no', x.track) + (x.lang ? ' ' + x.lang : '') + (x.ms ? ' (' + ms(x.ms) + ')' : '') + ' – ' + x.text }}</span></li><li v-for="(x, i) in d.result.more" :key="'m' + i" class="text-xs flex gap-2"><tf-ico :n="x.warn ? 'alert' : 'check'" :class="x.warn ? 'text-warn-text' : 'text-ok-text'"></tf-ico><span class="text-soft">{{ x.text }}</span></li></ul>
+    <button v-if="d.words" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="words" data-job-words><tf-ico n="eye" c="w-3.5 h-3.5"></tf-ico>{{ t('rd_open') }}</button>
     <div v-if="d.outcome === 'fixed'" class="text-xs text-mute flex gap-2"><tf-ico n="shield"></tf-ico><span>{{ t(dub ? 'job_dub_checked' : 'job_checked') }}</span></div>
     <div v-if="d.outcome === 'waiting'" class="text-xs text-warn-text">{{ t('job_waits_text') }} <button type="button" class="hb-link" @click="film">{{ t('job_open_film') }}</button></div>
     <div v-if="d.outcome === 'nothing'" class="text-xs text-mute">{{ t('job_nothing_text') }}</div>

@@ -208,13 +208,15 @@ class CheckData(BaseModel):
     films: Optional[List[int]] = None
     listen: bool = False
     dubs: bool = False
+    texts: bool = False
 
 
 @app.post("/api/library/check")
 def library_check(data: CheckData):
     if not tools.ready.is_set():
         raise HTTPException(status_code=409, detail="tools_missing")
-    if not library.CHECK.start(data.folders, data.again, data.films, library.DUBS if data.dubs else library.ROLES if data.listen and data.films else ""):
+    if not library.CHECK.start(data.folders, data.again, data.films, library.DUBS if data.dubs else library.TEXTS if data.texts and data.films else
+                               library.ROLES if data.listen and data.films else ""):
         raise HTTPException(status_code=409, detail="check_running")
     return {"ok": True}
 
@@ -260,6 +262,36 @@ def library_film(film_id: int):
     if d is None:
         raise HTTPException(status_code=404, detail="not_found")
     return d
+
+
+class TextsData(BaseModel):
+    track: str = ""
+    texts: Optional[dict] = None
+    done: Optional[List[int]] = None
+    add: bool = False
+    in_place: Optional[bool] = None
+
+
+@app.get("/api/library/{film_id}/texts")
+def library_texts(film_id: int, track: str, which: str = "doubt", q: str = "", offset: int = 0):
+    """Captions that were read from pictures"""
+    r = library.texts_page(film_id, track, which, q, offset)
+    if r is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    return r
+
+
+@app.post("/api/library/{film_id}/texts")
+def library_texts_change(film_id: int, data: TextsData):
+    """What a person has put right; add: the text goes into the film"""
+    if (data.track or not data.add) and not library.texts_change(film_id, data.track, data.texts, data.done):
+        raise HTTPException(status_code=404, detail="not_found")
+    if data.add:
+        job = jobs.add_text(film_id, data.in_place)
+        if not job:
+            raise HTTPException(status_code=409, detail="nothing")
+        return {"ok": True, "job": job}
+    return {"ok": True, **library.detail(film_id)}
 
 
 # --- films with a dub --------------------------------------------------------------------------------

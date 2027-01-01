@@ -55,6 +55,7 @@ filmu se udělají jako jedna úloha.
 | **Chybí AC-3** | k DTS, TrueHD nebo FLAC přidá AC-3 (nebo E-AC-3) pro televizi, která je neumí |
 | **Komentáře a popis pro nevidomé** | odebere stopy, které vyberete; poslechem je pozná i bez názvu |
 | **Titulky** | ASS převede na SRT, odebere prázdné a stejné stopy, vytáhne vynucené titulky z Blu-ray titulků |
+| **Obrázkové titulky i jako text** (alfa) | přečte titulky z Blu-ray a DVD a přidá je jako text (SRT); obrázky zůstanou |
 | **Úklid** | název filmu, reklamní tagy, přílohy a obrázky v souboru |
 | **Pořadí a názvy** | pořadí jazyků, názvy stop a výchozí stopa podle *Nastavení → Dabing* |
 
@@ -64,6 +65,14 @@ Které nálezy mají film označit jako „k opravě“, vyberete v *Nastavení 
 porovná s původním zněním, které leží v tomtéž souboru, podle hudby a ruchů. Většina filmů je hotová do půl minuty; film, u kterého se
 jednotlivá místa neshodnou, se přečte od začátku do konce. Měření jde zastavit a příště pokračuje dalším filmem. Když výsledek není jistý,
 film se otevře v *Dabingu* s místy k poslechu a sám se neopraví.
+
+**Obrázkové titulky jako text** (alfa). Titulky z Blu-ray a DVD jsou obrázky: část přehrávačů je neukáže a Plex kvůli nim převádí celý film.
+TrackForge je přečte sám – bez Javy a bez internetu – v jazycích psaných latinkou, i s kurzívou, titulky nahoře v obraze a vynucenými
+titulky jako samostatnou stopou. Knihovna ukáže každý film, který má titulky ve vašich jazycích jen jako obrázky (*Nastavení → Knihovna*;
+aby film označila jako „k opravě“, musí se tam tento nález zapnout). *Přečíst a prohlédnout* v detailu filmu jen čte; titulky, kterými si
+program není jistý, ukáže s obrázkem, dají se opravit a potom přidat do filmu. Co opravíte později, nahradí první text. S *Nastavení → Dabing →
+Obrázkové titulky i jako text* je dostane i film složený na stránce *Dabing*. U velkého filmu trvá čtení minuty, protože se jednou
+přečte celý.
 
 ## Fronta a vzhled
 

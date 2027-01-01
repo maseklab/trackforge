@@ -33,19 +33,22 @@ class Film(Base):
     rev = Column(Integer, default=0)              # what the check looked for (library.CHECK_REV)
     state = Column(String, index=True, default="ok")   # fix | check | kept | ok | error
     # findings, each "" | todo | check (a person has to look first) | kept: a dub that is off its place, a sound that begins late, a DTS core
-    # stored twice, a language without AC-3, commentary / audio description, subtitles, junk in the header, order and names of the tracks
+    # stored twice, a language without AC-3, commentary / audio description, subtitles, pictures of subtitles without a text, junk in the
+    # header, order and names of the tracks
     sync = Column(String, default="")
     gap = Column(String, default="")
     dts = Column(String, default="")
     ac3 = Column(String, default="")
     roles = Column(String, default="")
     subs = Column(String, default="")
+    text = Column(String, default="")             # picture subtitles of a language that has none as text
     clean = Column(String, default="")
     style = Column(String, default="")
     look = Column(JSON, default=dict)             # trackforge_core.look.look
     heard = Column(JSON, default=dict)            # what listening to the tracks said (library.hear)
     dub = Column(String, index=True, default="")  # the check of its dub: "" (has none) | wait | fits | off | unknown
     dubs = Column(JSON, default=dict)             # what it measured (library.measure_dub)
+    texts = Column(JSON, default=dict)            # what was read in its picture subtitles (reading.py)
     gaps = Column(JSON, default=list)
     lost = Column(JSON, default=list)
     pairs = Column(JSON, default=list)

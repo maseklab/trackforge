@@ -61,6 +61,7 @@ of it; all repairs of a film are one job.
 | **Missing AC-3** | adds AC-3 (or E-AC-3) next to DTS, TrueHD or FLAC for a TV that cannot play them |
 | **Commentary and audio description** | removes the tracks you choose; by listening it recognises them without a name as well |
 | **Subtitles** | makes SRT from ASS, removes empty and duplicate tracks, takes forced captions out of Blu-ray subtitles |
+| **Picture subtitles also as text** (alpha) | reads the subtitles of Blu-rays and DVDs and adds them as text (SRT); the pictures stay |
 | **Clean-up** | title, advertising tags, attachments and pictures in the file |
 | **Order and names** | order of languages, names of tracks and the default track as set in *Settings → Dubbing* |
 
@@ -70,6 +71,14 @@ Which findings mark a film as "to be repaired" is chosen in *Settings → Librar
 the dub is compared with the original next to it in the same file, by music and effects. Most films are done within half a minute; a film
 where single places do not agree is read from the beginning to the end. The measuring can be stopped and goes on with the next film later.
 When the result is not certain, the film opens in *Dubbing* with the places to be listened to and is not repaired by itself.
+
+**Picture subtitles read as text** (alpha). Subtitles of Blu-rays and DVDs are pictures: many players do not show them and Plex converts the
+whole film because of them. TrackForge reads them by itself – without Java, without the internet – in languages written in Latin letters, with
+leaning letters, captions at the top of the picture and forced captions as a track of their own. The library shows every film that has the
+subtitles of your languages only as pictures (*Settings → Library*; the finding has to be switched on there to mark films as "to be
+repaired"). *Read and look* in the detail of a film only reads; the captions the program is not sure of are shown with their picture, can be
+put right, and then added to the film. What was put right later takes the place of the first text. With *Settings → Dubbing → Picture subtitles
+also as text* a film made on the page *Dubbing* gets them too. Reading takes minutes for a large film, because all of it is read once.
 
 ## Queue and look
 

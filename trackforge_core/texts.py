@@ -586,6 +586,9 @@ STEPS = {
     "retime.start": {"cs": "posouvám titulky", "en": "moving the subtitles"},
     "make.check": {"cs": "měřím dabing v hotovém filmu", "en": "measuring the dub in the finished film"},
     "maps.check": {"cs": "měřím části filmu", "en": "measuring the parts of the film"},
+    "ocr.take": {"cs": "vytahuji titulky z filmu (čte se celý)", "en": "taking the subtitles out of the film (all of it is read)"},
+    "ocr.read": {"cs": "čtu obrázkové titulky ({lang})", "en": "reading the picture subtitles ({lang})"},
+    "ocr.add": {"cs": "přidávám text titulků do filmu", "en": "adding the text of the subtitles to the film"},
     "captions.index": {"cs": "čtu časy titulků ve filmu", "en": "reading the times of the subtitles in the film"},
     "captions.read": {"cs": "vytahuji titulky z filmu (čte se celý)", "en": "taking the subtitles out of the film (all of it is read)"},
     "captions.listen": {"cs": "poslouchám řeč ve filmu", "en": "listening to the speech in the film"},
@@ -601,6 +604,7 @@ STEPS = {
 FINISH_STEPS = {
     "fallback": {"cs": "záložní zvuková stopa", "en": "fallback audio track"},
     "forced": {"cs": "hledám vynucené titulky", "en": "looking for forced captions"},
+    "text": {"cs": "obrázkové titulky jako text", "en": "picture subtitles as text"},
     "ass": {"cs": "převádím ASS na SRT", "en": "converting ASS to SRT"},
     "empty": {"cs": "hledám prázdné titulky", "en": "looking for empty subtitles"},
     "dedup": {"cs": "hledám titulky uložené dvakrát", "en": "looking for subtitles stored twice"},
@@ -617,6 +621,7 @@ CHECK_PROBLEMS = {
     "packets": {"cs": "ve výsledku by se změnilo i to, co mělo zůstat", "en": "the result would also change what was meant to stay"},
     "step_fallback": {"cs": "nepodařilo se vyrobit záložní zvukovou stopu", "en": "the fallback audio track could not be made"},
     "step_forced": {"cs": "nepodařilo se vytáhnout vynucené titulky", "en": "the forced captions could not be taken out"},
+    "step_text": {"cs": "nepodařilo se přidat přečtené titulky", "en": "the subtitles that were read could not be added"},
     "step_ass": {"cs": "nepodařilo se převést titulky ASS", "en": "the ASS subtitles could not be converted"},
     "step_empty": {"cs": "nepodařilo se odebrat prázdné titulky", "en": "the empty subtitles could not be removed"},
     "step_dedup": {"cs": "nepodařilo se odebrat titulky uložené dvakrát", "en": "the duplicate subtitles could not be removed"},
@@ -914,10 +919,10 @@ def subs_reason_text(result, lang="cs"):
 # Changes of the subtitles (trackforge_core.subs_fix): why the film stayed as it was
 SUBS_FIX = {
     "cs": {"probe_failed": "soubor nejde přečíst", "track_map_failed": "seznam titulků z ffprobe a mkvmerge nesouhlasí",
-           "mux_failed": "chyba mkvmerge ({detail})", "check_streams": "nový soubor má jiné stopy, než má mít ({detail})",
+           "no_text": "v titulcích se nepodařilo nic přečíst", "mux_failed": "chyba mkvmerge ({detail})", "check_streams": "nový soubor má jiné stopy, než má mít ({detail})",
            "replace_failed": "nový soubor nejde uložit na místo filmu, nejspíš ho má otevřený jiný program; film zůstal beze změny ({detail})"},
     "en": {"probe_failed": "the file cannot be read", "track_map_failed": "the subtitles listed by ffprobe and mkvmerge do not agree",
-           "mux_failed": "mkvmerge error ({detail})", "check_streams": "the new file has other tracks than it should have ({detail})",
+           "no_text": "nothing could be read in the subtitles", "mux_failed": "mkvmerge error ({detail})", "check_streams": "the new file has other tracks than it should have ({detail})",
            "replace_failed": "the new file could not take the place of the film, another program probably has it open; the film was left as it was ({detail})"},
 }
 
@@ -940,6 +945,8 @@ def finish_texts(done, lang="cs"):
         out.append({"text": text, "warn": warn})
     for d in done or []:
         k, st = d.get("step"), d.get("status")
+        for a in d.get("unread", []):                          # said also when nothing was added
+            add(f"titulky {a['lang']} se přečíst nepodařilo" if cs else f"the {a['lang']} subtitles could not be read", True)
         if st == "failed":
             name = FINISH_STEPS.get(k, {}).get(lang, k)
             add((f"{name}: nepovedlo se" if cs else f"{name}: failed") + (f" ({d['reason']})" if d.get("reason") else ""), True)
@@ -953,6 +960,12 @@ def finish_texts(done, lang="cs"):
                 add(f"{'přidaná záložní stopa' if cs else 'fallback track added'}: {a['lang']} {codec} {a['rate'].rstrip('k')} kb/s")
         elif k == "forced":
             add("vynucené titulky mají vlastní stopu" if cs else "forced captions have a track of their own")
+        elif k == "text":
+            for a in d.get("added", []):
+                kind = (("vynucené " if cs else "forced ") if a["forced"] else "")
+                add(f"{kind}titulky přečtené do textu: {a['lang']}, {a['count']}×" if cs else f"{kind}subtitles read as text: {a['lang']}, {a['count']}×")
+                if a.get("doubt"):
+                    add(f"nejisté titulky, na které se vyplatí podívat ({a['lang']}): {a['doubt']}" if cs else f"uncertain captions worth a look ({a['lang']}): {a['doubt']}", True)
         elif k == "ass":
             add(f"titulky ASS převedené na SRT: {d.get('added', 0)}" if cs else f"ASS subtitles converted to SRT: {d.get('added', 0)}")
         elif k in ("empty", "dedup"):

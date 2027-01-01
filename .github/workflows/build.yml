@@ -63,7 +63,7 @@ jobs:
       - name: FFmpeg and MKVToolNix (synthetic films)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg mkvtoolnix
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg mkvtoolnix fonts-liberation fonts-dejavu-core
 
       - name: Python packages and Chromium
         run: |
