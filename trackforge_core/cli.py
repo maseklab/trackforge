@@ -8,6 +8,9 @@
   python -m trackforge_core verify GOOD BAD --tempo T --delay D [--ref-good IDX --ref-bad IDX] [--mode classic|envelope]
                                  [--rule anchors|legacy] [--add IDX ...] [--keep-good IDX ...]
   python -m trackforge_core map GOOD BAD [--ref-good IDX --ref-bad IDX] [--add IDX ...] [--no-picture] [--no-fps]
+  python -m trackforge_core own PATH... [--langs cze,slo] [--limit 120] [--quick] [--no-recursive]
+  python -m trackforge_core pair FILM... --with FILE... [--langs cze,slo]
+  python -m trackforge_core quality PATH... [--no-recursive]
   python -m trackforge_core dts scan PATH... [--no-recursive] [--report DIR]
   python -m trackforge_core dts verify PATH... [--no-recursive]
   python -m trackforge_core dts merge PATH... [--in-place] [--no-recursive] [--suffix .dts_slouceno] [--accept-shifted]
@@ -96,7 +99,7 @@ def _base(command):
 
 def _paths(args):
     """Every file or folder given on the command line (they must exist – a missing one is an error, not an empty result)."""
-    out = list(getattr(args, "files", None) or []) + list(getattr(args, "paths", None) or [])
+    out = [p for k in ("files", "paths", "films") for p in getattr(args, k, None) or []]
     out += [v for v in (getattr(args, "good", None), getattr(args, "bad", None)) if v]
     return out
 
@@ -277,6 +280,63 @@ def cmd_map(args, ctx):
     return out
 
 
+def cmd_pair(args, ctx):
+    """Which file with a dub belongs to which film."""
+    import tempfile
+
+    from .alike import match_files
+    out = _base("pair")
+    with tempfile.TemporaryDirectory(prefix="tf_pair_", dir=ctx.temp_dir) as tmp:
+        out.update(match_files(ctx, args.films, args.files, tmp, [x.strip() for x in args.langs.split(",") if x.strip()]))
+    out["events"] = ctx.events
+    return out
+
+
+def cmd_quality(args, ctx):
+    """What is heard in every audio track of the files."""
+    from . import quality
+    from .dts import list_media
+    from .measure import Track
+    from .probe import get_duration, probe_tracks
+    from .texts import quality_text
+    out = _base("quality")
+    out["files"] = []
+    for f in list_media(args.paths, recursive=not args.no_recursive):
+        ctx.check()
+        row = {"path": f, "error": None, "tracks": []}
+        try:
+            seconds = get_duration(ctx, f)
+            for t in probe_tracks(ctx, f, estimate=False)["audio"]:
+                q = quality.measure(ctx, Track(f, t["idx"], int(t["channels"] or 0), t["lang_raw"]), seconds)
+                row["tracks"].append({"track": t["idx"], "lang": t["lang_raw"], "codec": t["codec"], **(q or {}), "grade": quality.grade(q), "score": quality.score(q), "text": quality_text(q, args.lang)})
+        except (ToolError, OSError, ValueError, RuntimeError) as e:
+            row["error"] = str(e)[:300]
+        out["files"].append(row)
+    return out
+
+
+def cmd_own(args, ctx):
+    """Does the dub of finished films fit the original next to it? Only reads; a file that cannot be read is in the result."""
+    from . import own
+    from .dts import list_media
+    from .texts import map_reason_text, own_text
+    langs = [x.strip() for x in args.langs.split(",") if x.strip()] or [own.ALL]
+    out = _base("own")
+    out["files"] = []
+    for f in list_media(args.paths, recursive=not args.no_recursive):
+        ctx.check()
+        row = {"path": f, "error": None}
+        try:
+            r = own.check(ctx, f, langs, args.limit / 1000, whole=not args.quick)
+            row.update(ref=r["ref"], lang=r["lang"], tag=own.said_before(ctx, f), tracks=[
+                {**t, "text": own_text(t, args.lang), "reason_text": map_reason_text(t["message"], args.lang) if t["message"] else ""} for t in r["tracks"]])
+        except (ToolError, OSError, ValueError, RuntimeError) as e:
+            row["error"] = str(e)[:300]
+        out["files"].append(row)
+    out["events"] = ctx.events
+    return out
+
+
 def cmd_dts(args, ctx):
     from . import dts
     if args.dts_cmd == "scan":
@@ -409,6 +469,22 @@ def build_parser():
     p.add_argument("--no-fps", action="store_true", help="do not use the frame rates of the videos")
     p.set_defaults(keep_good=None)
 
+    p = sub.add_parser("own", help="does the dub of finished films fit the original next to it? (reads, writes nothing)")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--langs", default="", help="languages of the dubs, for example cze,slo (default: every language but the one of the original)")
+    p.add_argument("--limit", type=float, default=120, help="a dub further than this many ms from its place is off (default 120)")
+    p.add_argument("--quick", action="store_true", help="only single places; an unclear dub is not read from the beginning to the end")
+    p.add_argument("--no-recursive", action="store_true")
+
+    p = sub.add_parser("pair", help="which files belong together, by their sound: episodes whose names say nothing (reads, writes nothing)")
+    p.add_argument("films", nargs="+")
+    p.add_argument("--with", dest="files", nargs="+", required=True, metavar="FILE", help="files with a dub")
+    p.add_argument("--langs", default="", help="languages of the dubs, for example cze,slo")
+
+    p = sub.add_parser("quality", help="how good the audio tracks really are: how high they reach, what is in their channels, noise (reads, writes nothing)")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--no-recursive", action="store_true")
+
     p = sub.add_parser("dts", help="DTS core as a separate track next to DTS-HD")
     dsub = p.add_subparsers(dest="dts_cmd", required=True)
     q = dsub.add_parser("scan", help="analysis: how many files, how big, how much space is saved (reads headers only)")
@@ -465,8 +541,8 @@ def main(argv=None):
         res.update(ok=False, error={"code": "not_found", "message": "; ".join(missing)})
         _out(res, args)
         return 1
-    handlers = {"probe": cmd_probe, "roles": cmd_roles, "subs": cmd_subs, "solve": cmd_solve, "verify": cmd_verify, "map": cmd_map, "dts": cmd_dts,
-                "gap": cmd_gap}
+    handlers = {"probe": cmd_probe, "roles": cmd_roles, "subs": cmd_subs, "solve": cmd_solve, "verify": cmd_verify, "map": cmd_map, "own": cmd_own, "pair": cmd_pair,
+                "quality": cmd_quality, "dts": cmd_dts, "gap": cmd_gap}
     try:
         if args.cmd == "tools":
             res = cmd_tools(args)

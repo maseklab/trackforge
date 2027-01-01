@@ -22,7 +22,12 @@ if [ "$(id -u)" = 0 ] && [ -n "${PUID}${PGID}" ]; then
         chown -R "$uid:$gid" "$data" || echo "TrackForge: the owner of $data could not be changed" >&2
     fi
     export HOME="$data"
-    exec setpriv --reuid "$uid" --regid "$gid" --clear-groups python -m trackforge_web "$@"
+    # Docker, when it is connected for updates (trackforge_web/container.py), belongs to a group of the host
+    groups=--clear-groups
+    if [ -S /var/run/docker.sock ]; then
+        groups="--groups=$(stat -c %g /var/run/docker.sock)"
+    fi
+    exec setpriv --reuid "$uid" --regid "$gid" "$groups" python -m trackforge_web "$@"
 fi
 
 exec python -m trackforge_web "$@"

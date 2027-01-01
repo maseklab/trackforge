@@ -8,8 +8,8 @@ TrackForge jako kontejner. Umí dvě věci: **přidat k filmu dabing a titulky z
 
 ## Dabing
 
-Vyberete film s dobrým obrazem a druhý soubor s dabingem, u seriálu dvě složky (díly se spárují podle názvu). TrackForge oba soubory
-přečte a sám změří, jak k sobě sedí.
+Vyberete film s dobrým obrazem a druhý soubor s dabingem, u seriálu dvě složky (díly se spárují podle názvu, a když název nic neříká,
+podle zvuku). Nebo necháte TrackForge dabing najít. Oba soubory potom přečte a sám změří, jak k sobě sedí.
 
 - **Stopy** – co z obou souborů ve výsledku bude, v jakém pořadí, jak se to jmenuje a jaké to má příznaky. Přidat jde i titulky nebo
   zvuk ze samostatného souboru.
@@ -29,6 +29,17 @@ s hlasitostí dabingu a jdou k němu přidat vynucené titulky. Hotový film se 
 podle hlasů. Z více souborů se vybere nejlepší. Řádky jde prohledávat a pustit přes film; když se výsledek nepodařilo ověřit, najděte větu,
 kterou poznáte, a stiskněte *Teď*, když ji uslyšíte. Reklamy se vynechají. Seriál dostane titulky ze složky najednou.
 
+**Díly, jejichž názvy nic neříkají** (alfa). Když se soubory seriálu jmenují `01.mkv` a ty druhé `cast-a.avi`, TrackForge si z každého dílu
+poslechne kousky a najde soubor, ke kterému patří – i když jsou dva díly v jednom souboru nebo dabing běží jinou rychlostí. Začne sám, když
+názvy nesedí vůbec; jinak použijte u seriálu *Spárovat … podle zvuku*.
+
+**Najít dabing** (alfa). Tlačítko *Najít dabing* vezme filmy z knihovny, které nemají dabing ve vašich jazycích, a hledá ho ve složkách,
+které vyberete: podle názvu (i původního vedle českého), roku, dílu a délky. Soubory ze stejného roku a stejně dlouhé, ale s jiným názvem,
+porovná podle zvuku, když to dovolíte. Samo se nic nevytvoří – z nalezeného si vyberete a dvojice se změří jako každá jiná.
+
+**Jak dobře dabing zní** (alfa), se změří spolu se synchronizací: jak vysoko zvuk sahá, co v kanálech opravdu je a kolik je v něm šumu –
+soubor označený 5.1 může být mono nahrávka z kazety. Když má film víc souborů s dabingem, ten lepší je označený.
+
 Jazyky, pořadí a názvy stop, záložní AC-3, úklid a složka pro hotové filmy jsou v *Nastavení → Dabing*.
 
 ## Knihovna
@@ -38,6 +49,7 @@ filmu se udělají jako jedna úloha.
 
 | Nález | Co udělá oprava |
 |---|---|
+| **Dabing není na svém místě** (alfa) | posune dabing, který hraje dřív nebo později, a srovná ten, který ujíždí nebo skáče – AC-3 a E-AC-3 bez převodu |
 | **Začátek zvuku** | doplní ticho na začátek stopy, která začíná pozdě – jinak Plex takový film při převodu nespustí |
 | **Jádro DTS navíc** | odebere kopii jádra, které už je uvnitř DTS-HD, po důkazu bit po bitu; uvolní 0,5 až 4 GB. Posunuté jádro čeká na vaše rozhodnutí |
 | **Chybí AC-3** | k DTS, TrueHD nebo FLAC přidá AC-3 (nebo E-AC-3) pro televizi, která je neumí |
@@ -47,6 +59,11 @@ filmu se udělají jako jedna úloha.
 | **Pořadí a názvy** | pořadí jazyků, názvy stop a výchozí stopa podle *Nastavení → Dabing* |
 
 Které nálezy mají film označit jako „k opravě“, vyberete v *Nastavení → Knihovna*; ostatní jsou vidět, ale neruší.
+
+**Měření dabingu v hotových filmech** (alfa) se spouští zvlášť v nabídce knihovny, protože se při něm z každého filmu čtou části: dabing se
+porovná s původním zněním, které leží v tomtéž souboru, podle hudby a ruchů. Většina filmů je hotová do půl minuty; film, u kterého se
+jednotlivá místa neshodnou, se přečte od začátku do konce. Měření jde zastavit a příště pokračuje dalším filmem. Když výsledek není jistý,
+film se otevře v *Dabingu* s místy k poslechu a sám se neopraví.
 
 ## Fronta a vzhled
 
@@ -74,6 +91,7 @@ Pět barevných témat (tmavé, světlé, OLED černé, grafit, vysoký kontrast
          - /mnt/nas/filmy:/media/Filmy
          - /mnt/nas/serialy:/media/Seriály
          - /mnt/nas/stazene:/sources/Stažené:ro
+         - /var/run/docker.sock:/var/run/docker.sock   # volitelné: TrackForge se aktualizuje sám
    ```
 
 2. `docker compose up -d` a otevřete `http://<adresa>:8484`. Krátký průvodce se zeptá na jazyk, heslo a jazyky dabingu.
@@ -111,4 +129,14 @@ a *doma bez hesla*. Cizí webové stránky TrackForge neovládnou ani bez hesla.
 
 ## Aktualizace
 
-`docker compose pull && docker compose up -d`. Nastavení i úlohy zůstávají v `/data`.
+**Sama:** s posledním řádkem příkladu výše si TrackForge stáhne novější verzi své značky (`:latest` nebo `:dev`), vyzkouší ji ve vlastním
+kontejneru a vymění se, až nic neběží a nikdo nemá otevřené stránky. *Nastavení → Aplikace* ukazuje, co se zrovna děje, je tam tlačítko
+*Aktualizovat teď* (běžící úlohy se zastaví a v nové verzi pokračují) a vypínač automatických aktualizací. Když se nová verze do dvou minut
+neozve, vrátí se předchozí, stránka i log řeknou proč a ten den se už znovu nezkouší. Před každou výměnou se databáze zkopíruje do
+`/data/backup` (zůstávají poslední tři kopie).
+
+**Co ten řádek znamená:** přístup k `/var/run/docker.sock` je přístup k celému Dockeru serveru. TrackForge ho používá jen pro svůj vlastní
+kontejner, přesto mějte nastavené heslo, nebo řádek vynechte – stránka pak jen řekne, že je k dispozici novější verze.
+
+**Ručně:** `docker compose pull && docker compose up -d`, v Arcane nebo Portaineru *Pull* a kontejner znovu vytvořit. Nastavení i úlohy
+zůstávají v `/data`.

@@ -6,7 +6,7 @@ name: Build
 #
 #   web      tests of the web application (tests/web: server, queue, results, browser, look)
 #   build    each platform on its own machine, without emulation: build -> trial (scripts/ci_image_test.py: a film is found
-#            and repaired inside the container) -> upload without a tag
+#            and repaired inside the container; scripts/ci_update_test.py: the container updates itself) -> upload without a tag
 #   publish  the tags, only when the tests and both platforms passed; otherwise nobody gets anything new
 #
 # The application for Windows (TrackForge-Windows.zip):
@@ -79,10 +79,10 @@ jobs:
         run: |
           python scripts/bump_version.py --check
           # security.py is the unchanged file of HB Cluster (t25 compares it), its unused names are not a matter of this project
-          find trackforge_web -name '*.py' ! -name security.py -print0 | xargs -0 python -m pyflakes tests/web windows scripts/ci_image_test.py scripts/windows_package.py
+          find trackforge_web -name '*.py' ! -name security.py -print0 | xargs -0 python -m pyflakes tests/web windows scripts/ci_image_test.py scripts/ci_update_test.py scripts/windows_package.py
 
-      - name: Web tests t25–t29, t31–t33, t37, t39 (tool set)
-        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only t25,t26,t27,t28,t29,t31,t32,t33,t37,t39 --shots "$RUNNER_TEMP/shots"
+      - name: Web tests (tool set)
+        run: python tests/core/run_all.py --work "$RUNNER_TEMP/tw" --only web --shots "$RUNNER_TEMP/shots"
 
       - name: Summary
         if: ${{ !cancelled() }}
@@ -290,6 +290,10 @@ jobs:
 
       - name: Trial - a film is found and repaired inside the container
         run: python3 scripts/ci_image_test.py --image trackforge:ci --machine ${{ matrix.machine }} --work "$RUNNER_TEMP/image"
+
+      # A version that cannot update itself could not be repaired by another update
+      - name: Trial - the container exchanges itself for a newer version, and back when it does not start
+        run: python3 scripts/ci_update_test.py --image trackforge:ci --work "$RUNNER_TEMP/update"
 
       # Without a tag; the tags are made by the job publish when both platforms passed
       - name: Upload by digest

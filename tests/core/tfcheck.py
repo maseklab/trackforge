@@ -265,6 +265,14 @@ def ensure_parts_media(work):
     return d
 
 
+def ensure_series_media(work):
+    """Episodes and files with their dubs whose names say nothing (make_series_media.py)."""
+    d = os.path.join(work, "series")
+    if not os.path.exists(os.path.join(d, "d.mkv")) or _media_version(d) != "3":
+        subprocess.run([sys.executable, os.path.join(SYNTH, "make_series_media.py"), d], check=True, env=media_env())
+    return d
+
+
 def ensure_captions_media(work):
     """A film with sentences at known times (make_captions_media.py), for separate subtitles."""
     d = os.path.join(work, "captions")

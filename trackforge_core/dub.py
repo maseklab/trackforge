@@ -9,11 +9,12 @@ from .added import judge, replaced
 from .measure import Model
 from .mux import TRIM_FROM
 from .probe import get_duration, get_video_fps, probe_tracks
-from .verify import reference_check, verify
+from .verify import reference_check, sparse, verify
 
 STRETCH_FROM = 0.2            # s of drift over the whole film: less is not worth an encoding
 STRETCH_MANUAL = 0.0005       # difference of a tempo set by hand from 1
 MANUAL = "manual"
+EPISODE = 3600.0              # s: up to here a film can be an episode of a series
 AUTO, WHOLE, QUICK = "auto", "whole", "quick"      # how a pair is measured: single places first and the whole film when they are not enough
 
 
@@ -69,17 +70,23 @@ def measure(ctx, pair, ref, add, keep=(), folder=None, mode=None, points=10, way
     """ref: (idx of the good track, idx of the dub track); add: audio tracks of the dub that go into the film (each is verified),
     keep: audio tracks of the good film that stay. folder: where repaired tracks are written (kept until the film is made).
     mode None = by the languages of the reference pair. way: single places (QUICK), the whole film from the beginning to the end
-    (WHOLE), or the places first and the whole film when they do not say that the dub fits (AUTO)."""
+    (WHOLE), or the places first and the whole film when they do not say that the dub fits, or only a few of them say it (AUTO)."""
     if way == WHOLE:
         with ctx.span(0.0, 1.0):
             return _by_whole(ctx, pair, ref, add, keep, manual(1.0, 0, pair.duration_dub), folder)
     with ctx.span(0.0, 0.4 if way == AUTO else 1.0):
         state = _by_places(ctx, pair, ref, add, keep, folder, mode, points)
-    if way == AUTO and state["status"] != sync.STATUS_VERIFIED:
+    if way == AUTO and (state["status"] != sync.STATUS_VERIFIED or few_places(state, pair)):
         with ctx.span(0.4, 1.0):
             state = _by_whole(ctx, pair, ref, add, keep, state, folder)
     ctx.progress(1.0)
     return state
+
+
+def few_places(state, pair):
+    """Does an episode fit by so few places that it could be another one with the same theme? (Long films are not read for that.)"""
+    checks = (state.get("verification") or {}).get("checks") or []
+    return pair.duration_good < EPISODE and any(sparse(c) for c in checks if c["role"] == "reference")
 
 
 def _by_places(ctx, pair, ref, add, keep, folder, mode, points):
@@ -235,11 +242,11 @@ def sync_status(state, confirmed=True):
 
 
 def make(ctx, pair, out, entries, state=None, options=None, chapters_good=True, chapters_dub=False, trim=True, fill=assemble.ORIGINAL, captions=True,
-         check=True):
+         check=True, untouched=False):
     """Puts the film together and finishes it (finish.Finish). state None = no second film. out: a name of an unfinished film; the
     caller gives it its final name. fill: what is heard where the dub has nothing, captions: forced captions for such places when the
-    original is heard there. check: the finished film is compared with the dub it was made from. Returns {"finish", "left",
-    "trimmed", …}. Raises mux.MuxError."""
+    original is heard there. check: the finished film is compared with the dub it was made from. untouched: a track of the good film that
+    begins late is not given a silence. Returns {"finish", "left", "trimmed", …}. Raises mux.MuxError."""
     options = options or finish.Finish()
     source_tags = tags.read(ctx, pair.good)              # before anything is written
     tmp = mux.temp_folder(ctx, "tf_plan_")
@@ -247,7 +254,7 @@ def make(ctx, pair, out, entries, state=None, options=None, chapters_good=True, 
         with ctx.span(0.0, 0.05):
             items, left = plan.items(ctx, entries, pair.good, pair.dub, tmp, pair.duration_good, options.ads)
         job = mux.Job(good=pair.good, dub=pair.dub if state else None, out=out, items=items, video_ids=pair.tracks_good.get("mkv_v") or [0],
-                      chapters_good=bool(chapters_good), chapters_dub=bool(chapters_dub and state))
+                      chapters_good=bool(chapters_good), chapters_dub=bool(chapters_dub and state), keep_gaps=untouched)
         over, made, moved, caps = 0.0, [], {}, {"status": "none"}
         if state:
             apply(items, state)

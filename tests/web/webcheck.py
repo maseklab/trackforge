@@ -14,9 +14,9 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "core"))
 from tfcheck import (REPO, Checker, args, ensure_captions_media, ensure_clean_media, ensure_dts_media, ensure_dub_media, ensure_gap_media, ensure_measure_media, ensure_parts_media, ensure_roles_media,  # noqa: E402
-                     ensure_subs_media, ensure_sync_media, media_env, media_tool)
+                     ensure_series_media, ensure_subs_media, ensure_sync_media, media_env, media_tool)
 
-__all__ = ["REPO", "Checker", "args", "ensure_captions_media", "ensure_clean_media", "ensure_dts_media", "ensure_dub_media", "ensure_gap_media", "ensure_measure_media", "ensure_parts_media", "ensure_roles_media", "ensure_subs_media", "ensure_sync_media", "media_env", "Client", "Server", "free_port", "long_film"]
+__all__ = ["REPO", "Checker", "args", "ensure_captions_media", "ensure_clean_media", "ensure_dts_media", "ensure_dub_media", "ensure_gap_media", "ensure_measure_media", "ensure_parts_media", "ensure_roles_media", "ensure_series_media", "ensure_subs_media", "ensure_sync_media", "media_env", "Client", "Server", "free_port", "long_film"]
 
 
 def free_port():

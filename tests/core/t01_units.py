@@ -14,9 +14,10 @@ from tfcheck import REPO, Checker, args
 
 import trackforge_core
 from trackforge_core import dsp, dts, mux as mux_core, roles, texts
-from trackforge_core.measure import Point, Signal, channel_mixes
+from trackforge_core.measure import Point, Signal, Track as Track_, channel_mixes
 from trackforge_core.sync import added_pairs
-from trackforge_core.verify import RULE_ADDED, RULE_ANCHORS, Rule, anchor_points, find_drift, find_jumps
+from trackforge_core.verify import (RULE_ADDED, RULE_ANCHORS, Rule, _evaluate_anchors, anchor_points, apart, find_drift, find_jumps, needed,
+                                    reference_check, sparse)
 
 
 def main():
@@ -132,10 +133,10 @@ def main():
              Rule().min_points, Rule().min_share) == (40.0, 8, (0.05, 0.95), 0.08, 0.12, 4, 0.75))
     ra, rd = RULE_ANCHORS, RULE_ADDED
     c.check("D3 rules anchors / added: 20 s (60 s when few), PSR 8, ±40 ms, 5 / 3 anchors, 75 %, median 0.5 / 0.08 s, "
-            "jump 0.15 s, drift 0.04 s, 2 thirds",
+            "jump 0.15 s, drift 0.04 s, 3 / 2 thirds, more places than 5 minutes of common music",
             (ra.window, ra.long_window, ra.min_quality, ra.tol, ra.min_points, ra.min_share, ra.max_median, ra.max_jump,
-             ra.max_drift, ra.min_thirds, ra.anchors) == (20.0, 60.0, 8.0, 0.04, 5, 0.75, 0.5, 0.15, 0.04, 2, True)
-            and (rd.min_points, rd.max_median, rd.long_window, rd.anchors) == (3, 0.08, 60.0, True))
+             ra.max_drift, ra.min_thirds, ra.common, ra.anchors) == (20.0, 60.0, 8.0, 0.04, 5, 0.75, 0.5, 0.15, 0.04, 3, 300.0, True)
+            and (rd.min_points, rd.min_thirds, rd.common, rd.max_median, rd.long_window, rd.anchors) == (3, 2, None, 0.08, 60.0, True))
     c.check("D4 number of anchors: one per 40 s, 24 to 60",
             [anchor_points(d) for d in (180, 1600, 2400, 7200)] == [24, 40, 60, 60])
     rng = np.random.default_rng(3)
@@ -168,6 +169,23 @@ def main():
             f"{jumps[0]['pct'] if jumps else None}), scattered places are no consistent jump",
             len(jumps) == 1 and abs(jumps[0]["size"] - 0.1) < 1e-9 and jumps[0]["consistent"] and abs(jumps[0]["pct"] - 0.5) < 0.05
             and not any(j["consistent"] for j in scatter))
+    # Two episodes with the same theme, jingle and end music (0.36.0-dev.4): which places fit, in a film of this length
+    track = Track_("a.mkv", 1, "eng")
+    rule = reference_check(track, track)
+
+    def episode(film, fits, windows=None):
+        n = anchor_points(film)
+        return _evaluate_anchors(rule, [Point(pct=q, t_good=film * q, window=(windows or {}).get(i, 20.0), offset=0.0 if i in fits else 0.7, counted=i in fits)
+                                        for i, q in enumerate(0.03 + 0.94 * i / (n - 1) for i in range(n))], 0.04, 20.0)
+    short = episode(240, {0, 8, 9, 10, 11, 12}, {8: 60.0, 9: 60.0})
+    anime = episode(1440, {0, 1, 17, 33, 34, 35})
+    poor = episode(1740, {0, 1, 2, 9, 15, 29, 31, 33, 37, 40, 42})
+    long_ = episode(7000, {3, 20, 31, 44, 52})
+    c.check(f"D8b the same theme and jingle are not enough: {short.reason} ({short.limits['apart']} different places of {short.limits['min_points']}), "
+            f"{anime.reason} ({anime.limits['apart']} of {anime.limits['min_points']}); a mono sitcom and an old film with few places pass",
+            (short.passed, short.reason, short.limits["apart"]) == (False, "few_anchors", 2) and (anime.passed, anime.reason) == (False, "few_anchors")
+            and poor.passed and long_.passed and sparse(poor) and not sparse(episode(1440, set(range(20)))) and needed(RULE_ADDED, anime.points) == 3
+            and apart([]) == 0 and "theme" in texts.verify_reason_text(short.to_dict(), "en") and "znělkou" in texts.verify_reason_text(anime.to_dict(), "cs"))
     ramp = pts(list(np.linspace(0.0, 0.1, 20)))
     step = pts([0.0] * 10 + [0.1] * 10)
     d_ramp = find_drift(ramp, find_jumps(ramp, RULE_ANCHORS), 0.04)

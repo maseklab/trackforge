@@ -3,6 +3,10 @@
   - Rule "anchors" (default since 0.35.0-dev.3, CLAUDE.md 8.5 points 1, 3, 6): many short windows, only places with a
     clear match count (PSR ≥ 8); they must agree with each other (±40 ms around their median), be spread over the film,
     show no jump and no drift (a wrong tempo makes the residuals grow along the film). The median refines the delay.
+    Two episodes of a series have the same theme, the same jingles and the same music at the end, often at the same time. So the
+    places have to be really different ones (windows that hear the same moment count once), in every third of the film, and more of
+    them than such common music can fill (Rule.common); sparse() says when they still are so few that the whole film should be asked
+    (0.36.0-dev.4).
     A check of the added track (role "added", or "dub_vs_dub" against a track of the same language in the good file)
     uses the same anchors with a limit for the median.
   - Rule "legacy": 8 windows of 40 s like the desktop app up to 0.35.0-dev.2.
@@ -22,7 +26,8 @@ class Rule:
     min_quality: points below it do not count (anchors: PSR). points 0 = by the length of the film (anchors).
     Anchors only: max_median = largest allowed median residual, max_jump = a jump in the residuals above it fails the
     check (warn_jump and more is reported), max_drift = largest change of the residuals along the film by a straight
-    line (within the parts between jumps), min_thirds = in how many thirds of the film the anchors must be,
+    line (within the parts between jumps), min_thirds = in how many thirds of the film the anchors must be, common = how many
+    seconds two episodes may have in common (at most a quarter of the film): more places than fit into that must agree,
     long_window = window of the second pass when short windows find too few clear places."""
     name: str = "legacy"
     window: float = 40.0
@@ -38,6 +43,7 @@ class Rule:
     max_drift: float = None
     min_thirds: int = 1
     long_window: float = None
+    common: float = None
 
     def tolerance(self, signal):
         if self.tol is not None:
@@ -52,12 +58,13 @@ class Rule:
 # The reference pair (the sync is measured on it) and the added track (checked after the sync was found; the sync is
 # already known then, so 3 clear places that agree are enough – a mono sitcom in another language has few of them)
 RULE_ANCHORS = Rule(name="anchors", window=20.0, points=0, span=(0.03, 0.97), tol=0.04, min_points=5, min_share=0.75,
-                    min_quality=ANCHOR_MIN_PSR, max_median=0.5, max_jump=0.15, max_drift=0.04, min_thirds=2,
-                    long_window=60.0)
+                    min_quality=ANCHOR_MIN_PSR, max_median=0.5, max_jump=0.15, max_drift=0.04, min_thirds=3,
+                    long_window=60.0, common=300.0)
 RULE_ADDED = Rule(name="anchors_added", window=20.0, points=0, span=(0.03, 0.97), tol=0.04, min_points=3, min_share=0.75,
                   min_quality=ANCHOR_MIN_PSR, max_median=0.08, max_jump=0.15, max_drift=0.04, min_thirds=2,
                   long_window=60.0)
 RULE_LEGACY = Rule()
+SPARSE = 0.5                   # share of the places that say the same: with less it is worth asking the whole film
 
 
 def anchor_points(dur):
@@ -130,6 +137,30 @@ class Verification:
         for p in c.points:
             pts.append((p.pct, None if p.offset is None else (p.offset, p.quality, p.method)))
         return {"passed": c.passed, "points": pts, "ok": c.ok, "measured": c.measured, "tol": c.tol, "median_r": c.median}
+
+
+def apart(points):
+    """How many of the places are really different ones: in a short film the windows overlap, and one jingle would be counted several times."""
+    n, last = 0, None
+    for pt in sorted(points, key=lambda p: p.t_good):
+        if last is None or min(pt.t_good + pt.window, last.t_good + last.window) - pt.t_good < 0.5 * min(pt.window, last.window):
+            n, last = n + 1, pt
+    return n
+
+
+def needed(rule, points):
+    """How many different places have to fit: min_points, and more than the common music of two episodes could fill."""
+    pts = sorted(points, key=lambda p: p.t_good)
+    if rule.common is None or len(pts) < 2 or pts[-1].pct <= 0 or pts[-1].t_good <= pts[0].t_good:
+        return rule.min_points
+    film, step = pts[-1].t_good / pts[-1].pct, (pts[-1].t_good - pts[0].t_good) / (len(pts) - 1)
+    return max(rule.min_points, int(ceil(min(rule.common, film / 4) / step)) + 1)
+
+
+def sparse(check):
+    """Did the check (CheckResult or its dict) pass with so few places that most of the film said nothing?"""
+    c = check if isinstance(check, dict) else check.to_dict()
+    return bool(c.get("passed")) and not c.get("replaced") and c.get("ok", 0) < SPARSE * max(1, c.get("total", 0))
 
 
 def find_jumps(anchors, rule):
@@ -252,6 +283,7 @@ def _evaluate_anchors(check, points, tol, win):
     ok_pts = [pt for pt in anchors if abs(pt.offset - med_all) <= tol] if anchors else []
     median = float(np.median([pt.offset for pt in ok_pts])) if ok_pts else None
     thirds = len({min(2, int(pt.pct * 3)) for pt in anchors})
+    different, need = apart(ok_pts), needed(rule, points)
     jumps = find_jumps(anchors, rule)
     drift = find_drift(anchors, jumps, tol) if len(anchors) >= 4 else 0.0
     big_jump = rule.max_jump is not None and any(abs(j["size"]) > rule.max_jump and j["consistent"] for j in jumps)
@@ -262,15 +294,17 @@ def _evaluate_anchors(check, points, tol, win):
         reason = "jump"                     # two parts, each consistent: more telling than "inconsistent"
     elif len(ok_pts) < max(rule.min_points, int(ceil(rule.min_share * len(anchors)))):
         reason = "inconsistent"
+    elif different < need:
+        reason = "few_anchors"
     elif rule.max_drift is not None and drift > rule.max_drift:
         reason = "drift"
     elif thirds < rule.min_thirds:
         reason = "spread"
     elif rule.max_median is not None and abs(median) > rule.max_median:
         reason = "offset"
-    limits = {"min_points": rule.min_points, "min_share": rule.min_share, "min_psr": rule.min_quality,
+    limits = {"min_points": need, "min_share": rule.min_share, "min_psr": rule.min_quality,
               "max_median": rule.max_median, "max_jump": rule.max_jump, "warn_jump": rule.warn_jump,
-              "max_drift": rule.max_drift, "drift": round(drift, 5), "min_thirds": rule.min_thirds, "window": win}
+              "max_drift": rule.max_drift, "drift": round(drift, 5), "min_thirds": rule.min_thirds, "window": win, "apart": different}
     return CheckResult(role=check.role, rule=rule.name, passed=reason is None, tol=tol, ok=len(ok_pts),
                        measured=len(anchors), median=median, points=points, jumps=jumps, total=len(points), reason=reason,
                        track=check.bad.idx, limits=limits)

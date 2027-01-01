@@ -1,5 +1,7 @@
 """The server: pages and their API. A request never waits for a film or a network drive; long work has its own threads and
 processes (library.py, jobs.py)."""
+import hashlib
+import os
 import time
 from contextlib import asynccontextmanager
 from typing import List, Optional
@@ -9,9 +11,23 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import browse, config, db, dubs, jobs, library, listen, live, logs, settings, signin, storage, texts, tools
+from . import browse, config, container, db, dubs, finder, jobs, library, listen, live, logs, settings, signin, storage, texts, tools
 
 STARTED = time.time()
+
+
+def _build():
+    """What the pages are made of: when it changes, open pages load themselves again (a development version may be built twice)."""
+    h = hashlib.sha256(config.VERSION.encode())
+    for d, dirs, files in sorted(os.walk(config.WEB)):
+        for f in sorted(files):
+            if f.endswith((".js", ".css", ".html")):
+                with open(os.path.join(d, f), "rb") as fh:
+                    h.update(fh.read())
+    return h.hexdigest()[:12]
+
+
+BUILD = _build()
 
 
 @asynccontextmanager
@@ -33,11 +49,15 @@ def start():
     tools.start()
     jobs.QUEUE.start()
     dubs.WORK.start()
+    library.begin()
+    if container.ON:
+        container.start(jobs.busy)
 
 
 def stop():
     logs.say("log_stop")
-    library.CHECK.stop()
+    library.CHECK.stop(leaving=True)
+    finder.SEARCH.stop()
     dubs.WORK.end()
     jobs.QUEUE.stop()
     storage.stop()
@@ -112,10 +132,11 @@ def health():
 @app.get("/api/state")
 def state(request: Request, hidden: int = 0):
     c = _counts()
-    return {"version": config.VERSION, "now": time.time(), "started": STARTED, "revs": live.revs(), "settings": settings.all_values(),
+    return {"version": config.VERSION, "build": BUILD, "now": time.time(), "started": STARTED, "revs": live.revs(), "settings": settings.all_values(),
             "library": c["library"], "jobs": c["jobs"], "dubs": c["dubs"], "check": library.CHECK.view, "tools": tools.describe(), "storage": storage.view(),
             "log_last": logs.last(), "security": signin.SEC.summary(request), "session": bool(signin.SEC.session_for(request)) if signin.SEC.enabled else False,
-            "frozen": sum(1 for v in live.jobs.values() if v.get("paused")), "desktop": desktop.state(hidden) if config.DESKTOP else None}
+            "frozen": sum(1 for v in live.jobs.values() if v.get("paused")), "desktop": desktop.state(hidden) if config.DESKTOP else None,
+            "container": container.view(hidden) if container.ON else None}
 
 
 @app.get("/api/stats")
@@ -148,6 +169,22 @@ def save_settings(data: SettingsData):
     return {"ok": True, "changed": done, "settings": settings.all_values()}
 
 
+class UpdateData(BaseModel):
+    action: str = ""
+
+
+@app.post("/api/update")
+def update_container(data: UpdateData):
+    """check | install: the container looks for a newer version, or exchanges itself for it"""
+    if not container.ON:
+        raise HTTPException(status_code=404)
+    try:
+        container.act(data.action)
+    except container.Problem as e:
+        raise HTTPException(status_code=409, detail=e.args[0])
+    return {"ok": True}
+
+
 @app.post("/api/tools/retry")
 def tools_retry():
     return {"ok": tools.retry()}
@@ -170,13 +207,14 @@ class CheckData(BaseModel):
     again: bool = False
     films: Optional[List[int]] = None
     listen: bool = False
+    dubs: bool = False
 
 
 @app.post("/api/library/check")
 def library_check(data: CheckData):
     if not tools.ready.is_set():
         raise HTTPException(status_code=409, detail="tools_missing")
-    if not library.CHECK.start(data.folders, data.again, data.films, data.listen and bool(data.films)):
+    if not library.CHECK.start(data.folders, data.again, data.films, library.DUBS if data.dubs else library.ROLES if data.listen and data.films else ""):
         raise HTTPException(status_code=409, detail="check_running")
     return {"ok": True}
 
@@ -203,11 +241,17 @@ def library_queue(data: QueueData):
 
 class FilmsData(BaseModel):
     films: List[int] = []
+    kind: str = "dts"
 
 
 @app.post("/api/library/leave")
 def library_leave(data: FilmsData):
-    return {"ok": True, "changed": jobs.leave(data.films)}
+    return {"ok": True, "changed": jobs.leave(data.films, data.kind)}
+
+
+@app.post("/api/library/{film_id}/dub")
+def library_open_dub(film_id: int):
+    return {"ok": True, "id": _allowed(dubs.add_own, film_id)}
 
 
 @app.get("/api/library/{film_id}")
@@ -295,6 +339,47 @@ class FileData(BaseModel):
 def dubs_file(dub_id: int, data: FileData):
     _allowed(dubs.add_file, dub_id, data.path)
     return dubs.detail(dub_id)
+
+
+class FindData(BaseModel):
+    action: str = "start"
+    folders: Optional[List[str]] = None
+    ears: bool = True
+    ids: List[int] = []
+
+
+@app.get("/api/find")
+def find_page():
+    return finder.page()
+
+
+@app.post("/api/find")
+def find_action(data: FindData):
+    """start (looks for dubs of films that have none) | stop | add (the chosen pairs to the page of dubs)"""
+    if data.action == "stop":
+        finder.SEARCH.stop()
+    elif data.action == "add":
+        return {"ok": True, "added": finder.add(data.ids)}
+    elif data.action != "start":
+        raise HTTPException(status_code=400, detail="unknown")
+    elif not finder.wanted():
+        raise HTTPException(status_code=409, detail="no_langs")
+    elif not finder.SEARCH.start(data.folders, data.ears):
+        raise HTTPException(status_code=409, detail="check_running")
+    return {"ok": True}
+
+
+class SeriesAction(BaseModel):
+    action: str
+
+
+@app.post("/api/dubs/series/{group_id}")
+def dubs_series_action(group_id: int, data: SeriesAction):
+    """pair (by sound) | stop"""
+    if data.action not in ("pair", "stop"):
+        raise HTTPException(status_code=400, detail="unknown")
+    _allowed(dubs.pair_by_sound if data.action == "pair" else dubs.stop_pairing, group_id)
+    return {"ok": True}
 
 
 @app.post("/api/dubs/series/{group_id}/subtitles")

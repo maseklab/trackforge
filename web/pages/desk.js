@@ -1,5 +1,5 @@
-// The Windows application: its folders, its settings and its update. In the container the folders are given by docker-compose.yml and
-// nothing of this is shown.
+// Settings → Application: updates, and in the Windows application also its folders and settings. In the container the folders are given
+// by docker-compose.yml.
 (() => {
   const { t, api, toast } = TF;
   const desk = () => TF.S.desktop || {};
@@ -46,12 +46,12 @@
       <div v-if="S.storage.known && !rows.length" class="hb-well !border-warn p-3 text-xs text-warn-text">{{ t(desk ? 'desk_no_folders' : 'no_folders_text') }}</div></div>`,
   };
 
-  // Settings → Application
-  TF.parts['tf-desk'] = {
-    data: () => ({ restart: false }),
+  // updates: the same card for both, each has its own way (update.py, container.py)
+  TF.parts['tf-update'] = {
     computed: {
-      d() { return desk(); },
-      u() { return this.d.update || {}; },
+      box() { return this.S.container; },
+      u() { return this.box || desk().update || {}; },
+      auto() { return this.box ? this.S.settings.auto_update !== false : desk().auto_update !== false; },
       line() {
         const u = this.u;
         if (u.state) return t('upd_' + u.state, u.version, Math.round((u.progress || 0) * 100));
@@ -60,16 +60,36 @@
         return u.checked ? t('upd_none', TF.fmt.when(u.checked)) : t('upd_later');
       },
       back() { const l = this.u.last; return l && !l.ok && Date.now() / 1000 - l.at < 86400 * 7 ? t('upd_back', l.to, l.from) : ''; },
+      // the container can exchange itself, or the user does it
+      able() { return !this.box || !this.u.why; },
+      ready() { return this.u.state === 'ready' || this.box && this.able && this.u.version && !this.u.state; },
     },
+    methods: {
+      set(on) { if (this.box) TF.save({ auto_update: on }); else TF.desk.save({ auto_update: on }); },
+      async act(action) {
+        if (!this.box) { TF.desk.act(action); return; }
+        const r = await api('/api/update', { action });
+        if (!r.ok) toast(t('err_' + (r.data.detail || 'unknown')), 'warn');
+        TF.poll();
+      },
+    },
+    template: `<div class="hb-card hb-grp" data-update><div class="hb-grp-h"><tf-ico n="download"></tf-ico>{{ t('upd_title') }}</div><tf-sw v-if="able" :on="auto" :label="t('upd_auto')" :k="box ? 'upd_auto_box_h' : 'upd_auto_h'" @set="set"></tf-sw>
+      <div class="flex items-center gap-3 flex-wrap"><div class="text-sm flex-1 min-w-[14rem]" :class="u.error ? 'text-warn-text' : 'text-soft'" data-update-line>{{ line }}</div><button v-if="ready" type="button" class="hb-btn hb-btn-pri" @click="act('install')" data-update-now><tf-ico n="refresh"></tf-ico>{{ t('upd_now') }}</button><button v-else type="button" class="hb-btn hb-btn-sec" :disabled="!!u.state" @click="act('check')" data-update-check><tf-ico n="refresh"></tf-ico>{{ t('upd_check') }}</button></div>
+      <div v-if="u.state === 'downloading'" class="hb-bar !h-1.5"><i class="is-check" :style="{ width: Math.round(u.progress * 100) + '%' }"></i></div><p v-if="back" class="text-xs text-warn-text">{{ back }}</p>
+      <template v-if="!able"><p class="hb-help" :data-update-why="u.why">{{ t('upd_why_' + u.why) }}</p><pre v-if="u.why === 'no_socket'" class="hb-well p-3 text-xs font-mono text-soft overflow-x-auto">    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock</pre></template>
+      <div v-if="box && u.image" class="text-[11px] text-faint font-mono break-all">{{ u.image }}</div></div>`,
+  };
+
+  // Settings → Application of the Windows application
+  TF.parts['tf-desk'] = {
+    data: () => ({ restart: false }),
+    computed: { d() { return desk(); } },
     methods: {
       async set(v) { const r = await TF.desk.save(v); this.restart = !!r.restart; },
       port(ev) { this.set({ port: Number(ev.target.value) || 0 }); },
       quit() { if (TF.confirmed('quit')) TF.desk.act('quit'); },
     },
-    template: `<div class="space-y-4" data-desk>
-      <div class="hb-card hb-grp"><div class="hb-grp-h"><tf-ico n="download"></tf-ico>{{ t('upd_title') }}</div><tf-sw :on="d.auto_update !== false" :label="t('upd_auto')" k="upd_auto_h" @set="set({ auto_update: $event })"></tf-sw>
-        <div class="flex items-center gap-3 flex-wrap"><div class="text-sm flex-1 min-w-[14rem]" :class="u.error ? 'text-warn-text' : 'text-soft'" data-update-line>{{ line }}</div><button v-if="u.state === 'ready'" type="button" class="hb-btn hb-btn-pri" @click="act('install')" data-update-now><tf-ico n="refresh"></tf-ico>{{ t('upd_now') }}</button><button v-else type="button" class="hb-btn hb-btn-sec" :disabled="!!u.state" @click="act('check')" data-update-check><tf-ico n="refresh"></tf-ico>{{ t('upd_check') }}</button></div>
-        <div v-if="u.state === 'downloading'" class="hb-bar !h-1.5"><i class="is-check" :style="{ width: Math.round(u.progress * 100) + '%' }"></i></div><p v-if="back" class="text-xs text-warn-text">{{ back }}</p></div>
+    template: `<div class="space-y-4" data-desk><tf-update></tf-update>
       <div class="hb-card hb-grp"><div class="hb-grp-h"><tf-ico n="sliders"></tf-ico>{{ t('desk_run') }}</div><tf-sw :on="!!d.autostart" :label="t('desk_auto')" k="desk_auto_h" @set="set({ autostart: $event })"></tf-sw>
         <div class="hb-row"><div class="text-sm font-bold text-ink">{{ t('desk_window') }}</div><div class="hb-seg"><button v-for="x in ['app', 'browser']" :key="x" type="button" :class="d.window === x ? 'is-on' : ''" @click="set({ window: x })">{{ t('desk_window_' + x) }}</button></div></div>
         <tf-sw :on="!!d.lan" :label="t('desk_lan')" k="desk_lan_h" @set="set({ lan: $event })"></tf-sw>

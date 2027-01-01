@@ -77,12 +77,6 @@ def shortcut():
 
 
 # --- the end ------------------------------------------------------------------------------------------
-def busy():
-    """Work that an exchange or the end would interrupt: running jobs, measured films, a check of the library."""
-    n = jobs.numbers()["RUNNING"] + len(live.work)
-    return n + (1 if library.CHECK.view.get("running") else 0)
-
-
 def leave(rc=E.QUIT):
     _code["rc"] = rc
     _end.set()
@@ -251,14 +245,14 @@ def main():
     E.write_json(os.path.join(E.home(), "running.json"), {"port": port, "pid": os.getpid()})
     if port != c["port"]:
         logs.say("log_port_taken", c["port"], port, level="warn")
-    update.start(busy=busy, ready=lambda: leave(E.UPDATE), auto=lambda: conf()["auto_update"])
+    update.start(busy=jobs.busy, ready=lambda: leave(E.UPDATE), auto=lambda: conf()["auto_update"])
     threading.Thread(target=shortcut, daemon=True).start()
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *a: leave())
         signal.signal(signal.SIGINT, lambda *a: leave())
     if os.name == "nt":
         from . import tray
-        tray.run(_end, port, busy, leave, awake)
+        tray.run(_end, port, jobs.busy, leave, awake)
     else:
         while not _end.wait(0.5):
             if not th.is_alive():

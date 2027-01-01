@@ -104,7 +104,7 @@ FFmpeg a MKVToolNix (záložka Cesty a Nastavení).
 
 TrackForge **nesbírá žádnou telemetrii**. Jediné, co stahuje, je jeho sada nástrojů (FFmpeg, MKVToolNix) z vydání tohoto
 repozitáře na GitHubu, a to jde vypnout. Nová aplikace pro Windows navíc stáhne Python a jeho knihovny (python.org, PyPI)
-a z GitHubu své novější verze; automatické aktualizace jdou vypnout. Pracuje jen se soubory, které vyberete; synchronizace nikdy nemění zdrojové
+a z GitHubu své novější verze, kontejner se ptá ghcr.io na novější verzi svého obrazu; automatické aktualizace jdou vypnout. Pracuje jen se soubory, které vyberete; synchronizace nikdy nemění zdrojové
 filmy – výsledek je vždy nový soubor.
 
 ## Plánovaný vývoj

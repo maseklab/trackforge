@@ -153,8 +153,9 @@ def reason_text(result, lang="cs"):
 VERIFY_REASON = {
     "cs": {
         "few_anchors": "málo jednoznačných míst ({measured} z {total}, potřeba aspoň {need})",
+        "few_apart": "jednoznačně sedí jen málo různých míst ({apart}, potřeba aspoň {need}) – může to být i jiný díl se stejnou znělkou",
         "inconsistent": "jednoznačná místa se neshodují (sedí {ok} z {measured})",
-        "spread": "jednoznačná místa jen v jedné části filmu",
+        "spread": "jednoznačná místa nejsou v každé třetině filmu",
         "offset": "zbytkový posun {median:+.0f} ms je nad mezí {limit:.0f} ms",
         "jump": "skok v posunu {size:+.0f} ms kolem {pct:.0f} % filmu",
         "drift": "posun se po filmu mění o {drift:.0f} ms (špatné tempo)",
@@ -165,8 +166,9 @@ VERIFY_REASON = {
     },
     "en": {
         "few_anchors": "too few clear places ({measured} of {total}, at least {need} needed)",
+        "few_apart": "only a few different places clearly fit ({apart}, at least {need} needed) – it may even be another episode with the same theme",
         "inconsistent": "the clear places do not agree ({ok} of {measured} fit)",
-        "spread": "clear places only in one part of the film",
+        "spread": "there are not clear places in every third of the film",
         "offset": "residual offset {median:+.0f} ms is above the limit of {limit:.0f} ms",
         "jump": "a jump in the offset of {size:+.0f} ms around {pct:.0f} % of the film",
         "drift": "the offset changes by {drift:.0f} ms along the film (wrong tempo)",
@@ -299,15 +301,17 @@ def verify_reason_text(check, lang="cs"):
     code = check.get("reason")
     if not code:
         return ""
+    lim = check.get("limits") or {}
+    need = lim.get("min_points") or 0
+    if code == "few_anchors" and need > 5 and check.get("ok", 0) >= 3:      # an episode, and the few places that fit say the same
+        code = "few_apart"
     tpl = VERIFY_REASON[_lang(lang)].get(code, code)
     jumps = check.get("jumps") or [{}]
     j = max(jumps, key=lambda x: abs(x.get("size", 0.0)))
-    lim = check.get("limits") or {}
-    need = lim.get("min_points") or 0
     limit = lim.get("max_median") or 0.0
     return tpl.format(measured=check.get("measured", 0), total=check.get("total", 0), need=need, ok=check.get("ok", 0),
                       median=(check.get("median") or 0.0) * 1000, limit=limit * 1000, size=j.get("size", 0.0) * 1000,
-                      pct=j.get("pct", 0.0) * 100, drift=(lim.get("drift") or 0.0) * 1000)
+                      pct=j.get("pct", 0.0) * 100, drift=(lim.get("drift") or 0.0) * 1000, apart=lim.get("apart") or 0)
 
 
 # DTS cores (trackforge_core.dts): reasons why a file was not merged, and phases of the merge
@@ -586,6 +590,10 @@ STEPS = {
     "captions.read": {"cs": "vytahuji titulky z filmu (čte se celý)", "en": "taking the subtitles out of the film (all of it is read)"},
     "captions.listen": {"cs": "poslouchám řeč ve filmu", "en": "listening to the speech in the film"},
     "captions.fit": {"cs": "srovnávám titulky s filmem", "en": "fitting the subtitles to the film"},
+    "quality": {"cs": "poslouchám, jak dobrý je zvuk dabingu", "en": "listening to how good the sound of the dub is"},
+    "alike.film": {"cs": "poslouchám kousky filmů ({n} z {of})", "en": "listening to pieces of the films ({n} of {of})"},
+    "alike.dub": {"cs": "poslouchám soubory s dabingem ({n} z {of})", "en": "listening to the files with a dub ({n} of {of})"},
+    "alike.whole": {"cs": "porovnávám celé filmy ({n} z {of})", "en": "comparing whole films ({n} of {of})"},
     "listen.audio": {"cs": "poslouchám zvukové stopy", "en": "listening to the audio tracks"},
     "listen.subs": {"cs": "čtu titulky (celý soubor)", "en": "reading the subtitles (the whole file)"},
 }
@@ -617,6 +625,28 @@ CHECK_PROBLEMS = {
 }
 
 
+def quality_text(q, lang="cs"):
+    """quality.measure as a short line: how high the sound reaches, what is really in its channels, noise."""
+    lang = _lang(lang)
+    if not q:
+        return ""
+    cs = lang == "cs"
+    top = f"{q['top_khz']:.1f}".replace(".", ",") if cs else f"{q['top_khz']:.1f}"
+    out = [f"zvuk do {top} kHz" if cs else f"sound up to {top} kHz"]
+    named = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}.get(q["channels"])
+    if q["spread"]:
+        out.append("prostorové kanály jsou jen kopie předních" if cs else "the surrounds only repeat the front")
+    elif named and named != q["layout"]:
+        out.append(f"ve skutečnosti {q['layout']}" if cs else f"really {q['layout']}")
+    else:
+        out.append(q["layout"])
+    if q["noise_db"] is not None and q["noise_db"] < 40:
+        out.append(f"šum jen {q['noise_db']:.0f} dB pod hlasitými místy" if cs else f"noise only {q['noise_db']:.0f} dB under the loud places")
+    if q["clipped"] > 2e-5:
+        out.append("přebuzený" if cs else "overdriven")
+    return ", ".join(out)
+
+
 def step_text(ev, lang="cs"):
     """An event of a long job as a short line for a terminal, "" = nothing to show."""
     code, lang = ev.get("code"), _lang(lang)
@@ -627,7 +657,7 @@ def step_text(ev, lang="cs"):
     text = STEPS.get(code, {}).get(lang, "")
     if code == "gap.fill":
         text += f" [{ev['idx']}] {ev['lang']} {ev['codec']}"
-    return text
+    return text.format(n=ev.get("n", ""), of=ev.get("of", "")) if "{n}" in text else text
 
 
 def scan_error_text(error, lang="cs"):
@@ -707,6 +737,70 @@ def map_text(m, lang="cs"):
     if extra > 0.35:
         out.append(f"{length_text(extra, lang)} dabingu ve filmu není" if cs else f"{length_text(extra, lang)} of the dub are not in the film")
     return ("jiný sestřih: " if cs else "another cut: ") + ", ".join(out)
+
+
+# The dub of a finished film compared with the original next to it (trackforge_core.own, 0.36.0-dev.4)
+def _off_text(s, lang):
+    """+0.36 → plays 360 ms early"""
+    cs, a = lang == "cs", abs(s)
+    size = f"{a * 1000:.0f} ms" if a < 1 else length_text(a, lang)
+    return f"o {size} {'dřív' if s > 0 else 'později'}" if cs else f"{size} {'early' if s > 0 else 'late'}"
+
+
+def own_text(t, lang="cs"):
+    """How one dub fits (own.check): a sentence without the name of the track."""
+    from .own import FITS, MOVED, SPEED, UNKNOWN, off_places
+    lang = _lang(lang)
+    cs = lang == "cs"
+    if t["status"] == UNKNOWN:
+        return ("nejde ověřit, s originálem má málo společné hudby a ruchů" if cs else "cannot be verified, it shares too little music and effects with the original")
+    if t["status"] == FITS or not t.get("map"):
+        return ("sedí" if cs else "fits") + (f" ({t['worst_ms']} ms)" if t.get("worst_ms") else "")
+    rows = off_places(t["map"])
+    if t["status"] == MOVED:
+        return f"celý hraje {_off_text(rows[0][2], lang)}" if cs else f"all of it plays {_off_text(rows[0][2], lang)}"
+    if t["status"] == SPEED:
+        a, b = rows[0][2], rows[-1][3]
+        return (f"postupně se rozchází: na začátku hraje {_off_text(a, lang)}, na konci {_off_text(b, lang)}" if cs else
+                f"it drifts: {_off_text(a, lang)} at the beginning, {_off_text(b, lang)} at the end")
+    seen = [f"od {clock(a)} {_off_text(x, lang)}" if cs else f"from {clock(a)} {_off_text(x, lang)}" for a, _b, x, _y in rows[:4]]
+    n = len(rows) - 1
+    return ((f"posouvá se na {n} {'místě' if n == 1 else 'místech'}: " if cs else f"it moves in {n} {'place' if n == 1 else 'places'}: ") + ", ".join(seen) +
+            (f" … ({'celkem' if cs else 'in all'} {count_text(len(rows), 'part', lang)})" if len(rows) > 4 else ""))
+
+
+OWN_REASONS = {
+    "own_unsure": {"cs": "dabing se nepodařilo srovnat s jistotou, otevřete film v Dabingu a poslechněte si označená místa",
+                   "en": "the dub could not be put in place for certain, open the film in Dubbing and listen to the marked places"},
+}
+
+
+def own_reason_text(code, lang="cs"):
+    if (code or "").startswith("check:"):
+        return check_problem_text(code[6:], lang)
+    return OWN_REASONS.get(code, {}).get(_lang(lang)) or code
+
+
+def own_fixed_texts(r, lang="cs"):
+    """What own.repair did: [{"text", "warn"}]"""
+    lang, out = _lang(lang), []
+    cs = lang == "cs"
+    for x in r.get("fixed") or []:
+        name = f"[{x['track']}] {x['lang']}"
+        if x["how"] == "parts":
+            out += _composed_texts(x["made"], lang)
+            continue
+        if x["how"] == "delay":
+            ms = f"{x['ms']:+,d}".replace(",", " ").replace("-", "−")
+            text = f"posunutý o {ms} ms" if cs else f"moved by {ms} ms"
+        else:
+            n = x["edits"]
+            text = f"srovnaný bez ztráty kvality na {n} {'místě' if n == 1 else 'místech'}" if cs else f"put in place without a loss, in {n} {'place' if n == 1 else 'places'}"
+        out.append({"text": f"{'dabing' if cs else 'dub'} {name}: {text}", "warn": False})
+    caps = ((r.get("made") or {}).get("captions") or {})
+    if caps.get("status") in ("added", "joined", "no_subtitles"):
+        out += [x for x in made_texts({"captions": caps}, lang)]
+    return out
 
 
 GAP_METHODS = {

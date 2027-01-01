@@ -5,6 +5,7 @@ The container has its films under one folder (MEDIA) and every folder in it is a
 so the user chooses the folders and their list is kept in folders.json."""
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -26,6 +27,12 @@ DESKTOP = os.environ.get("TRACKFORGE_DESKTOP") == "1"     # the Windows applicat
 SKIP_DIRS = {"@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information", "lost+found", ".trash", ".trashes"}
 MEDIA_EXT = (".mkv",)
 VIDEO_EXT = (".mkv", ".mka", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".mov", ".webm", ".mpg", ".mpeg", ".wmv", ".ogm")
+
+
+def version_key(v):
+    """For comparing versions: 0.36.0-dev.2 < 0.36.0-dev.10 < 0.36.0"""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)\.(\d+))?", v or "")
+    return (int(m[1]), int(m[2]), int(m[3]), 0 if m[4] else 1, m[4] or "", int(m[5] or 0)) if m else (0,)
 
 
 def skipped_dir(name):

@@ -98,6 +98,7 @@ class Job:
     trim_to: float = None         # seconds; the result ends here
     track_order: bool = True      # False = the order mkvmerge gives by itself (file by file)
     dub_always: bool = False      # the dub file is an input even when nothing is taken from it
+    keep_gaps: bool = False       # tracks of the good film stay as they are, also when they begin late
 
 
 def _yn(v):
@@ -296,9 +297,10 @@ def build_command(mkvmerge, job, out, stretched=None):
 
 def _fill_gaps(ctx, job, stretched, tmp):
     """Audio tracks that would begin later than gap.LIMIT_MS get silence in front (gap.py). Returns (job, stretched, tracks
-    that keep their gap: DTS-HD, TrueHD and Atmos stay untouched and an AC-3 track from zero comes next to them)."""
+    that keep their gap: DTS-HD, TrueHD and Atmos stay untouched and an AC-3 track from zero comes next to them; with
+    job.keep_gaps also those of the good film)."""
     from . import gap
-    known = {}
+    known, kept = {}, 0
 
     def start_of(path, idx):
         if path not in known:
@@ -313,18 +315,21 @@ def _fill_gaps(ctx, job, stretched, tmp):
         move = 0 if i.src == GOOD and not i.path else job.delay_ms + i.extra_ms if i.delay_ms is None else int(i.delay_ms)
         if s is None or not gap.needs(s, move):
             continue
+        if job.keep_gaps and i.src == GOOD and not i.path:
+            kept += 1
+            continue
         has = any(o is not i and o.kind == "audio" and o.track.get("lang_raw") == i.track.get("lang_raw")
                   and (m in stretched or str(o.track.get("codec", "")).lower() in ("ac3", "eac3"))
                   and bool(o.flags.comment or o.track.get("is_comm")) == bool(i.flags.comment or i.track.get("is_comm"))
                   for m, o in enumerate(job.items))
         wanted.append((n, s, move, not has))
     if not wanted:
-        return job, stretched, 0
+        return job, stretched, kept
     try:
         done = gap.fill(ctx, wanted, tmp)
     except gap.GapError as e:
         raise MuxError("gap_failed", str(e)) from e
-    items, moved, kept = [], {}, 0
+    items, moved = [], {}
     for n, i in enumerate(job.items):
         f = done.get(n)
         if f is not None and f.path:

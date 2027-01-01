@@ -28,8 +28,9 @@
         if (this.S.storage.stalled) return { c: 'hb-chip-warn', t: t('storage_stalled', this.S.storage.stalled), go: 'folders' };
         if (j.RUNNING) return { c: 'hb-chip-ok', t: TF.tn('running_n', j.RUNNING), pulse: true, tab: 'queue' };
         if ((this.S.dubs || {}).measuring) return { c: 'hb-chip-accent', t: TF.tn('measuring_n', this.S.dubs.measuring), pulse: true, tab: 'dubs' };
-        if (((this.S.desktop || {}).update || {}).state === 'ready') return { c: 'hb-chip-new', t: t('upd_chip', this.S.desktop.update.version), go: 'app' };
-        return (this.S.check || {}).running ? { c: 'hb-chip-accent', t: t('checking'), pulse: true, tab: 'library' } : null;
+        if ((this.S.check || {}).running) return { c: 'hb-chip-accent', t: t('checking'), pulse: true, tab: 'library' };
+        const u = this.S.container || (this.S.desktop || {}).update || {};
+        return u.version && ['', 'ready', 'exchanging'].includes(u.state) ? { c: 'hb-chip-new', t: t({ ready: 'upd_chip', exchanging: 'upd_exchanging' }[u.state] || 'upd_found', u.version), pulse: u.state === 'exchanging', go: 'app' } : null;
       },
       frozenAll() { return this.S.frozen > 0 && this.S.frozen >= (this.S.jobs.RUNNING || 0); },
     },

@@ -1,8 +1,10 @@
-"""Runs all tests of the core (t01–t09, t13–t15, t17–t19, t21, t23, t30, t34–t36, t38), of the web
-application (t25–t29, t31–t33, t37, t39) and the regression of the desktop app on the synthetic set.
+"""Runs all tests of the core (tests/core), of the web application (tests/web) and the regression of the desktop app on the
+synthetic set.
 
   python tests/core/run_all.py --work <folder> [--ref legacy_0.35.0-dev.1.py] [--dts-sample sample.dts] [--only t01,t03]
                                 [--tools set|path]
+
+--only: prefixes of names; "web" = all tests of the web application, "core" = all the others.
 
 Prints one line per test (rc, OK, FAIL, SKIP, time) like run_all.sh of HB Cluster and writes souhrn.txt into --work.
 Needs FFmpeg, MKVToolNix, numpy and scipy (pip install -r tests/requirements.txt). t06 opens the desktop app:
@@ -24,9 +26,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_probe", "t05_dts", "t06_gui_smoke",
          "t07_measure", "t08_control", "t09_fallback", "t13_toolset", "t14_mux", "t15_clean", "t17_gap", "t18_added", "t19_repair", "t21_subs", "t23_release", "t30_upkeep",
-         "t34_retime", "t35_align", "t36_parts", "t38_captions"]
+         "t34_retime", "t35_align", "t36_parts", "t38_captions", "t42_own", "t45_episodes"]
 # tests/web, the web application
-WEB = ["t25_server", "t26_queue", "t27_results", "t31_dubs", "t32_repairs", "t33_desktop", "t37_map", "t39_caps", "t28_browser", "t29_look"]
+WEB = ["t25_server", "t26_queue", "t27_results", "t31_dubs", "t32_repairs", "t33_desktop", "t37_map", "t39_caps", "t43_own", "t44_container", "t46_find", "t28_browser", "t29_look"]
 
 
 def web_missing(test):
@@ -74,7 +76,7 @@ def main():
     ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "tf_test_work"))
     ap.add_argument("--ref")
     ap.add_argument("--dts-sample")
-    ap.add_argument("--only", help="comma separated prefixes, e.g. t01,t05")
+    ap.add_argument("--only", help="comma separated prefixes, e.g. t01,t05; web, core")
     ap.add_argument("--tools", choices=("set", "path"), default="set")
     ap.add_argument("--shots", help="folder for the pictures of the pages (t28)")
     a = ap.parse_args()
@@ -90,7 +92,7 @@ def main():
     extra = ["--work", a.work] + (["--ref", a.ref] if a.ref else []) + (["--dts-sample", a.dts_sample] if a.dts_sample else [])
     total_fail = 0
     for t in TESTS + WEB:
-        if only and not any(t.startswith(o) for o in only):
+        if only and not any(t.startswith(o) for o in only) and ("web" if t in WEB else "core") not in only:
             continue
         why = web_missing(t) if t in WEB else ""
         if why:

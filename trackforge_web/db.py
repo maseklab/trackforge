@@ -32,10 +32,11 @@ class Film(Base):
     checked_at = Column(Float, default=0.0)
     rev = Column(Integer, default=0)              # what the check looked for (library.CHECK_REV)
     state = Column(String, index=True, default="ok")   # fix | check | kept | ok | error
-    gap = Column(String, default="")              # "" | todo | kept
-    dts = Column(String, default="")              # "" | todo | check | kept
-    # the other findings, each "" | todo | kept: a language without AC-3, commentary / audio description, subtitles, junk in the
-    # header, order and names of the tracks
+    # findings, each "" | todo | check (a person has to look first) | kept: a dub that is off its place, a sound that begins late, a DTS core
+    # stored twice, a language without AC-3, commentary / audio description, subtitles, junk in the header, order and names of the tracks
+    sync = Column(String, default="")
+    gap = Column(String, default="")
+    dts = Column(String, default="")
     ac3 = Column(String, default="")
     roles = Column(String, default="")
     subs = Column(String, default="")
@@ -43,6 +44,8 @@ class Film(Base):
     style = Column(String, default="")
     look = Column(JSON, default=dict)             # trackforge_core.look.look
     heard = Column(JSON, default=dict)            # what listening to the tracks said (library.hear)
+    dub = Column(String, index=True, default="")  # the check of its dub: "" (has none) | wait | fits | off | unknown
+    dubs = Column(JSON, default=dict)             # what it measured (library.measure_dub)
     gaps = Column(JSON, default=list)
     lost = Column(JSON, default=list)
     pairs = Column(JSON, default=list)
@@ -123,7 +126,36 @@ class DubGroup(Base):
     sample = Column(JSON)                                    # plan.sample_of the episode the user set
     opts = Column(JSON, default=dict)
     spare = Column(JSON, default=list)                       # files with a dub nobody asked for
+    want = Column(String, default="")                        # pair = its films and files are to find each other by sound
+    error = Column(String, default="")                       # what became of it when nothing was found
     created = Column(Float, default=0.0)
+
+
+class Source(Base):
+    """A film in the folders a dub may come from: only what its header says, so that it has not to be opened again."""
+    __tablename__ = "sources"
+    id = Column(Integer, primary_key=True)
+    path = Column(String, unique=True, nullable=False)
+    folder = Column(String, index=True)
+    size = Column(BigInteger, default=0)
+    mtime_ns = Column(BigInteger, default=0)
+    duration = Column(Float, default=0.0)
+    fps = Column(Float, default=0.0)
+    langs = Column(JSON, default=list)                       # languages of its audio tracks
+    error = Column(String, default="")
+
+
+class Hint(Base):
+    """A file that may have the dub of a film (trackforge_core.sources). Made anew by every search."""
+    __tablename__ = "hints"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id = Column(Integer, primary_key=True)
+    film = Column(String, index=True, nullable=False)
+    file = Column(String, nullable=False)
+    level = Column(String, default="maybe")                  # likely (by its name) | heard (its sound was compared) | maybe (only a guess)
+    facts = Column(JSON, default=dict)                       # title, year, length, tempo, episode
+    score = Column(Float, default=0.0)
+    state = Column(String, default="")                       # "" | added
 
 
 Index("ix_jobs_status_pos", Job.status, Job.pos)

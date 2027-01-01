@@ -13,10 +13,11 @@ import sys
 import threading
 import time
 
-from trackforge_core import Cancelled, Ctx, ToolError, Tools, captions, context
+from trackforge_core import Cancelled, Ctx, ToolError, Tools, alike, captions, context, quality
 from trackforge_core import dub as core_dub
 from trackforge_core import plan as core_plan
 from trackforge_core import look as core_look
+from trackforge_core import own as core_own
 from trackforge_core import parts as core_parts
 from trackforge_core import upkeep
 from trackforge_core.context import part_path
@@ -60,13 +61,13 @@ def _progress():
 STEPS = {"dts.merge.phase", "gap.start", "gap.fill", "gap.merge", "gap.check", "prescan.start", "radar.point", "candidate", "verify.result", "picture.start", "repair.start",
          "repair.read", "repair.check", "mux.stretch", "mux.merge", "plan.take", "fallback.encode", "fallback.merge", "finish.step", "work.copy", "upkeep.check",
          "whole.listen", "whole.find", "whole.look", "compose.start", "compose.pitch", "retime.start", "make.check", "maps.check", "captions.index", "captions.read",
-         "captions.listen", "captions.fit"}
+         "captions.listen", "captions.fit", "alike.film", "alike.dub", "alike.whole", "quality"}
 
 
 def _event(ev):
     code = ev.get("code")
     if code in STEPS:
-        say("step", code=code, data={k: ev.get(k) for k in ("phase", "idx", "lang", "codec", "step") if k in ev})
+        say("step", code=code, data={k: ev.get(k) for k in ("phase", "idx", "lang", "codec", "step", "n", "of") if k in ev})
 
 
 def _slim_dts(r):
@@ -106,12 +107,12 @@ MORE = ("ac3", "subs", "clean", "style")
 
 
 def work(job, ctx):
-    """Repairs of one film of the library. Returns {"outcome", "reason", "detail", "dts", "gap", "more", "out_path", "size_before", "size_after"}.
+    """Repairs of one film of the library. Returns {"outcome", "reason", "detail", "dts", "sync", "gap", "more", "out_path", "size_before", "size_after"}.
     outcome: fixed | waiting (a shifted core needs a confirmation, nothing was written) | nothing | kept (a check refused the
     repair, the film stays as it is) | error."""
     film, fixes, in_place = job["path"], job["fixes"], bool(job["in_place"])
     st = os.stat(film)
-    res = {"outcome": "nothing", "reason": "", "detail": "", "dts": None, "gap": None, "more": None, "out_path": "", "size_before": st.st_size, "size_after": 0}
+    res = {"outcome": "nothing", "reason": "", "detail": "", "dts": None, "sync": None, "gap": None, "more": None, "out_path": "", "size_before": st.st_size, "size_after": 0}
 
     def error(reason, detail=""):
         return {**res, "outcome": "error", "reason": reason, "detail": detail}
@@ -122,11 +123,12 @@ def work(job, ctx):
     if not os.access(folder, os.W_OK):                    # said at once, not after the whole film was read
         return error("read_only", folder)
     drop, more = list(job.get("drop") or []), [k for k in fixes if k in MORE]
-    if drop and job.get("seen") and job["seen"] != [st.st_size, st.st_mtime_ns]:
+    if (drop or "sync" in fixes) and job.get("seen") and job["seen"] != [st.st_size, st.st_mtime_ns]:
         return error("film_changed")                      # the numbers of the tracks may mean other tracks now
     opt = Finish(**(job.get("finish") or {}))
-    cur, mine, kept, gone = film, part_path(folder, "tf"), [], set()
-    parts = [k for k in ("dts", "gap") if k in fixes] + (["more"] if drop or more else [])
+    # removed: tracks of the film that are not in the copy any more, gone: with those that are another sound there
+    cur, mine, kept, gone, removed, subs_changed = film, part_path(folder, "tf"), [], set(), set(), 0
+    parts = [k for k in ("dts", "sync", "gap") if k in fixes] + (["more"] if drop or more else [])
 
     def part_of(k):
         n = parts.index(k)
@@ -145,6 +147,8 @@ def work(job, ctx):
             twice = bool(set(more) & {"subs", "style"}) or len(parts) > 1 or bool(drop and more)     # a step on the copy needs the place once more
             if shutil.disk_usage(folder).free < st.st_size * (2.05 if twice else 1.05):
                 return error("no_space", folder)
+        elif "sync" in parts and shutil.disk_usage(folder).free < st.st_size * (2.05 if len(parts) > 1 else 1.05):
+            return error("no_space", folder)
         if "dts" in fixes:
             with part_of("dts"):
                 r = merge_file(ctx, film, out=mine, accept_shifted=job.get("accept") or False)
@@ -152,7 +156,8 @@ def work(job, ctx):
             if r.status == "merged":
                 cur = mine
                 left = {x["core"] for x in res["dts"]["skipped"]}
-                gone |= {p["core"]["idx"] for p in res["dts"]["pairs"]} - left
+                removed |= {p["core"]["idx"] for p in res["dts"]["pairs"]} - left
+                gone |= removed
                 kept += sorted({"dts:" + x["reason"] for x in res["dts"]["skipped"]})     # another core of the film stays
             elif r.reason in NOT_THE_FILM:
                 return error(NOT_THE_FILM[r.reason] or "dts:" + r.reason, r.detail)
@@ -165,10 +170,33 @@ def work(job, ctx):
         drop = [i for i in drop if i not in gone]
         if drop:
             upkeep.drop_audio(ctx, film, mine, drop, started=cur != film, gone=gone)
+            removed |= set(drop)
             cur = mine
+
+        def numbers():
+            """{index of an audio track in the copy: its index in the film}"""
+            of_film = [a["idx"] for a in probe_tracks(ctx, film, estimate=False)["audio"] if a["idx"] not in removed]
+            return dict(zip([a["idx"] for a in probe_tracks(ctx, cur, estimate=False)["audio"]], of_film))
+        if "sync" in fixes:
+            want, where = job.get("dubs") or {}, {v: k for k, v in numbers().items()}
+            new = part_path(folder, "tf")
+            try:
+                with part_of("sync"):
+                    r = core_own.repair(ctx, cur, new, [where[i] for i in want.get("tracks") or [] if i in where], where.get(want.get("ref")),
+                                        fill=job.get("fill") or "original", captions=job.get("captions", True))
+                res["sync"] = {k: r[k] for k in ("status", "reason", "detail", "fixed")} | {"made": {"captions": (r["made"] or {}).get("captions")}}
+                if r["status"] == "fixed":
+                    os.replace(new, mine)
+                    cur = mine
+                    gone |= {i for i, k in where.items() if k in r["tracks"]}
+                    subs_changed = int(r["made"]["captions"]["status"] == "joined")
+                elif r["status"] == "refused":
+                    kept.append("sync:" + r["reason"])
+            finally:
+                if os.path.exists(new):
+                    os.remove(new)
         if "gap" in fixes:
-            of_film = [a["idx"] for a in probe_tracks(ctx, film, estimate=False)["audio"] if a["idx"] not in gone | set(drop)]
-            now = dict(zip([a["idx"] for a in probe_tracks(ctx, cur, estimate=False)["audio"]], of_film))
+            now = numbers()
             with part_of("gap"):
                 g = fix_file(ctx, film, out=mine) if cur == film else fix_file(ctx, cur, in_place=True)
             res["gap"] = g.to_dict()
@@ -183,7 +211,7 @@ def work(job, ctx):
                 return error("gap:" + (g.reason or "os_error"), g.detail)
         if "more" in parts:
             with part_of("more"):
-                r = upkeep.run(ctx, film, mine, opt, dropped=drop, gone=gone, started=cur != film)
+                r = upkeep.run(ctx, film, mine, opt, dropped=drop, gone=gone, started=cur != film, changed_subs=subs_changed)
             res["more"] = r.to_dict()
             if r.problem:
                 return error("check:" + r.problem, r.detail)
@@ -192,7 +220,7 @@ def work(job, ctx):
         res["reason"] = " ".join(kept)
         if cur == film:
             res["outcome"] = "kept" if kept else "nothing"
-            res["detail"] = "; ".join(x["detail"] for x in (res["dts"], res["gap"]) if x and x.get("detail"))
+            res["detail"] = "; ".join(x["detail"] for x in (res["dts"], res["sync"], res["gap"]) if x and x.get("detail"))
             return res
         now = os.stat(film)
         if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
@@ -242,6 +270,15 @@ def hear(job, ctx):
     return out
 
 
+def own(job, ctx):
+    """Measures the dubs of a finished film against the original next to them. Returns the column Film.dubs."""
+    said = "" if job.get("again") else core_own.said_before(ctx, job["path"])
+    if said == "verified":                                # TrackForge itself put it there and measured it
+        return {"at": time.time(), "tag": said, "ref": None, "lang": "", "tracks": []}
+    r = core_own.check(ctx, job["path"], job["langs"], job["limit"], whole=bool(job.get("whole", True)))
+    return {"at": time.time(), "tag": said, **r}
+
+
 def read(job, ctx):
     """Tracks, durations and frame rates of the two films."""
     p = core_dub.Pair.read(ctx, job["path"], job.get("dub") or None)
@@ -258,6 +295,20 @@ def read(job, ctx):
     return d
 
 
+def worth(ctx, pair, tracks):
+    """How good the added tracks are: {index: quality.measure}. Only for choosing between two files, so it never stops anything."""
+    out = {}
+    ctx.emit("quality")
+    for n, i in enumerate(tracks):
+        t = next((t for t in pair.tracks_dub["audio"] if t["idx"] == i), None)
+        try:
+            with ctx.span(n / len(tracks), (n + 1) / len(tracks)):
+                out[str(i)] = quality.measure(ctx, core_parts.track(pair.dub, t), pair.duration_dub) if t else None
+        except (ToolError, OSError, ValueError, RuntimeError):
+            out[str(i)] = None
+    return out
+
+
 def study(job, ctx):
     """What was asked about a pair before the film is made."""
     kind = job["kind"]
@@ -265,11 +316,20 @@ def study(job, ctx):
         return read(job, ctx)
     if kind == "hear":
         return hear(job, ctx)
+    if kind == "own":
+        return own(job, ctx)
+    if kind == "pair":
+        allowed = None if job.get("allowed") is None else {(a, b) for a, b in job["allowed"]}
+        return alike.match_files(ctx, job["films"], job["dubs"], job["temp"], job["langs"], None if allowed is None else lambda a, b: (a, b) in allowed, job.get("whole", True))
     pair = core_dub.Pair(**job["pair"])
     if kind in ("measure", "whole"):
         shutil.rmtree(job["folder"], ignore_errors=True)
-        return core_dub.measure(ctx, pair, job["ref"], job["add"], job["keep"], folder=job["folder"], points=job.get("points") or 10,
-                                way=core_dub.WHOLE if kind == "whole" else job.get("way") or core_dub.AUTO)
+        with ctx.span(0.0, 0.95):
+            out = core_dub.measure(ctx, pair, job["ref"], job["add"], job["keep"], folder=job["folder"], points=job.get("points") or 10,
+                                   way=core_dub.WHOLE if kind == "whole" else job.get("way") or core_dub.AUTO)
+        with ctx.span(0.95, 1.0):
+            out["quality"] = worth(ctx, pair, job["add"])
+        return out
     if kind == "fit":
         audio = next((t for t in pair.tracks_good["audio"] if t["idx"] == (job.get("ref") or [None])[0]), None) or next(iter(pair.tracks_good["audio"]), None)
         return captions.fit_files(ctx, pair.good, pair.duration_good, pair.tracks_good["subs"], job["files"], core_parts.track(pair.good, audio) if audio else None,
@@ -311,7 +371,7 @@ def make(job, ctx):
     mine = part_path(folder, "tf")
     try:
         r = core_dub.make(ctx, pair, mine, job["plan"], job.get("sync"), Finish(**job["finish"]), job["chapters_good"], job["chapters_dub"], job["trim"],
-                          fill=job.get("fill") or "original", captions=job.get("captions", True))
+                          fill=job.get("fill") or "original", captions=job.get("captions", True), untouched=bool(job.get("untouched")))
         res["dub"] = r
         if r["finish"]["problem"]:
             return {**res, "reason": "check:" + r["finish"]["problem"], "detail": r["finish"]["detail"]}

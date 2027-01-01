@@ -12,14 +12,17 @@ from sqlalchemy import func
 from trackforge_core import compose as core_compose
 from trackforge_core import dub as core_dub
 from trackforge_core import mux as core_mux
+from trackforge_core import names as core_names
+from trackforge_core import own as core_own
 from trackforge_core import parts as core_parts
 from trackforge_core import plan as core_plan
+from trackforge_core import quality as core_quality
 from trackforge_core import sync as core_sync
 from trackforge_core import texts as core_texts
 from trackforge_core.align import Map
 
 from . import config, library, live, logs, settings, subtitles, texts, tools
-from .db import ACTIVE, Dub, DubGroup, Job, read, write
+from .db import ACTIVE, Dub, DubGroup, Film, Hint, Job, read, write
 from .proc import Proc, progress_view
 
 SUFFIX = {"cs": ".dabing", "en": ".dub"}
@@ -45,9 +48,16 @@ def wanted(info):
     return w
 
 
-def finish_options():
+def is_own(d):
+    """A finished film whose dub is put in place: both films are the same file."""
+    return bool((d.opts or {}).get("own"))
+
+
+def finish_options(own=False):
     from trackforge_core.finish import Finish
     g = settings.get
+    if own:
+        return Finish()                                   # everything but the dub stays as it is
     return Finish(fallback=g("fallback"), forced=(settings.langs() or ["cze"])[0] if g("take_forced") else "", ass=g("ass_to_srt"), empty=g("drop_empty"),
                   dedup=g("dedup_subs"), ads=g("drop_ads"), clean=g("clean"), style=g("clean"), locked=True)
 
@@ -64,7 +74,7 @@ def replan():
     with write() as s:
         groups = {g.id: g for g in s.query(DubGroup).all()}
         for d in s.query(Dub).filter(Dub.done_at == 0).all():
-            if d.info and d.plan and not d.edited and _busy(s, d) is None:
+            if d.info and d.plan and not d.edited and not is_own(d) and _busy(s, d) is None:
                 p = new_plan(d.info, groups.get(d.group_id))
                 d.plan = with_roles(p, d.found) if d.found else p
                 _again(d)
@@ -73,6 +83,16 @@ def replan():
 
 def with_roles(p, found):
     return core_plan.apply_conventions(core_plan.apply_roles(p, found), library.conventions())
+
+
+def own_plan(d, info):
+    """The film as it is; its dubs come from the "second" film, which is the same file: those that were found off, or all of them."""
+    with read() as s:
+        f = s.query(Film).filter(Film.path == d.good).first()
+    ref, rows = core_own.choose(info["tracks_good"], library.dub_langs())
+    have = {t["idx"] for t in rows}
+    off = {t["track"] for t in library.off_dubs(f.dubs)} if f is not None and f.size == info.get("size") else set()
+    return core_own.as_it_is(info["tracks_good"], off & have or have), [ref["idx"], ref["idx"]] if ref else None
 
 
 def added_audio(d):
@@ -139,6 +159,29 @@ def add(good, dub=""):
     return i
 
 
+def add_own(film_id):
+    """A finished film of the library whose dub does not fit: it becomes both films, so the page of dubs can measure it, play it and put
+    its dub in place. Returns the id; a film that is there already is opened again."""
+    with read() as s:
+        f = s.get(Film, film_id)
+        old = s.query(Dub).filter(Dub.good == f.path, Dub.dub == f.path, Dub.done_at == 0).first() if f is not None else None
+    if f is None:
+        raise NotAllowed("not_found")
+    if old is not None:
+        return old.id
+    path = _video(f.path)
+    with write() as s:
+        d = Dub(good=path, dub=path, name=os.path.basename(path), pos=(s.query(func.max(Dub.pos)).scalar() or 0) + 1, created=time.time(),
+                opts={"own": True, "in_place": bool(settings.get("in_place"))})
+        s.add(d)
+        s.flush()
+        i = d.id
+    logs.say("log_dub_own", os.path.basename(path), src="dub")
+    live.bump("dubs")
+    WORK.wake()
+    return i
+
+
 def films_in(folder, want=lambda name: name.lower().endswith(config.VIDEO_EXT)):
     """Films of a series (or other files of it): the folder and its seasons. Reads the disk."""
     out, todo = [], [(folder, 0)]
@@ -167,8 +210,9 @@ def add_series(good_dir, dub_dir):
     if len(good) > 1000:
         raise NotAllowed("too_many")
     pairs, spare = core_plan.pair_episodes(good, dub)
+    by_sound = settings.get("auto_measure") and not any(b for _a, b in pairs)            # the names say nothing at all
     with write() as s:
-        g = DubGroup(name=os.path.basename(good_dir), spare=spare, created=time.time())
+        g = DubGroup(name=os.path.basename(good_dir), spare=spare, want="pair" if by_sound else "", created=time.time())
         s.add(g)
         s.flush()
         for n, (a, b) in enumerate(pairs):
@@ -179,6 +223,58 @@ def add_series(good_dir, dub_dir):
     live.bump("dubs")
     WORK.wake()
     return i, n, len(pairs)
+
+
+def add_pairs(pairs):
+    """Films with files that were found for them (finder.py): [(film, file)]. Episodes of one series come into one group. Returns how many
+    films were added."""
+    def show(path):
+        d = os.path.dirname(path)
+        return os.path.dirname(d) if core_names.PLAIN_FOLDERS.match(os.path.basename(d)) else d
+    by = {}
+    for film, file in pairs:
+        by.setdefault(show(film) if core_plan.episode_key(film) else "", []).append((film, file))
+    n = 0
+    with write() as s:
+        for folder, rows in by.items():
+            g = None
+            if folder and len(rows) > 1:
+                g = DubGroup(name=os.path.basename(folder), spare=[], created=time.time())
+                s.add(g)
+                s.flush()
+                rows.sort(key=lambda r: (core_plan.episode_key(r[0]), r[0]))
+            for k, (film, file) in enumerate(rows):
+                s.add(Dub(group_id=g.id if g else 0, good=film, dub=file, name=os.path.basename(film), pos=k, want="read", created=time.time()))
+                n += 1
+    live.bump("dubs")
+    WORK.wake()
+    return n
+
+
+def foreign(d):
+    """Measured, and the second file is another film or episode."""
+    s = d.sync or {}
+    return s.get("status") in (core_sync.STATUS_REFUSED_CUT, core_sync.STATUS_REFUSED_PARTS) or bool((s.get("whole") or {}).get("tracks")) and (s.get("message") or {}).get("reason") == "whole"
+
+
+def open_ends(rows, spare):
+    """(films of a series that have no dub or a foreign one, files that may be theirs)"""
+    films = [d for d in rows if not d.done_at and (not d.dub or foreign(d))]
+    return films, sorted({*(spare or []), *(d.dub for d in films if d.dub)})
+
+
+def pair_by_sound(group_id):
+    """The films of a series without a dub look for it among the files nobody wanted, by their sound."""
+    with write() as s:
+        g = s.get(DubGroup, group_id)
+        if g is None:
+            raise NotAllowed("not_found")
+        films, files = open_ends(s.query(Dub).filter(Dub.group_id == group_id).all(), g.spare)
+        if not films or not files:
+            raise NotAllowed("nothing_to_pair")
+        g.want, g.error = "pair", ""
+    live.bump("dubs")
+    WORK.wake()
 
 
 def _busy(s, d):
@@ -199,9 +295,10 @@ def remove(ids):
                 s.delete(d)
                 n += 1
         s.flush()
-        for g in s.query(DubGroup).all():
-            if not s.query(Dub.id).filter(Dub.group_id == g.id).first():
-                s.delete(g)
+        empty = [g for g in s.query(DubGroup).all() if not s.query(Dub.id).filter(Dub.group_id == g.id).first()]
+        for g in empty:
+            s.delete(g)
+    WORK.stop([f"g{g.id}" for g in empty])
     for i in gone:
         shutil.rmtree(work_dir(i), ignore_errors=True)
     live.bump("dubs")
@@ -219,9 +316,9 @@ def _editable(s, dub_id):
     return d
 
 
-def _merge_plan(plan, rows):
+def _merge_plan(plan, rows, own=False):
     """The order and the editable values from the page; everything else stays as the server knows it. External files the page does not
-    send any more are gone."""
+    send any more are gone. own: names and flags are left as they are in the film."""
     by, out = {e["key"]: e for e in plan}, []
     for r in rows:
         e = by.pop(str(r.get("key")), None)
@@ -244,7 +341,7 @@ def _merge_plan(plan, rows):
         out.append(e)
     out += [e for e in by.values() if not e.get("external") and not (e.get("virtual") and e["virtual"]["of"].startswith("2:"))]
     out.sort(key=lambda e: e["kind"] != "audio")          # audio first, the order inside of a kind stays
-    return core_plan.apply_conventions(out, library.conventions())
+    return out if own else core_plan.apply_conventions(out, library.conventions())
 
 
 def _again(d):
@@ -278,7 +375,7 @@ def change(dub_id, data):
     with write() as s:
         d = _editable(s, dub_id)
         if "plan" in data and d.plan:
-            d.plan, d.edited = _merge_plan(copy.deepcopy(d.plan), data["plan"] or []), True
+            d.plan, d.edited = _merge_plan(copy.deepcopy(d.plan), data["plan"] or [], is_own(d)), True
             d.done_at, d.out_path = 0.0, ""               # a finished film that is changed can be made again
         if "opts" in data:
             o = dict(d.opts or {})
@@ -305,7 +402,8 @@ def change(dub_id, data):
                 raise NotAllowed("bad_numbers")
             WORK.stop([d.id])
             d.done_at, d.out_path = 0.0, ""
-            d.sync, d.decided, d.want, d.error = core_dub.manual(tempo, int(round(delay)), (d.info or {}).get("duration_dub") or 0.0), False, "", ""
+            new = core_dub.manual(tempo, int(round(delay)), (d.info or {}).get("duration_dub") or 0.0)
+            d.sync, d.decided, d.want, d.error = {**new, "quality": (d.sync or {}).get("quality")}, False, "", ""
         if data.get("map") is not None:
             if not d.sync or not d.info:
                 raise NotAllowed("not_measured")
@@ -315,7 +413,7 @@ def change(dub_id, data):
                 raise NotAllowed("map_" + (str(e) if str(e) in MAP_ERRORS else "outside")) from e
             WORK.stop([d.id])
             d.done_at, d.out_path = 0.0, ""
-            d.sync, d.decided, d.want, d.error = new, False, "verify" if data.get("verify") else "", ""
+            d.sync, d.decided, d.want, d.error = {**new, "quality": (d.sync or {}).get("quality")}, False, "verify" if data.get("verify") else "", ""
         if "decided" in data:
             d.decided = bool(data["decided"])
         if "dub" in data:
@@ -324,7 +422,7 @@ def change(dub_id, data):
                 raise NotAllowed("same_film")
             WORK.stop([d.id])
             old, d.dub, d.info, d.plan, d.sync, d.found, d.decided, d.edited = d.dub, new, {}, [], None, {}, False, False
-            d.want, d.error, d.opts = "read", "", {k: v for k, v in (d.opts or {}).items() if k != "ref"}
+            d.want, d.error, d.opts = "read", "", {k: v for k, v in (d.opts or {}).items() if k not in ("ref", "own")}
             _spare(s, d.group_id, new, old)
         _again(d)
     live.bump("dubs")
@@ -356,7 +454,7 @@ def add_file(dub_id, path):
     n = 1 + max([int(str(e["t"]["idx"])[1:]) for e in d.plan if e.get("external")] or [0])
     try:
         e = core_plan.external(Ctx(tools=tools.get()), p, n)
-    except (ToolError, OSError, ValueError) as err:
+    except (ToolError, OSError, ValueError, RuntimeError) as err:
         raise NotAllowed("not_a_track") from err
     with write() as s:
         d = _editable(s, dub_id)
@@ -464,6 +562,15 @@ def apply_to_all(dub_id):
     return n
 
 
+def stop_pairing(group_id):
+    with write() as s:
+        g = s.get(DubGroup, group_id)
+        if g is not None:
+            g.want = ""
+    WORK.stop([f"g{group_id}"])
+    live.bump("dubs")
+
+
 def ask(ids, what):
     """measure | whole (from the beginning to the end at once) | listen | verify | read (again) | stop."""
     if what == "stop":
@@ -552,8 +659,8 @@ def task_of(j):
     o, lang = d.opts or {}, settings.get("lang")
     info = {k: v for k, v in d.info.items() if k not in ("size", "size_dub")}
     return {"kind": "dub", "path": d.good, "in_place": j.in_place, "out": d.good if j.in_place else out_path(d, lang), "pair": info, "plan": d.plan,
-            "sync": d.sync if d.dub else None, "finish": finish_options().__dict__, "chapters_good": o.get("chapters_good", settings.get("keep_chapters")),
-            "chapters_dub": o.get("chapters_dub", False), "trim": o.get("trim", True), "fill": fill_of(d), "captions": settings.get("fill_captions")}
+            "sync": d.sync if d.dub else None, "finish": finish_options(is_own(d)).__dict__, "chapters_good": o.get("chapters_good", settings.get("keep_chapters")),
+            "chapters_dub": o.get("chapters_dub", False) and not is_own(d), "trim": o.get("trim", True) and not is_own(d), "fill": fill_of(d), "captions": settings.get("fill_captions"), "untouched": is_own(d)}
 
 
 def sources(j):
@@ -568,6 +675,7 @@ def finished(dub_id, out):
         d = s.get(Dub, dub_id)
         if d is not None:
             d.done_at, d.out_path = time.time(), out or ""
+            s.query(Hint).filter(Hint.film == d.good).delete()            # nobody has to look for its dub any more
     shutil.rmtree(work_dir(dub_id), ignore_errors=True)
     live.bump("dubs")
 
@@ -622,8 +730,10 @@ class Work:
     def _next(self):
         if self.ending.is_set() or not tools.ready.is_set() or len(self.running) >= settings.get("measure_slots"):
             return False
+        if self._next_series():
+            return True
         with read() as s:
-            rows = s.query(Dub).filter(Dub.want != "", Dub.id.notin_(list(self.running))).all()
+            rows = s.query(Dub).filter(Dub.want != "", Dub.id.notin_([i for i in self.running if isinstance(i, int)])).all()
         # reading takes a moment and shows the tracks, so it goes first
         rows.sort(key=lambda d: (d.want != "read", d.group_id != 0, d.group_id, d.pos))
         for d in rows:
@@ -631,17 +741,30 @@ class Work:
                 break
         else:
             return False
+        return self._run(d.id, d.want, d.name, self._task(d))
+
+    def _next_series(self):
+        """A series whose episodes look for their files."""
+        with read() as s:
+            for g in s.query(DubGroup).filter(DubGroup.want != "").order_by(DubGroup.id).all():
+                films, files = open_ends(s.query(Dub).filter(Dub.group_id == g.id).order_by(Dub.pos).all(), g.spare)
+                if f"g{g.id}" not in self.running and all(config.alive(config.root_of(p)) for p in {d.good for d in films} | set(files)):
+                    return self._run(f"g{g.id}", "pair", g.name, {"kind": "pair", "films": [d.good for d in films], "dubs": files, "langs": [x for x in settings.langs() if x != "orig"]})
+        return False
+
+    def _run(self, key, what, name, task):
+        """key: a film, or "g7" = a series"""
         with self.lock:
-            view = live.work[d.id] = {"what": d.want}
+            view = live.work[key] = {"what": what}
             try:
-                run = Proc(self._task(d), os.path.join(config.TEMP, f"dub_{d.id}"), view)
+                run = Proc(task, os.path.join(config.TEMP, f"dub_{key}"), view)
             except OSError as e:
-                live.work.pop(d.id, None)
-                self._failed(d.id, str(e)[:300])
+                live.work.pop(key, None)
+                self._failed(key, str(e)[:300])
                 return False
-            self.running[d.id] = run
+            self.running[key] = run
         live.bump("dubs")
-        threading.Thread(target=self._watch, args=(run, d.id, d.want, d.name), name=f"dub-{d.id}", daemon=True).start()
+        threading.Thread(target=self._watch, args=(run, key, what, name), name=f"dub-{key}", daemon=True).start()
         return True
 
     @staticmethod
@@ -682,13 +805,35 @@ class Work:
     @staticmethod
     def _failed(dub_id, why):
         with write() as s:
-            d = s.get(Dub, dub_id)
+            d = s.get(DubGroup, int(dub_id[1:])) if isinstance(dub_id, str) else s.get(Dub, dub_id)
             if d is not None:
                 d.want, d.error, name = "", why[:400] or "?", d.name
                 logs.say("log_dub_failed", name, why[:200], level="warn", src="dub")
 
     @staticmethod
-    def _done(dub_id, what, data, name):
+    def _paired(group_id, data, name):
+        """The answer of the ears: the films that found their file are read and measured like any other."""
+        n = 0
+        with write() as s:
+            g = s.get(DubGroup, group_id)
+            if g is None or g.want != "pair":             # stopped or removed meanwhile
+                return
+            films, files = open_ends(s.query(Dub).filter(Dub.group_id == group_id).all(), g.spare)
+            by_path, free = {d.good: d for d in films if _busy(s, d) is None}, set(files)
+            for p in data["pairs"]:
+                d = by_path.get(p["film"])
+                if d is not None and p["dub"] in files:
+                    n += 1
+                    if d.dub != p["dub"]:
+                        d.dub, d.info, d.plan, d.sync, d.found, d.decided, d.edited = p["dub"], {}, [], None, {}, False, False
+                        d.want, d.error, d.opts = "read", "", {k: v for k, v in (d.opts or {}).items() if k != "ref"}
+            g.spare = sorted(free - {d.dub for d in films if d.dub})
+            g.want, g.error = "", "" if n else "none"
+        logs.say("log_pair_done", name, n, len(films), src="dub", level="info" if n else "warn")
+
+    def _done(self, dub_id, what, data, name):
+        if isinstance(dub_id, str):
+            return self._paired(int(dub_id[1:]), data, name)
         with write() as s:
             d = s.get(Dub, dub_id)
             if d is None or d.want != what:               # changed meanwhile: this answer is about something else
@@ -696,15 +841,19 @@ class Work:
             d.want, d.error = "", ""
             if what == "read":
                 d.info = data
-                d.plan = new_plan(data, s.get(DubGroup, d.group_id) if d.group_id else None)
+                if is_own(d):
+                    d.plan, ref = own_plan(d, data)
+                    d.opts = {**d.opts, "ref": ref}
+                else:
+                    d.plan = new_plan(data, s.get(DubGroup, d.group_id) if d.group_id else None)
                 if d.dub and settings.get("auto_measure") and needs_measure(d):
                     d.want = "measure"
             elif what in ("measure", "whole", "verify"):
-                d.sync = data
+                d.sync = {"quality": (d.sync or {}).get("quality"), **data}
                 _again(d)
             elif what == "listen":
                 d.found = {k: _slim(v) for k, v in data.items()}
-                d.plan = with_roles(copy.deepcopy(d.plan), data)
+                d.plan = core_plan.apply_roles(copy.deepcopy(d.plan), data) if is_own(d) else with_roles(copy.deepcopy(d.plan), data)
                 _again(d)
             elif what == "fit":
                 d.plan = subtitles.done(copy.deepcopy(d.plan), data)
@@ -855,12 +1004,32 @@ def role_view(e):
     return {"text": name + (f" ({conf})" if conf and conf != "-" else ""), "tip": tip + (f" · {more}" if more else ""), "warn": bool(r.get("warn")), "heard": True}
 
 
-def entry_view(e):
+def quality_of(d, e):
+    """What is heard in an added audio track: {grade: good | fair | poor, text}, None = not known."""
+    q = ((d.sync or {}).get("quality") or {}).get(str(e["t"]["idx"])) if e["kind"] == "audio" and e["src"] == core_plan.DUB else None
+    return {"grade": core_quality.grade(q), "text": core_texts.quality_text(q, texts.current)} if q else None
+
+
+def best_of(rows):
+    """Films the user tries with several files: {id: True} for the one with the best sound. rows: [Dub]"""
+    by, out = {}, {}
+    for d in rows:
+        q = [x for x in ((d.sync or {}).get("quality") or {}).values() if x]
+        if q and d.dub:
+            by.setdefault(d.good, []).append((max(core_quality.score(x) for x in q), d.id))
+    for some in by.values():
+        some.sort(reverse=True)
+        if len(some) > 1 and some[0][0] - some[1][0] >= 0.3:
+            out[some[0][1]] = True
+    return out
+
+
+def entry_view(e, d=None):
     t = e["t"]
     rate, est = int(t.get("bit_rate") or 0), int(t.get("bit_rate_est") or 0)
     out = {k: e[k] for k in ("key", "src", "kind") + EDIT}
     out.update(lang=t["lang_raw"], idx=t["idx"], label=track_label(e), rate=round((rate or est) / 1000), est=not rate and bool(est), title=t.get("title_raw") or "",
-               frames=t.get("frames") or 0, role=role_view(e), taken=bool(e.get("virtual")))
+               frames=t.get("frames") or 0, role=role_view(e), taken=bool(e.get("virtual")), quality=quality_of(d, e) if d is not None else None)
     if e.get("external"):
         out.update(file=os.path.basename(e["external"]["path"]), delay_ms=e["external"].get("delay_ms") or 0, fit=subtitles.view(e) if subtitles.is_ours(e) else None)
     return out
@@ -922,19 +1091,25 @@ def _count_parts(d):
 def view(d, job=None):
     """One row of the list."""
     st, why = state_of(d, job if job is not None and job.status in ACTIVE else None)
-    w = live.work.get(d.id)
     info = d.info or {}
     out = {"id": d.id, "group": d.group_id, "name": d.name, "good": config.shown(d.good), "dub": config.shown(d.dub) if d.dub else "", "dub_name": os.path.basename(d.dub or ""),
            "state": st, "why": texts.tr("dub_why_" + why) if why else "", "why_code": why, "text": headline(d) if st not in ("reading", "error") and why not in ("no_audio", "nothing_added", "no_reference") else "", "error": d.error,
            "size": info.get("size", 0), "duration": info.get("duration_good", 0), "edited": bool(d.edited), "in_place": bool((d.opts or {}).get("in_place")),
            "job": {"id": job.id, "status": job.status, "reason": _job_reason(job)} if job is not None and job.status != "COMPLETED" else None,
            "out": os.path.basename(d.out_path) if d.out_path else "", "done_at": d.done_at, "stretch": bool((d.sync or {}).get("stretch")), "parts": _count_parts(d),
-           "repaired": any(a.get("repaired") for a in (d.sync or {}).get("added") or [])}
+           "repaired": any(a.get("repaired") for a in (d.sync or {}).get("added") or []),
+           "poor": next((q["text"] for q in (quality_of(d, e) for e in d.plan or [] if e["include"]) if q and q["grade"] == "poor"), "")}
     out.update(summary(d) if d.plan else {"audio": [], "subs": []}, dub_name=os.path.basename(d.dub or ""))
-    out["dub"] = config.shown(d.dub) if d.dub else ""
-    if w and w.get("started"):
-        out["work"] = {**progress_view(w), "what": w["what"], "step": _step(w)}
+    out["dub"], out["own"] = config.shown(d.dub) if d.dub else "", is_own(d)
+    w = work_view(d.id)
+    if w:
+        out["work"] = w
     return out
+
+
+def work_view(key):
+    w = live.work.get(key)
+    return {**progress_view(w), "what": w["what"], "step": _step(w)} if w and w.get("started") else None
 
 
 def _job_reason(j):
@@ -953,9 +1128,13 @@ def page():
         groups = {g.id: g for g in s.query(DubGroup).all()}
         ids = [d.job_id for d in rows if d.job_id]
         jobs = {j.id: j for i in range(0, len(ids), 500) for j in s.query(Job).filter(Job.id.in_(ids[i:i + 500])).all()}
-    films = [view(d, jobs.get(d.job_id)) for d in rows]
-    return {"films": films, "groups": [{"id": g.id, "name": g.name, "spare": [{"path": p, "name": os.path.basename(p)} for p in g.spare or []], "set": bool(g.sample)}
-                                       for g in sorted(groups.values(), key=lambda g: -g.id)]}
+    best = best_of(rows)
+    films = [{**view(d, jobs.get(d.job_id)), "best": best.get(d.id, False)} for d in rows]
+    def series(g):
+        lone, files = open_ends([d for d in rows if d.group_id == g.id], g.spare)
+        return {"id": g.id, "name": g.name, "spare": [{"path": p, "name": os.path.basename(p)} for p in g.spare or []], "set": bool(g.sample), "want": g.want or "", "error": g.error or "",
+                "lone": len(lone) if files else 0, "work": work_view(f"g{g.id}")}
+    return {"films": films, "groups": [series(g) for g in sorted(groups.values(), key=lambda g: -g.id)]}
 
 
 def counts():
@@ -988,7 +1167,7 @@ def detail(dub_id):
         t, path = info.get("tracks_" + side) or {}, d.good if side == "good" else d.dub
         return {"path": config.shown(path), "duration": info.get("duration_" + side) or 0, "fps": round(info.get("fps_" + side) or 0, 3), "size": info.get("size" if side == "good" else "size_dub", 0),
                 "audio": [{"idx": x["idx"], "lang": x["lang_raw"], "label": track_label({"kind": "audio", "t": x}), "title": x.get("title_raw") or ""} for x in t.get("audio", [])]} if path else None
-    return {**view(d, job), "plan": [entry_view(e) for e in d.plan or []], "sync": sync_view(d), "films": [film("good"), film("dub")], "ref": reference(d),
+    return {**view(d, job), "plan": [entry_view(e, d) for e in d.plan or []], "sync": sync_view(d), "films": [film("good"), film("dub")], "ref": reference(d),
             "series": {"id": g.id, "name": g.name, "films": around, "spare": [{"path": p, "name": os.path.basename(p)} for p in g.spare or []]} if g else None,
             "opts": {"out_name": o.get("out_name") or "", "out_dir": o.get("out_dir") or "", "in_place": bool(o.get("in_place")), "trim": o.get("trim", True),
                      "chapters_good": o.get("chapters_good", settings.get("keep_chapters")), "chapters_dub": bool(o.get("chapters_dub")), "fill": fill_of(d)},
@@ -998,7 +1177,7 @@ def detail(dub_id):
 
 def finish_view(d):
     """What will be done with the film at the end, by Settings."""
-    f = finish_options()
+    f = finish_options(is_own(d))
     out = []
     if f.fallback:
         from trackforge_core.finish import FALLBACKS, fallback_specs

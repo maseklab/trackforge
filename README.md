@@ -105,7 +105,8 @@ FFmpeg and MKVToolNix can be used instead (Settings tab).
 
 TrackForge has **no telemetry**. The only thing it downloads is its tool set (FFmpeg, MKVToolNix) from the releases of
 this repository on GitHub; this can be switched off. The new application for Windows also downloads Python and its libraries
-(python.org, PyPI) and its newer versions from GitHub; automatic updates can be switched off. It works only with the files you choose; a sync never modifies the
+(python.org, PyPI) and its newer versions from GitHub, the container asks ghcr.io for a newer version of its image; automatic updates
+can be switched off. It works only with the files you choose; a sync never modifies the
 source movies – the result is always a new file.
 
 ## Roadmap

@@ -28,6 +28,13 @@ python -m trackforge_core [volby] <příkaz> ...
   map DOBRÝ DABING [--add IDX...] [--no-picture] [--no-fps]
                                         kde je v dabingu která část filmu: jiný sestřih, jiná rychlost, drobné skoky
                                         (čte oba soubory od začátku do konce)
+  own CESTA... [--langs JAZYK,JAZYK] [--limit 120] [--quick]
+                                        sedí dabing hotových filmů na původní znění vedle něj? (z každého filmu čte jen části,
+                                        celý film jen když se neshodnou; s --quick nikdy)
+  pair FILM... --with SOUBOR... [--langs JAZYK,JAZYK]
+                                        který soubor patří ke kterému filmu, podle zvuku: díly, jejichž názvy nic neříkají
+                                        (z filmů čte kousky, soubory s dabingem od začátku do konce)
+  quality CESTA...                      jak dobré zvukové stopy opravdu jsou: jak vysoko sahají, co je v kanálech, šum
   dts scan CESTA... [--report SLOŽKA] [--all]   jádra DTS: kolik souborů, jak velké, kolik místa se ušetří
   dts verify CESTA...                   jádra DTS: úplný důkaz a kontrolní stopa u posunutého jádra (čte celé soubory)
   dts merge CESTA... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
@@ -46,7 +53,7 @@ solve / verify / map:  --ref-good IDX --ref-bad IDX   referenční stopy (index 
                  --no-fps                       nepoužít snímkování videí (solve)
                  --repair SLOŽKA                přidávaná stopa AC-3 / E-AC-3, která plave nebo skáče, se bez převodu
                                                 opraví do této složky (solve)
-roles / subs / dts: --no-recursive                 jinak se ve složkách hledají .mkv i v podsložkách
+roles / subs / dts / own / quality: --no-recursive   jinak se ve složkách hledají .mkv i v podsložkách
 Volby:           --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   cesty k nástrojům (jinak sada nástrojů,
                                                 jinak PATH)
                  --tools auto|set|path          které nástroje: sada, když je stažená / jen sada / nikdy sada
@@ -195,6 +202,42 @@ s popiskem `added`, `corrected` s přičteným posunem, `repaired`), `added.resu
 `repair.curve`, `repair.check`, `repair.result`, `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`,
 `tempo.same_fps`, `tempo.candidates`, `tempo.nonstandard`, `tempo.fallback_1to1`, `candidate`, `solve.chosen`.
 Desktopová aplikace z přesně těchto událostí skládá svůj log.
+
+### `own` (od 0.36.0-dev.4)
+
+`files[]`, jedna položka na každý film: `path`, `error` (proč se nepodařil přečíst, jinak `null`), `ref` a `lang` (stopa, se kterou se dabing
+porovnává: ta, která je označená jako původní, jinak nejlepší v jiném jazyce; `null` = není s čím porovnat), `tag` (co v souboru říká
+`AUDIO_SYNC_CHECK`) a `tracks[]`:
+
+| Pole | Význam |
+|---|---|
+| `track`, `lang`, `codec`, `channels`, `title` | dabing (`track` = index z ffprobe) |
+| `status` | `fits` = sedí; `moved` = celý o stejný posun; `speed` = ujíždí; `parts` = skáče; `unknown` = nic jednoznačného nebylo slyšet |
+| `sure` | `false` = nejdřív se na to má podívat člověk |
+| `worst_ms` | jak nejdál od svého místa dabing je (do `--limit` se počítá jako sedící) |
+| `via` | `places` (jednotlivá místa), nebo `whole` (film se přečetl od začátku do konce) |
+| `map`, `message` | jako u `map`; `null`, když dabing sedí |
+| `places[]` | jednoznačná místa: s filmu, rozdíl proti původnímu znění v s, jednoznačnost |
+
+### `pair` (od 0.36.0-dev.5)
+
+`pairs[]`: `film`, `dub` (cesty), `hits` z `of` (okna filmu, která se v souboru našla ve stejném pořadí a se stejnými rozestupy; méně než 4 = našlo se až
+porovnáním celých filmů), `tempo` a `sure` (`false` = skoro stejně dobrý je i jiný soubor). `errors` = soubory, které se nepodařilo přečíst (cesta →
+důvod). Soubor se dvěma díly patří k oběma filmům; filmy a soubory bez protějšku v seznamu nejsou. Dvojice říká jen to, co patří k sobě – posun
+změří `solve` nebo `map`.
+
+### `quality` (od 0.36.0-dev.5)
+
+`files[]`: `path`, `error` a `tracks[]`:
+
+| Pole | Význam |
+|---|---|
+| `track`, `lang`, `codec` | stopa (`track` = index z ffprobe) |
+| `top_khz` | jak vysoko zvuk sahá: 20 a víc = disk, kolem 16 = MP3 a starší televize, pod 10 = kazeta |
+| `layout`, `spread`, `empty[]` | co v kanálech opravdu je (`mono`, `stereo`, `3.0`, `5.1`, `7.1`), jestli je 5.1 jen roztažené stereo a které kanály jsou prázdné |
+| `noise_db` | jak hluboko pod hlasitými místy je šum (25 = kazeta, 40 = čistý zvuk); `null` = žádný není slyšet |
+| `loud_db`, `clipped` | úroveň hlasitých míst, podíl uříznutých vzorků |
+| `grade`, `score`, `text` | `good`, `fair`, `poor` (dobrý, ucházející, špatný); jedno číslo pro výběr mezi dvěma kopiemi dabingu; totéž jako věta v `--lang` |
 
 ### `dts scan`, `dts verify`, `dts merge`
 
@@ -440,9 +483,14 @@ a na konci), stejná místa se změří ještě okny po 60 s a počítá se jedn
 
 | Pravidlo | Projde, když |
 |---|---|
-| `anchors` (referenční dvojice) | aspoň 5 jednoznačných míst, z nich 75 % do ±40 ms od jejich mediánu, aspoň ve 2 třetinách filmu, medián do 0,5 s, žádný skok nad 150 ms (od 60 ms se hlásí), žádný drift nad 40 ms po filmu (špatné tempo); medián zpřesní posun |
-| `anchors_added` (přidávaná stopa) | totéž s aspoň 3 místy a mediánem do 80 ms (synchronizace už je známá) |
+| `anchors` (referenční dvojice) | aspoň 5 různých jednoznačných míst a víc, než vyplní společná hudba dvou dílů (viz níže), z nich 75 % do ±40 ms od jejich mediánu, v každé třetině filmu, medián do 0,5 s, žádný skok nad 150 ms (od 60 ms se hlásí), žádný drift nad 40 ms po filmu (špatné tempo); medián zpřesní posun |
+| `anchors_added` (přidávaná stopa) | totéž s aspoň 3 místy ve 2 třetinách a mediánem do 80 ms (synchronizace už je známá) |
 | `legacy` | 8 oken po 40 s, 80 / 120 ms, aspoň 75 % změřených bodů (jako do 0.35.0-dev.2) |
+
+**Jiný díl stejného seriálu** má stejnou znělku, stejné předěly i stejnou hudbu na konci, často ve stejném čase. Od 0.36.0-dev.4 taková
+místa referenční dvojici nestačí: okna, která slyší tentýž okamžik, se počítají jednou a musí jich být víc, než se vejde do 5 minut (nejvýš
+do čtvrtiny filmu). To je 9 z 36 u dílu dlouhého 24 minut a 5 z 60 u dlouhého filmu. Když se filmy měří způsobem `AUTO`
+(`trackforge_core.dub`), díl, kde sedí míň než polovina míst, se porovná celý.
 
 **Rozhodnutí.** Stejné snímkování obou videí znamená žádný převod: 0. fáze se vynechá a zkouší se jen 1:1. Když
 neprojde žádný kandidát tempa, návrhem zůstane 1:1 – nikdy jiné tempo. Převod snímkování, který 0. fáze našla, ale

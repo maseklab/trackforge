@@ -18,7 +18,7 @@ LABEL org.opencontainers.image.title="TrackForge"
 LABEL org.opencontainers.image.description="Adds a dub from another copy of a film, checks finished films and repairs them"
 LABEL org.opencontainers.image.source="https://github.com/maseklab/trackforge"
 LABEL org.opencontainers.image.licenses="MIT"
-LABEL org.opencontainers.image.version="0.36.0-dev.3"
+LABEL org.opencontainers.image.version="0.36.0-dev.5"
 LABEL com.centurylinklabs.watchtower.enable="false"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -27,7 +27,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TZ=UTC \
     TRACKFORGE_DATA=/data \
     TRACKFORGE_MEDIA=/media \
-    TRACKFORGE_TOOLS_DIR=/opt/trackforge/tools
+    TRACKFORGE_TOOLS_DIR=/opt/trackforge/tools \
+    TRACKFORGE_CONTAINER=1
 
 WORKDIR /app
 

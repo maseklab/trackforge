@@ -10,10 +10,14 @@ project uses Semantic Versioning.
 - **Dub of another cut (alpha):** when single places do not confirm the dub, both films are compared from the beginning to the end and every scene is looked for. The dub is put together from its parts, without encoding where possible; missing scenes get the original sound with forced captions, and the finished film is measured again. Worn recordings from television and unusual speeds are recognised too.
 - **Separate subtitles fitted to the film (alpha):** subtitles made for another version are moved into place by themselves – by the subtitles in the film, or by the voices –, of several files the best one is used and adverts are left out. What could not be confirmed is set by hand with the film playing.
 - **Library on the web:** one check finds a late start of the audio, a spare DTS core, a missing AC-3 fallback, commentary and audio description, subtitles to be put in order and junk in the file; all repairs of a film are one job. The result is a new file, or it replaces the film when you say so.
+- **Dubs of finished films (alpha):** the library can also be measured for dubs that are not in their place – each is compared with the original in the same file. A dub that is shifted, drifts or jumps is mended, AC-3 and E-AC-3 without encoding; an uncertain result waits for your ears.
+- **Dubs are looked for (alpha):** films of the library without a dub are compared with the files in the folders you choose, by name, year, episode and length, and where the names differ, by sound. Episodes whose names say nothing find their files by sound as well, and of two files with a dub the better sounding one is marked.
 - **Queue and look as in HB Cluster:** films can be dragged, or sent *Right now* (what is running waits and goes on afterwards), *Next* and *Last*; five color themes – dark, light, OLED black, graphite and high contrast, also different in every browser.
+- **The container updates itself** when it may use Docker: a newer version is downloaded, tried out and exchanged when nothing is running; one that does not answer is replaced by the previous one. It can be switched off.
 - **New application for Windows:** the same pages directly in Windows, installed by one line. It finds or installs Python, downloads its libraries and tools, keeps running next to the clock and updates itself; a version that does not start is replaced by the previous one. See [docs/windows.md](docs/windows.md).
 
 ### Fixed
+- **Another episode of the same series is no longer confirmed by mistake.** In short episodes the same theme, jingles and end music at the same time were enough for the check; now far more places have to fit, in every part of the film.
 - DTS-HD and Atmos tracks that begin more than 5 seconds into the film are recognised, so their spare DTS core is found too.
 
 ## [0.35.1] - 2026-12-31

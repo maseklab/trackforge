@@ -5,7 +5,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -43,12 +42,6 @@ def sources():
     return [f"{REPO}/latest/download/{MANIFEST}"] + ([f"{REPO}/download/windows-dev/{MANIFEST}"] if "-" in config.VERSION else [])
 
 
-def key(v):
-    """For comparing versions: 0.36.0-dev.2 < 0.36.0-dev.10 < 0.36.0"""
-    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)\.(\d+))?", v or "")
-    return (int(m[1]), int(m[2]), int(m[3]), 0 if m[4] else 1, m[4] or "", int(m[5] or 0)) if m else (0,)
-
-
 def view():
     return {**_v, "now": config.VERSION}
 
@@ -75,7 +68,7 @@ def find():
         except (OSError, ValueError) as e:
             errors.append(str(e))
             continue
-        if key(m.get("version")) > key(best["version"] if best else config.VERSION):
+        if config.version_key(m.get("version")) > config.version_key(best["version"] if best else config.VERSION):
             best = {**m, "url": url.rsplit("/", 1)[0] + "/" + os.path.basename(m["file"])}
     if not answered:
         raise OSError(errors[0] if errors else "no answer")

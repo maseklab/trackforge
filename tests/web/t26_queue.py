@@ -225,9 +225,9 @@ def main():
         for _ in range(3):
             if not s.until(lambda q: s.job(i)["status"] == "RUNNING" and s.job(i).get("progress", 0) > 2, 40):
                 break
+            n = s.job(i)["attempts"]                      # before the kill: the server notices it at once
             for k in runners(s):
                 os.kill(k, signal.SIGKILL)
-            n = s.job(i)["attempts"]
             s.until(lambda q: s.job(i)["attempts"] > n or s.job(i)["status"] == "ERROR", 20)
         time.sleep(0.5)
         c.check("F1 a job that crashed three times is an error, nothing left", status(i) == "ERROR" and s.job(i)["attempts"] == 3 and set(s.leftovers()) == set(foreign), (s.job(i), s.leftovers()))

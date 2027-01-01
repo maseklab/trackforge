@@ -47,12 +47,12 @@ def add(film_ids, in_place=None, fixes=None, confirm=False, drop=None):
             if fid in busy:
                 skip("queued")
                 continue
-            can = [k for k, st in library.states(f).items() if st == "todo" or (st == "check" and confirm)]
+            can = [k for k, st in library.states(f).items() if st == "todo" or st == "check" and k == "dts" and confirm]
             if drop and len(film_ids) == 1 and "roles" not in can:
                 can.append("roles")
             want = [k for k in can if k in wanted]
             if not want:
-                skip("confirm" if f.dts == "check" and not confirm else "nothing")
+                skip("confirm" if f.dts == "check" and not confirm else "listen" if f.sync == "check" and "sync" in wanted else "nothing")
                 continue
             j = Job(film_id=f.id, path=f.path, folder=f.folder, name=f.name, pos=pos, fixes=want, in_place=in_place, created=time.time(),
                     accept=list(f.proposals or []) if "dts" in want and confirm else [], findings=library.findings(f), size_before=f.size,
@@ -69,13 +69,16 @@ def add(film_ids, in_place=None, fixes=None, confirm=False, drop=None):
     return added, skipped
 
 
-def leave(film_ids):
-    """The user decides to leave shifted cores as they are: the films are not offered again until they are read once more."""
+def leave(film_ids, kind="dts"):
+    """The user decides to leave shifted cores (or dubs, kind "sync") as they are: the films are not offered again until they are read once more."""
+    if kind not in ("dts", "sync"):
+        return 0
     with write() as s:
         busy = {i for (i,) in s.query(Job.film_id).filter(Job.status.in_(ACTIVE), Job.film_id != 0).all()}
-        films = [f for f in s.query(Film).filter(Film.id.in_(film_ids), Film.dts == "check").all() if f.id not in busy]
+        films = [f for f in s.query(Film).filter(Film.id.in_(film_ids)).all() if f.id not in busy and getattr(f, kind) in (("check",) if kind == "dts" else ("check", "todo"))]
         for f in films:
-            f.dts, f.reason = "kept", " ".join([x for x in (f.reason or "").split() if not x.startswith("dts:")] + ["dts:left"])
+            setattr(f, kind, "kept")
+            f.reason = " ".join([x for x in (f.reason or "").split() if not x.startswith(kind + ":")] + [kind + ":left"])
             f.state = library.state_of(library.states(f), f.fixed_at)
     if films:
         live.bump("library")
@@ -384,24 +387,27 @@ class Queue:
             held = live.jobs.get(job_id, {}).get("held", 0.0)
             j.status, j.finished, j.seconds = "COMPLETED", now, max(0.0, now - j.started - held) if j.started else 0.0
             j.outcome, j.reason, j.detail = r["outcome"], r.get("reason") or "", r.get("detail") or ""
-            j.result = {k: r[k] for k in ("dts", "gap", "dub", "more") if r.get(k)}
+            j.result = {k: r[k] for k in ("dts", "sync", "gap", "dub", "more") if r.get(k)}
             j.out_path, j.size_after, j.parts, j.placing, j.info = r.get("out_path") or "", r.get("size_after") or 0, [], {}, ""
             j.size_before = r.get("size_before") or j.size_before
             f = s.get(Film, j.film_id) if j.film_id else None
             name, in_place, fixed, kind, dub_id, out, fixes = j.name, j.in_place, r["outcome"] == "fixed", j.kind, j.dub_id, j.out_path, j.fixes
+            measured = (f.dubs or {}) if f is not None else {}
             if f is not None:
                 _note_film(f, j, r, now)
             film_id = j.film_id
         if kind == "dub":
             dubs.finished(dub_id, out)
             if fixed:
-                library.look_new(out)
+                library.look_new(out, (r.get("dub") or {}).get("sync") or "")
         elif fixed and in_place:
             # the film on the disk is another one now: read it again, the list must show what is really there
             library.recheck([film_id])
             with write() as s:
                 f = s.get(Film, film_id)
                 if f is not None:
+                    f.dubs = library.dubs_after(measured, r.get("sync") or {})
+                    f.sync, f.dub = "", library.dub_state(f.look, f.dubs)
                     _note_kept(f, r)
                     _note_same(f, fixes)
                     f.fixed_at = now
@@ -424,6 +430,8 @@ def _note_kept(f, r):
         f.dts = "kept"
     if any(k.startswith("gap:") for k in kept) and f.gap == "todo":
         f.gap = "kept"
+    if any(k.startswith("sync:") for k in kept):          # what could not be confirmed waits for a person
+        f.sync = "check" if "sync:own_unsure" in kept else "kept"
     if kept:
         f.reason = " ".join(kept)
 
@@ -449,7 +457,7 @@ def _note_film(f, j, r, now):
         if r["outcome"] == "nothing":
             _note_same(f, j.fixes)
         for k in j.fixes:
-            if getattr(f, k) in ("todo", "check"):
+            if getattr(f, k) in ("todo", "check") and not (k == "sync" and "sync:own_unsure" in f.reason):
                 setattr(f, k, "")
         f.proposals = [] if "dts" in j.fixes else f.proposals
         if r["outcome"] == "fixed":
@@ -585,6 +593,8 @@ def reason_text(reason, detail=""):
             out.append(core_texts.dts_reason_text(c[4:], texts.current))
         elif c.startswith("gap:"):
             out.append(core_texts.gap_reason_text(c[4:], texts.current))
+        elif c.startswith("sync:"):
+            out.append(core_texts.own_reason_text(c[5:], texts.current))
         elif c.startswith("mux:"):
             out.append(core_texts.mux_error_text(c[4:], detail, texts.current))
         elif c.startswith("check:"):
@@ -617,7 +627,8 @@ def job_view(j, full=False):
 def result_view(r):
     """The result of a job in sentences, one per track."""
     lang, out = texts.current, {"dts": [], "gap": [], "more": []}
-    out["more"] = core_texts.made_texts(r["dub"], lang) if r.get("dub") else core_texts.finish_texts((r.get("more") or {}).get("done"), lang)
+    out["more"] = core_texts.made_texts(r["dub"], lang) if r.get("dub") else core_texts.own_fixed_texts(r.get("sync") or {}, lang) + core_texts.finish_texts(
+        (r.get("more") or {}).get("done"), lang)
     d, g = r.get("dts") or {}, r.get("gap") or {}
     if d:
         gone = {p["core"]["idx"] for p in d.get("pairs", [])} - {x["core"] for x in d.get("skipped", [])}
@@ -667,6 +678,11 @@ def one(job_id):
     with read() as s:
         j = s.get(Job, job_id)
     return job_view(j, full=True) if j else None
+
+
+def busy():
+    """Work that an exchange for a newer version would interrupt: running jobs, measured films, a check of the library."""
+    return numbers()["RUNNING"] + len(live.work) + (1 if library.CHECK.view.get("running") else 0)
 
 
 def numbers():

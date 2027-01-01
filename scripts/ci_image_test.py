@@ -39,6 +39,8 @@ def run(*cmd, ok=True):
 
 
 class Web:
+    state = "/api/state"
+
     def __init__(self, port):
         self.base = f"http://127.0.0.1:{port}"
         self.op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -53,7 +55,7 @@ class Web:
         end = time.time() + wait
         while time.time() < end:
             try:
-                s = self("/api/state")
+                s = self(self.state)
                 if cond(s):
                     return s
             except (OSError, urllib.error.URLError):

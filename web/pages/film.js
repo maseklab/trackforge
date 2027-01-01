@@ -5,12 +5,14 @@
     data: () => ({ d: null, inPlace: false, fixes: [], drop: [], busy: false, all: false }),
     computed: {
       found() { return this.d ? TF.KINDS.filter(k => this.d[k]) : []; },
-      kinds() { return this.d ? TF.KINDS.filter(k => ['todo', 'check'].includes(this.d[k])) : []; },
+      kinds() { return this.d ? TF.KINDS.filter(k => this.d[k] === 'todo' || this.d[k] === 'check' && k === 'dts') : []; },
       can() { return this.d && !this.d.job && !this.d.error && this.kinds.length > 0; },
       send_() { return this.fixes.filter(k => k !== 'roles' || this.drop.length); },
       needsYes() { return this.fixes.includes('dts') && this.d.dts === 'check'; },
       writable() { const f = (this.S.storage.folders || []).find(x => x.name === this.d.folder); return !f || f.writable; },
       nothing() { return !this.found.length && !this.d.error; },
+      // the dubs are shown also when they fit: then it is said how well
+      dubs() { return this.d.dubs || { state: '', tracks: [] }; },
       subs() { const s = this.d.found.subs || {}; return ['ass', 'empty', 'twice', 'forced'].filter(k => (s[k] || []).length).map(k => ({ k, langs: [...new Set(s[k])].join(', ') })); },
       junk() { const c = this.d.found.clean || {}; return [c.title && t('fnd_title') + ': ' + c.title, c.tags && t('fnd_tags_n', c.tags), c.attachments && t('fnd_att_n', c.attachments), c.pictures && t('fnd_pic')].filter(Boolean); },
       style() { const y = this.d.found.style || {}; return [y.order && t('fnd_order'), y.names && t('fnd_names_n', y.names), y.defaults && t('fnd_defaults_n', y.defaults)].filter(Boolean); },
@@ -36,8 +38,10 @@
         if (!r.ok || !r.data.added) return toast(t('toast_nothing_queued'), 'warn');
         toast(tn('toast_queued', 1)); TF.poll(); this.close();
       },
-      async leave() { const r = await api('/api/library/leave', { films: [this.d.id] }); if (!r.ok) return TF.fail(r); toast(tn('toast_left', 1)); TF.poll(); this.close(); },
-      async again(listen) { const r = await api('/api/library/check', { films: [this.d.id], listen: !!listen }); if (r.ok) { toast(t(listen ? 'toast_hearing' : 'toast_checking')); TF.poll(); this.close(); } else toast(t('toast_check_running'), 'warn'); },
+      async leave(kind) { const r = await api('/api/library/leave', { films: [this.d.id], kind: kind || 'dts' }); if (!r.ok) return TF.fail(r); toast(tn('toast_left', 1)); TF.poll(); this.close(); },
+      async again(listen, dubs) { const r = await api('/api/library/check', { films: [this.d.id], listen: !!listen, dubs: !!dubs }); if (r.ok) { toast(t(dubs ? 'toast_dubs' : listen ? 'toast_hearing' : 'toast_checking')); TF.poll(); this.close(); } else toast(t('toast_check_running'), 'warn'); },
+      // the page of dubs with the film as both films: there the dub can be heard at every place and put in order by hand
+      async listen() { const r = await api(`/api/library/${this.d.id}/dub`, {}); if (!r.ok) return toast(t('err_' + (r.data.detail || 'unknown')), 'warn'); this.S.film = 0; TF.go('dubs', String(r.data.id)); },
       // the tracks by hand: the same page as for a film with a dub, only without the second film
       async edit() { const r = await api('/api/dubs', { good: this.d.path }); if (!r.ok) return toast(t('err_' + (r.data.detail || 'unknown')), 'warn'); this.S.film = 0; TF.go('dubs', String(r.data.id)); },
       flags(x) { return [['forced', 'fl_forced'], ['comment', 'fl_comment'], ['vi', 'fl_vi'], ['hi', 'fl_hi'], ['default', 'fl_default']].filter(f => x[f[0]]).map(f => t(f[1])); },
@@ -53,9 +57,17 @@
   <section v-if="d.tracks.audio.length || d.tracks.subs.length" class="hb-well p-3 text-xs" data-film-tracks><div v-for="g in ['audio', 'subs']" :key="g" v-show="d.tracks[g].length" class="py-1"><div class="flex flex-wrap gap-1.5 items-center"><span class="hb-eyebrow !text-[11px] w-16">{{ t('trk_' + g) }}</span><span v-for="x in (all || d.tracks[g].length < 9 ? d.tracks[g] : d.tracks[g].slice(0, 8))" :key="x.idx" class="hb-tag" :data-tip-text="[x.title, ...flags(x)].filter(Boolean).join(' · ') || ('[' + x.idx + ']')"><span>{{ x.lang }} {{ x.label }}</span><span v-if="x.forced || x.comment || x.vi || x.hi" class="hb-tag-sub">{{ flags(x)[0] }}</span></span><button v-if="!all && d.tracks[g].length > 8" type="button" class="hb-link" @click="all = true">+{{ d.tracks[g].length - 8 }}</button></div></div>
     <div class="flex gap-2 mt-2 flex-wrap"><button type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="edit" data-film-edit><tf-ico n="pencil" c="w-3.5 h-3.5"></tf-ico>{{ t('film_edit') }}</button><button type="button" class="hb-btn hb-btn-sec hb-btn-s" :disabled="S.check.running" @click="again(true)" :data-tip-text="t('film_hear_h')" data-film-hear><tf-ico n="audio" c="w-3.5 h-3.5"></tf-ico>{{ t('film_hear') }}</button></div></section>
 
+  <section v-if="dubs.state && !d.error && !(found.includes('sync'))" class="hb-well p-3 text-xs space-y-1.5" data-film-dubs><div class="flex items-center gap-2"><span class="hb-eyebrow !text-[11px] flex-1">{{ t('dubs_title') }}</span><span class="hb-tag">ALFA</span></div>
+    <div v-if="dubs.state === 'wait'" class="text-mute">{{ t('dubs_wait') }}</div><div v-else-if="dubs.tag === 'verified' && !dubs.tracks.length" class="text-ok-text flex gap-2"><tf-ico n="check"></tf-ico>{{ t('dubs_tag') }}</div>
+    <div v-for="x in dubs.tracks" :key="x.idx" class="flex gap-2"><tf-ico :n="x.status === 'unknown' ? 'info' : 'check'" :class="x.status === 'unknown' ? 'text-mute' : 'text-ok-text'"></tf-ico><span class="text-soft"><b class="text-ink">{{ x.lang }} {{ x.label }}</b> {{ x.text }}</span></div>
+    <button type="button" class="hb-btn hb-btn-sec hb-btn-s" :disabled="S.check.running" @click="again(false, true)" data-film-measure><tf-ico n="sliders" c="w-3.5 h-3.5"></tf-ico>{{ t(dubs.state === 'wait' ? 'dubs_measure' : 'dubs_measure_again') }}</button></section>
+
   <section v-for="k in found" :key="k" class="hb-well p-4 space-y-2.5" :class="d[k] === 'check' ? '!border-warn' : ''" :data-find="k">
-    <div class="flex items-center gap-3"><button v-if="can && kinds.includes(k)" type="button" role="switch" :aria-checked="fixes.includes(k)" :aria-label="t('fix_' + k)" @click="toggle(k)" class="hb-sw" :class="fixes.includes(k) ? 'is-on' : ''"><i></i></button><div class="hb-title flex-1">{{ t('fix_' + k) }}</div><b v-if="k === 'dts'" class="text-ok-text font-mono text-xs">{{ t('saves', size(d.saving)) }}</b></div>
+    <div class="flex items-center gap-3"><button v-if="can && kinds.includes(k)" type="button" role="switch" :aria-checked="fixes.includes(k)" :aria-label="t('fix_' + k)" @click="toggle(k)" class="hb-sw" :class="fixes.includes(k) ? 'is-on' : ''"><i></i></button><div class="hb-title flex-1">{{ t('fix_' + k) }}</div><span v-if="k === 'sync'" class="hb-tag">ALFA</span><b v-if="k === 'dts'" class="text-ok-text font-mono text-xs">{{ t('saves', size(d.saving)) }}</b></div>
     <p class="hb-help">{{ t('fix_' + k + '_text') }}</p>
+    <template v-if="k === 'sync'"><ul class="space-y-1.5"><li v-for="x in dubs.tracks" :key="x.idx" class="text-xs flex flex-wrap gap-x-2 gap-y-0.5"><b class="text-ink">{{ x.lang }} {{ x.label }}</b><span :class="x.status === 'fits' ? 'text-ok-text' : 'text-warn-text'">{{ x.text }}</span><span v-if="!x.sure" class="text-warn-text w-full">{{ t('dubs_unsure') }}</span></li></ul>
+      <div v-if="dubs.ref" class="text-[11px] text-mute">{{ t('dubs_ref', dubs.ref.lang + ' ' + dubs.ref.label) }}</div>
+      <div class="flex gap-2 flex-wrap"><button type="button" class="hb-btn hb-btn-s" :class="d.sync === 'check' ? 'hb-btn-pri' : 'hb-btn-sec'" @click="listen" data-film-listen><tf-ico n="play" c="w-3.5 h-3.5"></tf-ico>{{ t('dubs_open') }}</button><button v-if="d.sync !== 'kept'" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="leave('sync')" data-dub-leave>{{ t('act_leave') }}</button><button type="button" class="hb-btn hb-btn-sec hb-btn-s" :disabled="S.check.running" @click="again(false, true)">{{ t('dubs_measure_again') }}</button></div></template>
     <ul v-if="k === 'gap'" class="space-y-1.5"><li v-for="(g, i) in d.found.gaps" :key="i" class="text-xs flex flex-wrap gap-x-2 gap-y-0.5"><b class="text-ink">{{ g.lang }} {{ g.label }}</b><span class="text-warn-text">{{ t('from_ms', ms(g.ms)) }}</span><span class="text-mute">{{ t(g.settled ? 'how_settled' : 'how_' + g.method) }}</span></li>
       <li v-for="(g, i) in d.found.lost" :key="'l' + i" class="text-xs flex flex-wrap gap-x-2"><b class="text-ink">{{ g.lang }} {{ g.label }}</b><span class="text-warn-text">{{ t('early_ms', ms(g.ms)) }}</span><span class="text-mute">{{ t('how_lost') }}</span></li></ul>
     <template v-if="k === 'dts'"><ul class="space-y-1.5"><li v-for="(p, i) in d.found.pairs" :key="i" class="text-xs"><b class="text-ink">{{ p.lang }} {{ p.hd }}</b> <span class="text-mute">+ {{ p.core }} · {{ size(p.saving) }}</span></li></ul>
@@ -75,7 +87,7 @@
     <div v-if="!writable" class="text-xs text-warn-text">{{ t('read_only_film') }}</div></section>
   <div v-if="d.jobs.length" class="text-xs text-mute flex flex-wrap gap-2 items-center">{{ t('film_jobs') }}<button v-for="j in d.jobs" :key="j.id" type="button" class="hb-link px-2 py-2 -my-2" @click="reveal(j.id, j.status === 'COMPLETED')">#{{ j.id }}</button></div>
   <div class="hb-modal-foot flex items-center justify-end gap-2"><tf-sq icon="refresh" :label="t('check_again_one')" @click="again(false)"></tf-sq>
-    <button v-if="can && d.dts === 'check'" type="button" class="hb-btn hb-btn-sec" @click="leave" data-film-leave>{{ t('act_leave') }}</button>
+    <button v-if="can && d.dts === 'check'" type="button" class="hb-btn hb-btn-sec" @click="leave()" data-film-leave>{{ t('act_leave') }}</button>
     <button v-if="can" type="button" class="hb-btn" :class="S.arm === 'film' ? 'hb-btn-warn hb-pulse' : 'hb-btn-pri'" :disabled="busy || !send_.length || !writable" @click="send" data-film-send><tf-ico n="queue-add"></tf-ico>{{ S.arm === 'film' ? t(inPlace ? 'q_overwrite' : 'q_core') : t(needsYes ? 'act_confirm_core' : 'act_queue') }}</button>
     <button v-else type="button" class="hb-btn hb-btn-sec" @click="close">{{ t('close') }}</button></div>
 </div></div>`,

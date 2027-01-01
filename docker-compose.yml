@@ -16,3 +16,4 @@ services:
       - /mnt/nas/movies:/media/Movies           # every folder under /media is one library; add as many as you need
       - /mnt/nas/tv:/media/TV
       # - /mnt/nas/downloads:/sources/Downloads:ro   # other copies of films with a dub; read only, TrackForge never writes there
+      - /var/run/docker.sock:/var/run/docker.sock   # optional, recommended: TrackForge updates itself (omit to update manually)

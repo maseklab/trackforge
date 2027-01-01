@@ -6,8 +6,8 @@
   // --- state ------------------------------------------------------------------------------------------
   const S = TF.S = reactive({
     loaded: false, offline: false, tab: 'dubs', sub: '', lang: document.documentElement.lang || 'en',
-    version: '', settings: {}, library: { states: {}, saving: 0, kinds: {} }, dubs: {}, jobs: {}, check: {}, tools: {}, storage: { folders: [] }, security: {},
-    session: false, desktop: null, revs: {}, frozen: 0, toasts: [], help: {}, advPeek: false, arm: '', film: 0, job: 0, wizard: false, flash: 0, narrow: false,
+    version: '', build: '', settings: {}, library: { states: {}, saving: 0, kinds: {} }, dubs: {}, jobs: {}, check: {}, tools: {}, storage: { folders: [] }, security: {},
+    session: false, desktop: null, container: null, revs: {}, frozen: 0, toasts: [], help: {}, advPeek: false, arm: '', film: 0, job: 0, wizard: false, flash: 0, narrow: false,
   });
 
   // --- texts ------------------------------------------------------------------------------------------
@@ -72,9 +72,9 @@
       if (r.ok) {
         const d = r.data;
         misses = 0;
-        if (S.version && d.version !== S.version) location.reload();        // the server was updated
-        Object.assign(S, { version: d.version, settings: d.settings, library: d.library, dubs: d.dubs, jobs: d.jobs, check: d.check, tools: d.tools, storage: d.storage,
-          security: d.security, session: d.session, revs: d.revs, frozen: d.frozen, desktop: d.desktop, logLast: d.log_last, offline: false, lang: d.settings.lang });
+        if (S.build && d.build !== S.build) location.reload();              // the server was updated
+        Object.assign(S, { version: d.version, build: d.build, settings: d.settings, library: d.library, dubs: d.dubs, jobs: d.jobs, check: d.check, tools: d.tools, storage: d.storage,
+          security: d.security, session: d.session, revs: d.revs, frozen: d.frozen, desktop: d.desktop, container: d.container, logLast: d.log_last, offline: false, lang: d.settings.lang });
         document.documentElement.lang = S.lang;
         TF.paint();
         if (!S.loaded) {
@@ -151,7 +151,7 @@
     if (x === 'orig' || x === '*') return TF.t(x === '*' ? 'lang_all' : 'lang_orig');
     try { return TWO[x] ? new Intl.DisplayNames([S.lang], { type: 'language' }).of(TWO[x]) : x; } catch (e) { return x; }
   };
-  TF.KINDS = ['gap', 'dts', 'ac3', 'roles', 'subs', 'clean', 'style'];        // findings of the library, in the order of the pages
+  TF.KINDS = ['sync', 'gap', 'dts', 'ac3', 'roles', 'subs', 'clean', 'style'];        // findings of the library, in the order of the pages
 
   TF.ico = (name, cls = 'w-4 h-4', w = 2) =>
     `<svg class="${cls}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">${TF.icons[name] || TF.icons.info}</svg>`;
@@ -203,6 +203,7 @@
       computed: {
         more() {
           const f = this.f, out = [], add = (k, a, b, tip) => { if (this.show(k)) out.push({ a, b, tip }); };
+          for (const a of f.sync || []) add('sync', `${a.lang} ${a.label}`, TF.t('fnd_sync_' + a.status, TF.fmt.ms(a.ms)), a.text);
           for (const a of f.ac3 || []) add('ac3', `${a.lang} ${a.label}`, TF.t('fnd_no_ac3'), TF.t('tip_no_ac3'));
           for (const a of f.roles || []) add('roles', `${a.lang} ${a.label}`, TF.t('role_' + a.role), a.title || TF.t('tip_role'));
           const s = f.subs || {};

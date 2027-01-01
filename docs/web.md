@@ -9,8 +9,9 @@ already have in order**.
 
 ## Dubbing
 
-You choose a film with a good picture and a second file with the dub; for a series two folders (the episodes are paired by their names).
-TrackForge reads both files and measures by itself how they fit.
+You choose a film with a good picture and a second file with the dub; for a series two folders (the episodes are paired by their names,
+and where these say nothing, by their sound). Or you let TrackForge look for dubs itself. It reads both files and measures by itself how
+they fit.
 
 - **Tracks** – what the result takes from both files, in which order, with which names and flags. Subtitles or audio from a separate file
   can be added too.
@@ -32,6 +33,19 @@ subtitles that are in it, or by the voices. Of several files the best one is tak
 when the result could not be confirmed, find a sentence you will recognise and press *Now* when you hear it. Adverts are left out. A series
 gets its subtitles from a folder at once.
 
+**Episodes whose names say nothing** (alpha). When the files of a series are called `01.mkv` and the other ones `part-a.avi`, TrackForge
+listens to pieces of every episode and finds the file it belongs to, also when two episodes are in one file or the dub runs at another
+speed. It begins by itself when the names do not match at all; otherwise use *Pair … by sound* at the series.
+
+**Find a dub** (alpha). The button *Find a dub* takes the films of the library that have no dub in your languages and looks for them in the
+folders you choose: by name (also the original name next to the local one), year, episode and length. Files of the same year and length with
+another name are compared by sound when you allow it. Nothing is made by itself – you choose from what was found, and the pairs are measured
+like any others.
+
+**How good a dub sounds** (alpha) is measured along with the sync: how high the sound reaches, what is really in the channels and how much
+noise there is – a file labelled as 5.1 may be a mono recording from a tape. When a film has several files with a dub, the better one is
+marked.
+
 Languages, order and names of tracks, the AC-3 fallback, the clean-up and the folder for finished films are in *Settings → Dubbing*.
 
 ## Library
@@ -41,6 +55,7 @@ of it; all repairs of a film are one job.
 
 | Finding | What the repair does |
 |---|---|
+| **Dub out of its place** (alpha) | moves a dub that plays early or late, and mends one that drifts or jumps – AC-3 and E-AC-3 without encoding |
 | **Start of the audio** | puts silence in front of a track that begins late – otherwise Plex does not start transcoding such a film |
 | **Spare DTS core** | removes the copy of a core that is already inside DTS-HD, after a bit-exact proof; frees 0.5 to 4 GB. A shifted core waits for your decision |
 | **Missing AC-3** | adds AC-3 (or E-AC-3) next to DTS, TrueHD or FLAC for a TV that cannot play them |
@@ -50,6 +65,11 @@ of it; all repairs of a film are one job.
 | **Order and names** | order of languages, names of tracks and the default track as set in *Settings → Dubbing* |
 
 Which findings mark a film as "to be repaired" is chosen in *Settings → Library*; the others are shown but do not disturb.
+
+**Measuring dubs in finished films** (alpha) is started separately in the menu of the library, because parts of every film are read for it:
+the dub is compared with the original next to it in the same file, by music and effects. Most films are done within half a minute; a film
+where single places do not agree is read from the beginning to the end. The measuring can be stopped and goes on with the next film later.
+When the result is not certain, the film opens in *Dubbing* with the places to be listened to and is not repaired by itself.
 
 ## Queue and look
 
@@ -77,6 +97,7 @@ Five color themes (dark, light, OLED black, graphite, high contrast) are in *Set
          - /mnt/nas/movies:/media/Movies
          - /mnt/nas/tv:/media/TV
          - /mnt/nas/downloads:/sources/Downloads:ro
+         - /var/run/docker.sock:/var/run/docker.sock   # optional: TrackForge updates itself
    ```
 
 2. `docker compose up -d`, then open `http://<address>:8484`. A short guide asks for the language, a password and the languages of dubs.
@@ -116,4 +137,14 @@ switched off.
 
 ## Update
 
-`docker compose pull && docker compose up -d`. Settings and jobs stay in `/data`.
+**By itself:** with the last line of the example above TrackForge downloads a newer version of its tag (`:latest` or `:dev`), tries it out
+in a container of its own and exchanges itself when nothing is running and nobody has the pages open. *Settings → Application* shows what is
+going on, has the button *Update now* (running jobs stop and go on in the new version) and the switch for automatic updates. When the new
+version does not answer within two minutes, the previous one comes back, the page and the log say why, and it is not tried again that day.
+The database is copied into `/data/backup` before every exchange (the last three copies stay).
+
+**What the line means:** access to `/var/run/docker.sock` is access to the whole Docker of the server. TrackForge uses it only for its own
+container, but have a password set, or leave the line out – the page then only says that there is a newer version.
+
+**By hand:** `docker compose pull && docker compose up -d`, in Arcane or Portainer *Pull* and create the container again. Settings and jobs
+stay in `/data`.

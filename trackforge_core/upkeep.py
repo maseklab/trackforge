@@ -209,9 +209,10 @@ def header_only(kinds, found):
     return not set(kinds) - {"clean", "style"} and not (found.get("clean") or {}).get("pictures") and not (found.get("style") or {}).get("order")
 
 
-def run(ctx, film, copy, opt, dropped=(), gone=(), started=False):
+def run(ctx, film, copy, opt, dropped=(), gone=(), started=False, changed_subs=0):
     """opt: finish.Finish with the wanted steps. copy == film: only for header_only repairs. started: copy already holds the film (its
-    cores, start of sound or tracks were repaired; gone = tracks of the film that are not the same in it any more). Returns Upkeep."""
+    cores, dubs, start of sound or tracks were repaired; gone = tracks of the film that are not the same in it any more, changed_subs =
+    how many subtitle tracks have got more captions). Returns Upkeep."""
     r = Upkeep()
     dur, direct = get_duration(ctx, film), copy == film
     if dropped:
@@ -244,7 +245,7 @@ def run(ctx, film, copy, opt, dropped=(), gone=(), started=False):
     if remuxed:
         ctx.emit("upkeep.check", path=film)
         with ctx.span(0.6, 1.0):
-            wrong = compare(ctx, film, copy, gone=set(gone) | set(dropped), lost_subs=sum(steps.get(k, {}).get("removed", 0) for k in ("ass", "empty", "dedup")),
+            wrong = compare(ctx, film, copy, gone=set(gone) | set(dropped), lost_subs=changed_subs + sum(steps.get(k, {}).get("removed", 0) for k in ("ass", "empty", "dedup")),
                             pictures=steps.get("clean", {}).get("pictures", 0), names=bool({"style", "forced"} & set(steps)), attachments=bool({"clean", "ass"} & set(steps)))
         if wrong:
             r.problem, r.detail = "packets", wrong

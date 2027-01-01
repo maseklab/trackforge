@@ -29,6 +29,13 @@ python -m trackforge_core [options] <command> ...
   map GOOD BAD [--add IDX...] [--no-picture] [--no-fps]
                                         where every part of the film is in the dub: another cut, another speed, small steps
                                         (reads both files from the beginning to the end)
+  own PATH... [--langs LANG,LANG] [--limit 120] [--quick]
+                                        does the dub of finished films fit the original next to it? (reads parts of every film,
+                                        the whole film only when they do not agree; never with --quick)
+  pair FILM... --with FILE... [--langs LANG,LANG]
+                                        which file belongs to which film, by their sound: episodes whose names say nothing
+                                        (reads pieces of the films and the files with a dub from the beginning to the end)
+  quality PATH...                       how good the audio tracks really are: how high they reach, what is in their channels, noise
   dts scan PATH... [--report DIR] [--all]   DTS cores: how many files, how big, how much space is saved
   dts verify PATH...                    DTS cores: full proof and the control track for a shifted core (reads whole files)
   dts merge PATH... [--in-place] [--suffix .dts_slouceno] [--accept-shifted]
@@ -47,7 +54,7 @@ solve / verify / map:  --ref-good IDX --ref-bad IDX   reference tracks (ffprobe 
                  --no-fps                       do not use the frame rates of the videos (solve)
                  --repair DIR                   an added AC-3 / E-AC-3 track that drifts or jumps is repaired without
                                                 a loss into this folder (solve)
-roles / subs / dts: --no-recursive                 folders are otherwise searched for .mkv recursively
+roles / subs / dts / own / quality: --no-recursive   folders are otherwise searched for .mkv recursively
 Options:         --ffmpeg --ffprobe --mkvmerge --mkvextract --mkvpropedit   tool paths (otherwise the tool set,
                                                 otherwise PATH)
                  --tools auto|set|path          which tools: the set when it is installed, only the set, never the set
@@ -196,6 +203,42 @@ added tracks, `corrected` with the offset added, `repaired`), `added.result`, `p
 `repair.curve`, `repair.check`, `repair.result`, `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`, `tempo.same_fps`,
 `tempo.candidates`, `tempo.nonstandard`, `tempo.fallback_1to1`, `candidate`, `solve.chosen`. The desktop app writes
 its log from exactly these events.
+
+### `own` (since 0.36.0-dev.4)
+
+`files[]`, one for every film: `path`, `error` (why it could not be read, otherwise `null`), `ref` and `lang` (the track the dubs are compared
+with: the one labelled as the original, otherwise the best one of another language; `null` = there is nothing to compare them with), `tag` (what
+`AUDIO_SYNC_CHECK` in the file says) and `tracks[]`:
+
+| Field | Meaning |
+|---|---|
+| `track`, `lang`, `codec`, `channels`, `title` | the dub (`track` = ffprobe index) |
+| `status` | `fits`; `moved` = all of it by one offset; `speed` = it drifts; `parts` = it jumps; `unknown` = nothing clear was heard |
+| `sure` | `false` = a person should look at it first |
+| `worst_ms` | how far from its place the dub is at most (a dub up to `--limit` counts as fitting) |
+| `via` | `places` or `whole` (the film was read from the beginning to the end) |
+| `map`, `message` | as in `map`; `null` when the dub fits |
+| `places[]` | the clear places: s of the film, difference from the original in s, clearness |
+
+### `pair` (since 0.36.0-dev.5)
+
+`pairs[]`: `film`, `dub` (paths), `hits` of `of` (windows of the film that were found in the file, in the same order and at the same
+distances; fewer than 4 = it was found by comparing the whole films), `tempo` and `sure` (`false` = another file is nearly as good). `errors` = files that
+could not be read (path → why). A file with two episodes belongs to both films; films and files without a partner are left out. A pair only says
+what belongs together – the offset is measured by `solve` or `map`.
+
+### `quality` (since 0.36.0-dev.5)
+
+`files[]`: `path`, `error` and `tracks[]`:
+
+| Field | Meaning |
+|---|---|
+| `track`, `lang`, `codec` | the track (`track` = ffprobe index) |
+| `top_khz` | how high the sound reaches: 20 and more = a disc, about 16 = MP3 and older television, under 10 = a tape |
+| `layout`, `spread`, `empty[]` | what is really in the channels (`mono`, `stereo`, `3.0`, `5.1`, `7.1`), whether 5.1 was only spread out of stereo, and which channels are silent |
+| `noise_db` | how far the hiss lies under the loud moments (25 = a tape, 40 = clean); `null` = there is none to be heard |
+| `loud_db`, `clipped` | level of the loud moments, share of samples that are cut off |
+| `grade`, `score`, `text` | `good`, `fair`, `poor`; one number for choosing between two copies of a dub; the same as a sentence in `--lang` |
 
 ### `dts scan`, `dts verify`, `dts merge`
 
@@ -446,9 +489,14 @@ at the start and the end), the same places are measured again with 60 s windows 
 
 | Rule | Passes when |
 |---|---|
-| `anchors` (the reference pair) | at least 5 clear places, 75 % of them within ±40 ms of their median, in at least 2 thirds of the film, median within 0.5 s, no jump above 150 ms (60 ms and more is reported), no drift above 40 ms along the film (a wrong tempo); the median refines the delay |
-| `anchors_added` (an added track) | the same with at least 3 places and the median within 80 ms (the sync is already known) |
+| `anchors` (the reference pair) | at least 5 different clear places and more than the common music of two episodes can fill (see below), 75 % of them within ±40 ms of their median, in every third of the film, median within 0.5 s, no jump above 150 ms (60 ms and more is reported), no drift above 40 ms along the film (a wrong tempo); the median refines the delay |
+| `anchors_added` (an added track) | the same with at least 3 places in 2 thirds and the median within 80 ms (the sync is already known) |
 | `legacy` | 8 windows of 40 s, 80 / 120 ms, at least 75 % of the measured points (as up to 0.35.0-dev.2) |
+
+**Another episode of the same series** has the same theme, the same jingles and the same music at the end, often at the same time. Since
+0.36.0-dev.4 such places are not enough for the reference pair: windows that hear the same moment count once, and there have to be more of
+them than fit into 5 minutes (at most a quarter of the film). That is 9 of 36 in an episode of 24 minutes and 5 of 60 in a long film. When
+the films are measured with `AUTO` (`trackforge_core.dub`), an episode where less than half of the places fit is compared as a whole.
 
 **Decision.** The same frame rate of both videos means no conversion: phase 0 is skipped and only 1:1 is tried. When
 no tempo candidate passes, 1:1 stays the suggestion – never another tempo. A frame rate conversion found by phase 0

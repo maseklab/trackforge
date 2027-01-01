@@ -16,11 +16,13 @@ DEFAULTS = {
     "double_confirm": True,       # destructive buttons need a second click
     "auto_clean": False,          # completed jobs older than 30 days are removed from the list
     "intake": True,               # the queue may start another job
+    "auto_update": True,          # the container exchanges itself for a newer version (container.py); the Windows application has its own
     "slots": 1,                   # jobs at once
     "check_threads": 2,           # films read at once by the check
     "gap_min_ms": 2000,           # the check reports a sound that begins later than this
+    "sync_limit_ms": 120,         # and a dub further than this from its place
     "in_place": False,            # what a new job starts with: a new file, or the original replaced after a full check
-    "watch": ["gap", "dts", "ac3", "roles", "subs"],     # findings that make a film "to be repaired"
+    "watch": ["sync", "gap", "dts", "ac3", "roles", "subs"],     # findings that make a film "to be repaired"
     # films with a dub
     "langs": [],                  # languages added to a film ([] = those it does not have); not chosen yet: see _guess
     "order": [],                  # languages of the audio in the finished film ([] = original, then the added ones)
@@ -46,11 +48,12 @@ DEFAULTS = {
     "advanced": False,            # Settings show the advanced options
     "help_open": False,           # Settings show all explanations
 }
-LIMITS = {"slots": (1, 4), "check_threads": (1, 8), "gap_min_ms": (500, 60000), "measure_slots": (1, 4), "measure_points": (5, 25)}
+LIMITS = {"slots": (1, 4), "check_threads": (1, 8), "gap_min_ms": (500, 60000), "sync_limit_ms": (60, 1000), "measure_slots": (1, 4), "measure_points": (5, 25)}
 THEMES = ("dark", "light", "oled", "graphite", "contrast")            # web/themes, the same as in HB Cluster
 CHOICES = {"lang": texts.LANGS, "theme": THEMES, "names": ("keep", "drop", "distinct"), "default_flag": ("none", "source", "first"),
            "fallback": ("", *FALLBACKS), "compare": ("auto", "whole", "quick"), "fill": ("original", "silence")}
-KINDS = ("gap", "dts", "ac3", "roles", "subs", "clean", "style")       # what the check of the library knows
+KINDS = ("sync", "gap", "dts", "ac3", "roles", "subs", "clean", "style")       # what the check of the library knows
+KNOWN = "watch_known"             # row of the table: the findings that existed when the user chose what he watches
 LANG = re.compile(r"^(orig|\*|[a-z]{2,3})$")
 
 _lock = threading.Lock()
@@ -75,6 +78,9 @@ def load():
         for k, v in got.items():
             if k in DEFAULTS and _clean(k, v, True) is not None:
                 _values[k] = _clean(k, v, True)
+        if "watch" in got:                                # a finding the user could not choose yet is watched as if he had not chosen
+            known = got.get(KNOWN) or [k for k in KINDS if k != "sync"]
+            _values["watch"] = [k for k in KINDS if k in _values["watch"] or k in DEFAULTS["watch"] and k not in known]
         if "lang" not in got and os.environ.get("TRACKFORGE_APP_LANG") in CHOICES["lang"]:
             _values["lang"] = os.environ["TRACKFORGE_APP_LANG"]              # the Windows application begins in the language of Windows
         _guess()
@@ -135,6 +141,8 @@ def change(new):
         with write() as s:
             for k, v in done.items():
                 s.merge(Setting(key=k, value=v))
+            if "watch" in done:
+                s.merge(Setting(key=KNOWN, value=list(KINDS)))
     return done
 
 
