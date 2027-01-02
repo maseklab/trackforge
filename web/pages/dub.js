@@ -4,8 +4,10 @@
   const LANGS = ['cze', 'slo', 'eng', 'ger', 'fre', 'spa', 'ita', 'pol', 'hun', 'rus', 'jpn', 'und'];
   TF.parts['tf-dub'] = {
     props: { id: Number },
-    data: () => ({ d: null, busy: 0, win: '', manual: false, own: null, ownMap: null, err: false, listenOpen: false, caps: '' }),
+    data: () => ({ d: null, busy: 0, pend: false, win: '', manual: false, own: null, ownMap: null, err: false, listenOpen: false, caps: '' }),
     computed: {
+      // what stands between this film and the queue is said at the top, with the way to what decides it
+      look() { const d = this.d; return d.state === 'check' && !!d.sync && !this.locked && !['captions', 'no_audio', 'nothing_added'].includes(d.why_code); },
       kinds() { return this.d ? ['audio', 'subs'].map(k => ({ k, rows: this.d.plan.filter(e => e.kind === k) })) : []; },
       locked() { return this.d && ['running', 'reading'].includes(this.d.state); },
       chip() { return TF.dubChip(this.d); },
@@ -14,7 +16,7 @@
       places() {
         const s = this.d.sync; if (!s) return [];
         const dur = this.d.films[0].duration, out = [];
-        for (const a of s.added) { for (const u of a.unsure || []) out.push({ t: Math.max(0, u[0] - 1), why: t('place_unsure') }); for (const e of a.edits || []) if (Math.abs(e.ms) >= 80) out.push({ t: Math.max(0, e.t - 4), why: t('place_edit', e.ms) }); }
+        for (const a of s.added) { for (const u of a.unsure || []) out.push({ t: Math.max(0, u.from - 1), why: t('place_unsure') }); for (const e of a.edits || []) if (Math.abs(e.ms) >= 80) out.push({ t: Math.max(0, e.t - 4), why: t('place_edit', e.ms) }); }
         for (const m of s.maps || []) for (const j of m.joins) if (j.ask) out.push({ t: Math.max(0, j.a - 4), why: t('map_ask') });
         for (const c of s.checks) for (const j of c.jumps || []) out.push({ t: Math.max(0, j.p / 100 * dur - 4), why: t('place_jump', j.ms) });
         return out.slice(0, 12);
@@ -23,14 +25,14 @@
       capsOf() { return this.caps && this.d ? this.d.plan.find(e => e.key === this.caps && e.fit && !['waiting', 'unreadable'].includes(e.fit.status)) : null; },
       dubTracks() { return this.d.films[1] ? this.d.films[1].audio : []; },
     },
-    watch: { 'S.revs.dubs'() { if (!this.busy) this.load(); } },
-    mounted() { this.load(); this.timer = setInterval(() => { if (this.d && !this.busy && ['reading', 'measuring', 'running', 'queued'].includes(this.d.state)) this.load(); }, 1500); },
-    beforeUnmount() { clearInterval(this.timer); clearTimeout(this.wait); if (this.sorters) this.sorters.forEach(s => s.destroy()); },
+    watch: { 'S.revs.dubs'() { if (!this.busy && !this.pend) this.load(); } },
+    mounted() { this.load(); this.timer = setInterval(() => { if (this.d && !this.busy && !this.pend && ['reading', 'measuring', 'running', 'queued'].includes(this.d.state)) this.load(); }, 1500); },
+    beforeUnmount() { clearInterval(this.timer); this.flush(); if (this.sorters) this.sorters.forEach(s => s.destroy()); },
     updated() { this.sortable(); },
     methods: {
       async load() {
         const r = await api('/api/dubs/' + this.id);
-        if (this.busy) return;
+        if (this.busy || this.pend) return;
         if (!r.ok) { if (r.status === 404) TF.go('dubs', '', true); return; }
         if (!this.d && r.data.opts.hand && !r.data.sync) this.manual = true;
         this.d = r.data;
@@ -40,14 +42,21 @@
         const r = await api(`/api/dubs/${this.id}${path || ''}`, body);
         this.busy--;
         if (!r.ok) { toast(t('err_' + (r.data.detail || 'unknown')), 'warn'); this.load(); return false; }
-        if (r.data.id && !this.busy) this.d = r.data;
+        if (r.data.id && !this.busy && !this.pend) this.d = r.data;
         TF.poll();
         return true;
       },
       // the page shows the change at once, the server gets the whole plan a moment later (several quick clicks = one request)
       planned(now) {
-        clearTimeout(this.wait); this.busy = Math.max(1, this.busy);
-        this.wait = setTimeout(() => { this.busy = 0; this.post({ plan: this.d.plan.map(e => ({ key: e.key, include: e.include, name: e.name, default: e.default, forced: e.forced, comment: e.comment, vi: e.vi, hi: e.hi, ...(e.file ? { delay_ms: e.delay_ms, lang: e.lang } : {}) })) }); }, now ? 0 : 450);
+        clearTimeout(this.wait); this.pend = true;
+        this.wait = setTimeout(() => this.flush(), now ? 0 : 450);
+      },
+      // what was changed and not sent yet, before anything is done with the film and before the page is left
+      async flush() {
+        clearTimeout(this.wait);
+        if (!this.pend) return true;
+        this.pend = false;
+        return this.post({ plan: this.d.plan.map(e => ({ key: e.key, include: e.include, name: e.name, default: e.default, forced: e.forced, comment: e.comment, vi: e.vi, hi: e.hi, ...(e.file ? { delay_ms: e.delay_ms, lang: e.lang } : {}) })) });
       },
       flip(e, k) { if (this.locked) return; e[k] = !e[k]; this.planned(); },
       drop(e) { this.d.plan = this.d.plan.filter(x => x !== e); this.planned(true); },
@@ -68,6 +77,7 @@
       },
       opts(o) { Object.assign(this.d.opts, o); return this.post({ opts: o }); },
       async act(action, confirm) {
+        if (!await this.flush()) return;
         const r = await api('/api/dubs/action', { ids: [this.id], action, confirm: !!confirm });
         if (!r.ok) return TF.fail(r);
         if (action === 'queue') { TF.dubQueued(r.data); if (r.data.added) { const n = this.nav && this.nav.next; if (!n) TF.go('dubs'); else TF.go('dubs', String(n), true); } }
@@ -77,6 +87,8 @@
       queue() { if (this.force ? TF.confirmed('dubforce') : (!this.d.opts.in_place || TF.confirmed('dubforce'))) this.act('queue', this.force); },
       async handmade(v, verify) { if (await this.post({ manual: v })) { if (verify) this.act('verify'); else toast(t('toast_saved')); } },
       async remap(m, rows, verify) { if (await this.post({ map: rows, track: m.track, verify })) { this.ownMap = null; toast(t(verify ? 'map_saved_measuring' : 'toast_saved')); } },
+      show(ref) { const e = this.$refs[ref]; if (e) e.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); },
+      async byHand() { this.manual = true; await this.$nextTick(); this.show('sync'); },
       hear(at) { const l = this.$refs.listen; if (!l) return; l.$el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); l.go(at); },
       async refit(e, by, pins) { if (await this.post({ key: e.key, by: by || 'auto', pins: pins || null }, '/captions') && pins && pins.length) toast(t('toast_saved')); },
       mapName(m) { return this.d.sync.maps.length > 1 ? `[${m.track}] ${m.lang}` : ''; },
@@ -104,6 +116,9 @@
   <div v-if="d.job && d.job.reason && d.state !== 'done'" class="hb-well !border-bad p-3.5 text-sm text-bad-text">{{ t('dub_job_failed', d.job.id) }} {{ d.job.reason }}</div>
   <div v-if="d.state === 'done'" class="hb-well !border-ok p-3.5 text-sm text-ok-text flex items-center gap-2"><tf-ico n="check"></tf-ico><span class="break-all">{{ t('dub_done_as') }} <b>{{ d.out }}</b></span></div>
 
+  <div v-if="look" class="hb-well !border-warn p-3.5 space-y-2.5" data-dub-look><div class="text-sm text-warn-text leading-relaxed">{{ d.sync.text }}</div><div class="flex gap-2 flex-wrap">
+    <button v-if="places.length" type="button" class="hb-btn hb-btn-pri" @click="hear(places[0].t)" data-look-hear><tf-ico n="play"></tf-ico>{{ t('dub_look_listen') }}</button><button type="button" class="hb-btn hb-btn-sec" @click="show('sync')" data-look-sync><tf-ico n="chevron-down"></tf-ico>{{ t('dub_look_more') }}</button><button type="button" class="hb-btn hb-btn-sec" @click="byHand" data-look-hand><tf-ico n="sliders"></tf-ico>{{ t('man_open') }}</button></div></div>
+
   <section v-if="d.own && d.films[0]" class="hb-card p-4 space-y-2" data-own><div class="flex items-center gap-2"><b class="text-xs text-soft flex-1">{{ t('own_title') }}</b><span class="hb-tag">ALFA</span></div><div class="text-sm text-ink break-words">{{ d.films[0].path }}</div><div class="flex gap-1.5 flex-wrap"><span class="hb-chip font-mono">{{ len(d.films[0].duration) }}</span><span class="hb-chip font-mono">{{ size(d.films[0].size) }}</span></div><p class="hb-help">{{ t('own_text') }}</p></section>
   <section v-else class="hb-card p-4 grid md:grid-cols-2 gap-3"><div v-for="(f, n) in d.films" :key="n" class="hb-well p-3.5 min-w-0"><div class="flex items-center gap-2"><span class="hb-badge hb-badge-accent">{{ n + 1 }}</span><b class="text-xs text-soft">{{ t(n ? 'dub_bad_s' : 'dub_good_s') }}</b><button v-if="n && !locked" type="button" class="hb-link text-xs ml-auto" @click="win = 'dub'">{{ t(f ? 'dub_change' : 'dub_choose') }}</button></div>
       <template v-if="f"><div class="text-sm text-ink break-words mt-1.5">{{ f.path }}</div><div class="flex gap-1.5 flex-wrap mt-2"><span class="hb-chip font-mono">{{ len(f.duration) }}</span><span v-if="f.fps" class="hb-chip font-mono">{{ f.fps }} fps</span><span class="hb-chip font-mono">{{ size(f.size) }}</span></div></template><div v-else class="text-sm text-mute mt-1.5">{{ t('dub_none_text') }}</div></div></section>
@@ -123,7 +138,7 @@
 
   <tf-caps v-if="capsOf" :key="caps" :id="d.id" :e="capsOf" :duration="d.films[0].duration" :locked="locked || d.state === 'measuring'" :dub="!!(d.sync && d.sync.status !== 'refused_parts')" :solo="!d.films[1]" :rev="JSON.stringify(capsOf.fit)" @save="pins => refit(capsOf, 'auto', pins)" @close="caps = ''"></tf-caps>
 
-  <section v-if="d.films[1] && d.plan.length" class="hb-card p-4 space-y-4" data-sync><div class="flex items-center gap-2 flex-wrap"><h2 class="hb-grp-h">{{ t(d.own ? 'own_sync' : 'syn_title') }}</h2><div class="ml-auto flex gap-2 flex-wrap"><button type="button" class="hb-btn hb-btn-sec" :disabled="locked || d.state === 'measuring' || !d.ref" @click="act('measure')" data-measure><tf-ico n="refresh"></tf-ico>{{ t(d.sync ? 'dub_measure_again' : 'dub_measure') }}</button><button type="button" class="hb-btn hb-btn-sec" :disabled="locked || d.state === 'measuring' || !d.ref" @click="act('whole')" :data-tip-text="t('dub_whole_h')" data-whole><tf-ico n="film"></tf-ico>{{ t('dub_whole') }}</button><button type="button" class="hb-btn" :class="manual ? 'hb-btn-pri' : 'hb-btn-sec'" @click="manual = !manual" data-manual-open><tf-ico n="sliders"></tf-ico>{{ t('man_open') }}</button></div></div>
+  <section v-if="d.films[1] && d.plan.length" ref="sync" class="hb-card p-4 space-y-4 scroll-mt-3" data-sync><div class="flex items-center gap-2 flex-wrap"><h2 class="hb-grp-h">{{ t(d.own ? 'own_sync' : 'syn_title') }}</h2><div class="ml-auto flex gap-2 flex-wrap"><button type="button" class="hb-btn hb-btn-sec" :disabled="locked || d.state === 'measuring' || !d.ref" @click="act('measure')" data-measure><tf-ico n="refresh"></tf-ico>{{ t(d.sync ? 'dub_measure_again' : 'dub_measure') }}</button><button type="button" class="hb-btn hb-btn-sec" :disabled="locked || d.state === 'measuring' || !d.ref" @click="act('whole')" :data-tip-text="t('dub_whole_h')" data-whole><tf-ico n="film"></tf-ico>{{ t('dub_whole') }}</button><button type="button" class="hb-btn" :class="manual ? 'hb-btn-pri' : 'hb-btn-sec'" @click="manual = !manual" data-manual-open><tf-ico n="sliders"></tf-ico>{{ t('man_open') }}</button></div></div>
     <div v-if="d.sync" class="text-sm leading-relaxed" :class="d.state === 'check' ? 'text-warn-text' : 'text-ink'" data-sync-text>{{ d.sync.text }}</div><div v-else class="text-sm text-mute">{{ t(d.ref ? 'syn_none' : 'dub_why_no_reference') }}</div>
     <ul v-if="d.sync && d.sync.added.length" class="space-y-1"><li v-for="a in d.sync.added" :key="a.track" class="text-xs flex gap-2"><tf-ico :n="a.ok ? 'check' : 'alert'" :class="a.ok ? 'text-ok-text' : 'text-warn-text'"></tf-ico><span class="text-soft"><b class="text-ink">[{{ a.track }}] {{ a.lang }}</b> {{ a.text + (a.error ? '; ' + a.error : '') }}</span></li></ul>
     <template v-if="d.sync"><tf-map v-for="m in d.sync.maps" :key="m.track" :m="m" :name="mapName(m)" :duration="d.films[0].duration" :fill="d.opts.fill" :locked="locked" @listen="hear" @edit="v => ownMap = v" @save="(rows, v) => remap(m, rows, v)"></tf-map>

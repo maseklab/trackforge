@@ -30,15 +30,16 @@ def episodes(a, c, d):
     os.makedirs(w)
     ctx = Ctx()
 
-    def measure(film, other):
+    def measure(film, other, way=dub.AUTO):
         """(what was found out, what single places said)"""
         p = dub.Pair.read(ctx, os.path.join(d, film + ".mkv"), os.path.join(d, other + ".mkv"))
-        s = dub.measure(ctx, p, dub.pick_reference(p.tracks_good, p.tracks_dub), [1], [1], folder=os.path.join(w, film + other))
+        s = dub.measure(ctx, p, dub.pick_reference(p.tracks_good, p.tracks_dub), [1], [1], folder=os.path.join(w, film + other), way=way)
         return s, next((x for x in (s["verification"] or {}).get("checks", []) if x["role"] == "reference"), {})
 
     for n, (film, other, what) in enumerate(WRONG, 1):
         t0 = time.time()
-        s, check = measure(film, other)
+        s, _check = measure(film, other)
+        check = measure(film, other, dub.QUICK)[1]
         c.check(f"A{n} {film} with {what}: refused ({s['status']}), by single places as well "
                 f"({check.get('ok')} of {check.get('total')} fit, {(check.get('limits') or {}).get('apart')} different ones), {time.time() - t0:.0f} s",
                 s["status"] != "verified" and check.get("passed") is False and not s.get("parts"), [s["status"], s["message"], check])
@@ -63,10 +64,13 @@ def pairing(c, d):
     bad = os.path.join(d, "broken.mkv")
     with open(bad, "wb") as fh:
         fh.write(b"nothing")
+    live = os.path.join(d, "a.ts")                                                     # one of them as a recording, whose clock begins at an hour
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path("a"), "-map", "0:v?", "-map", "0:a", "-c", "copy", "-output_ts_offset", "3600", "-f", "mpegts", live], check=True)
     try:
-        rc, r, err = cli("pair", *[path(f"e{n}") for n in range(1, 6)], "--with", *[path(x) for x in "abcd"], bad, "--langs", "cze")
+        rc, r, err = cli("pair", *[path(f"e{n}") for n in range(1, 6)], "--with", live, *[path(x) for x in "bcd"], bad, "--langs", "cze")
     finally:
         os.remove(bad)
+        os.remove(live)
     short = lambda p: os.path.splitext(os.path.basename(p))[0]                          # noqa: E731
     got = sorted((short(p["film"]), short(p["dub"])) for p in (r or {}).get("pairs", []))
     c.check(f"B2 every dub finds its episode by sound, the two in one file as well; episode 4 and the file with something else stay alone ({time.time() - t0:.0f} s)",
@@ -120,6 +124,7 @@ def sound(a, c):
     ch = [voice() for _ in range(5)]
     low = np.fft.irfft(np.fft.rfft(ch[0]) * (np.fft.rfftfreq(n, 1 / sr) < 7000), n)
     made = {"disc": np.stack([ch[0], ch[1], ch[2], 0 * ch[0], ch[3], ch[4]], 1), "spread": np.stack([ch[0], ch[1], 0.5 * (ch[0] + ch[1]), 0 * ch[0], 0.7 * ch[0], 0.7 * ch[1]], 1),
+            "old": np.stack([ch[0], ch[0], ch[2], 0 * ch[0], ch[3], ch[4]], 1), "blown": np.stack([ch[0], ch[0], ch[0], 0 * ch[0], ch[3], ch[3]], 1),
             "tape": np.stack([low + 0.03 * rng.standard_normal(n)] * 2, 1), "hot": np.clip(40.0 * np.stack([ch[0], ch[1]], 1), -6, 6)}
     for name, x in made.items():
         wav = os.path.join(w, name + ".wav")
@@ -136,6 +141,8 @@ def sound(a, c):
         return
     c.check("D2 a disc: sound up to 20 kHz, real 5.1, no hiss", q["disc"]["top_khz"] >= 19 and q["disc"]["layout"] == "5.1" and not q["disc"]["spread"] and (q["disc"]["noise_db"] or 99) >= 40 and q["disc"]["grade"] == "good", q["disc"])
     c.check("D3 5.1 made from stereo is found out", q["spread"]["layout"] == "5.1" and q["spread"]["spread"] and q["spread"]["score"] < q["disc"]["score"] - 1, q["spread"])
+    c.check("D3b the same sound left and right in front, but surrounds of their own: real 5.1; surrounds with one sound in common are made from mono", q["old"]["layout"] == q["blown"]["layout"] == "5.1" and not q["old"]["spread"]
+            and q["blown"]["spread"], (q["old"], q["blown"]))
     c.check("D4 a tape: mono in two channels, nothing above 7 kHz, hiss", q["tape"]["layout"] == "mono" and 6 <= q["tape"]["top_khz"] <= 8 and 20 <= (q["tape"]["noise_db"] or 0) <= 45 and q["tape"]["grade"] == "poor", q["tape"])
     c.check("D5 an overdriven track", q["hot"]["clipped"] > 1e-3 and q["hot"]["grade"] != "good" and q["disc"]["clipped"] < 1e-5, q["hot"])
     c.check("D6 the order for choosing and the sentence", q["disc"]["score"] > q["spread"]["score"] > q["tape"]["score"] and "kHz" in q["tape"]["text"] and "mono" in q["tape"]["text"], {k: (v["score"], v["text"]) for k, v in q.items()})

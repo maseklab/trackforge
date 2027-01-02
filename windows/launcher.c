@@ -90,6 +90,22 @@ static int find_python(wchar_t *out) {
     return SearchPathW(NULL, L"python.exe", NULL, N, exe, NULL) > 0 && try_python(exe, out);
 }
 
+/* The computer was switched off in the middle of an exchange of versions: the program is not in the folder "app", the previous one waits
+   in "app.old". While an exchange is going on (the supervisor tries for 20 s), nothing may be moved here. */
+static void mend(const wchar_t *root, const wchar_t *run_pyw) {
+    wchar_t old[N], dir[N];
+    int i;
+    _snwprintf(old, N - 1, L"%s\\app.old\\windows\\run.pyw", root);
+    old[N - 1] = 0;
+    for (i = 0; i < 60 && !exists(run_pyw) && exists(old); i++) Sleep(500);
+    if (exists(run_pyw) || !exists(old)) return;
+    _snwprintf(old, N - 1, L"%s\\app.old", root);
+    old[N - 1] = 0;
+    _snwprintf(dir, N - 1, L"%s\\app", root);
+    dir[N - 1] = 0;
+    MoveFileW(old, dir);
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR args, int show) {
     wchar_t root[N], app[N], py[N] = {0}, cmd[3 * N], *s;
     (void)inst; (void)prev; (void)show;
@@ -99,6 +115,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR args, int show) {
     if (s) *s = 0;
     _snwprintf(app, N - 1, L"%s\\app\\windows\\run.pyw", root);
     app[N - 1] = 0;
+    if (!exists(app)) mend(root, app);
     if (!exists(app)) {
         MessageBoxW(NULL, L"The folder \"app\" is missing. Extract the whole ZIP file first, then start TrackForge.exe.\n\n"
                           L"Chyb\u00ed slo\u017eka \u201eapp\u201c. Nejd\u0159\u00edv rozbalte cel\u00fd soubor ZIP a potom spus\u0165te TrackForge.exe.", L"TrackForge", MB_ICONERROR);

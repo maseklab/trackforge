@@ -183,7 +183,7 @@ def radar_window(ctx, good, bad, start_g, start_b, duration, signal=Signal(), pr
 
     ag = read(good, start_g, duration, 1.0)
     stretched = abs(1.0 - pre_tempo) > 0.0005
-    dur_b = duration / pre_tempo if stretched else duration
+    dur_b = duration * pre_tempo if stretched else duration       # of the dub's own time: played with the new speed it is as long as the film's piece
     ab = read(bad, start_b, dur_b, pre_tempo if stretched else 1.0)
     return radar_offset(ag, ab, envelope=signal.envelope, sr=signal.sr)
 

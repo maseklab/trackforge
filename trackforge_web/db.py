@@ -1,6 +1,9 @@
 """SQLite database: films of the library, jobs, settings. One process writes, one write at a time."""
 import os
+import re
+import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 
 from sqlalchemy import JSON, BigInteger, Boolean, Column, Float, Index, Integer, String, create_engine, event
@@ -171,6 +174,8 @@ Index("ix_jobs_status_pos", Job.status, Job.pos)
 
 ACTIVE = ("WAITING", "PAUSED", "RUNNING")
 
+BACKUPS = 3                                                   # copies of the database that stay
+
 _engine = None
 _Session = None
 write_lock = threading.RLock()
@@ -228,6 +233,27 @@ def write():
             raise
         finally:
             s.close()
+
+
+def backup():
+    """A copy of the database before another version of the program opens it; the last three stay."""
+    src = os.path.join(config.DATA, "trackforge.db")
+    d = os.path.join(config.DATA, "backup")
+    if not os.path.exists(src):
+        return ""
+    os.makedirs(d, exist_ok=True)
+    out = os.path.join(d, f"trackforge-{config.VERSION}-{time.strftime('%Y%m%d-%H%M%S')}.db")
+    a, b = sqlite3.connect(src, timeout=30), sqlite3.connect(out + ".tmp")
+    try:
+        a.backup(b)
+    finally:
+        b.close()
+        a.close()
+    os.replace(out + ".tmp", out)
+    mine = sorted((e for e in os.scandir(d) if re.fullmatch(r"trackforge-.+-\d{8}-\d{6}\.db", e.name)), key=lambda e: e.stat().st_mtime)
+    for e in mine[:-BACKUPS]:
+        os.remove(e.path)
+    return out
 
 
 def close():

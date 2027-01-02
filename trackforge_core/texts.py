@@ -273,8 +273,8 @@ def added_text(result, lang="cs"):
     if result.get("repaired"):
         what = (result.get("inserted") or 0, result.get("dropped") or 0, len(result.get("edits") or []), (result.get("share") or 0) * 100)
         more = unsure_text(result, lg)
-        return (("opravena bez převodu: {2} zásahů ({0} tichých rámců vloženo, {1} vynecháno), při kontrole sedí na {3:.0f} % míst" if lg == "cs" else
-                 "repaired without encoding: {2} changes ({0} silent frames in, {1} frames out), it fits at {3:.0f} % of the places")
+        return (("opravena bez převodu: počet zásahů {2} (vložené tiché rámce: {0}, vynechané: {1}), při kontrole sedí na {3:.0f} % míst" if lg == "cs" else
+                 "repaired without encoding: number of changes {2} (silent frames in: {0}, frames out: {1}), it fits at {3:.0f} % of the places")
                 .format(*what)) + (f"; {more}" if more else "")
     if not result.get("ok"):
         return ADDED_VERDICT[lg].get(result.get("verdict"), "?").format(where=ADDED_WHERE[lg].get(result.get("where"), ""))
@@ -547,6 +547,14 @@ MUX_ERRORS = {
     "compose_failed": {"cs": "Dabing se nepodařilo složit po částech.", "en": "The dub could not be put together from its parts."},
     "sync_check": {"cs": "Kontrola hotového filmu: dabing není tam, kde má být. Film se nezveřejnil.",
                    "en": "Check of the finished film: the dub is not where it should be. The film was not given out."},
+    "empty_track": {"cs": "Jedna zvuková stopa by ve výsledku byla prázdná. Film se nezveřejnil.", "en": "An audio track of the result would be empty. The film was not given out."},
+    "dub_silent": {"cs": "Kontrola hotového filmu: dabing v něm není slyšet. Film se nezveřejnil.",
+                   "en": "Check of the finished film: the dub cannot be heard in it. The film was not given out."},
+    "file_gone": {"cs": "Vybraný soubor s titulky nebo zvukem už na svém místě není. Film se bez něj neskládá.",
+                  "en": "The chosen file with subtitles or sound is no longer in its place. The film is not made without it."},
+    "file_empty": {"cs": "Ve vybraném souboru s titulky se nedá nic přečíst. Film se bez nich neskládá.",
+                   "en": "Nothing can be read in the chosen file with subtitles. The film is not made without them."},
+    "file_changed": {"cs": "Soubor s titulky se od srovnání změnil. Srovnejte ho znovu.", "en": "The file with subtitles changed since it was fitted. Fit it again."},
     "repaired_gone": {"cs": "Opravená zvuková stopa už na disku není. Změřte dvojici znovu.", "en": "The repaired audio track is no longer on the disk. Measure the pair again."},
 }
 
@@ -565,6 +573,9 @@ STEPS = {
     "dts.scan.again": {"cs": "nenačetl se včas, zkouším znovu", "en": "not read in time, trying again"},
     "work.copy": {"cs": "vytvářím pracovní kopii", "en": "making a working copy"},
     "upkeep.check": {"cs": "porovnávám výsledek s původním filmem", "en": "comparing the result with the film"},
+    "start.look": {"cs": "hledám posun", "en": "looking for the offset"},
+    "start.found": {"cs": "ověřuji posun po celé délce", "en": "verifying the offset over the whole film"},
+    "stray.look": {"cs": "poslouchám začátek a konec filmu", "en": "listening to the beginning and the end of the film"},
     "prescan.start": {"cs": "zkouším převod mezi 25 a 24 snímky", "en": "trying a conversion between 25 and 24 frames"},
     "radar.point": {"cs": "hledám posun", "en": "looking for the offset"},
     "candidate": {"cs": "ověřuji posun po celé délce", "en": "verifying the offset over the whole film"},
@@ -599,6 +610,8 @@ STEPS = {
     "alike.film": {"cs": "poslouchám kousky filmů ({n} z {of})", "en": "listening to pieces of the films ({n} of {of})"},
     "alike.dub": {"cs": "poslouchám soubory s dabingem ({n} z {of})", "en": "listening to the files with a dub ({n} of {of})"},
     "alike.whole": {"cs": "porovnávám celé filmy ({n} z {of})", "en": "comparing whole films ({n} of {of})"},
+    "recording.copy": {"cs": "přepisuji soubor do MKV, obraz ani zvuk se nemění", "en": "writing the file as an MKV, picture and sound stay as they are"},
+    "probe.unread": {"cs": "tuhle stopu nahrávky MKVToolNix neumí přečíst, do filmu se dát nedá:", "en": "MKVToolNix cannot read this track of the recording, it cannot go into the film:"},
     "listen.audio": {"cs": "poslouchám zvukové stopy", "en": "listening to the audio tracks"},
     "listen.subs": {"cs": "čtu titulky (celý soubor)", "en": "reading the subtitles (the whole file)"},
 }
@@ -664,7 +677,7 @@ def step_text(ev, lang="cs"):
     if code == "finish.step":
         return FINISH_STEPS.get(ev.get("step"), {}).get(lang, "")
     text = STEPS.get(code, {}).get(lang, "")
-    if code == "gap.fill":
+    if code in ("gap.fill", "probe.unread"):
         text += f" [{ev['idx']}] {ev['lang']} {ev['codec']}"
     return text.format(n=ev.get("n", ""), of=ev.get("of", "")) if "{n}" in text else text
 
@@ -741,13 +754,20 @@ def map_reason_text(message, lang="cs"):
                        n=count_text(len(m.get("places") or []), "join", lang), voices=voices)
 
 
+def offset_text(ms):
+    """-1156 → −1 156 ms, -240000 → −240 000 ms (−4 min 0 s)"""
+    out = f"{ms:+,.0f}".replace(",", " ").replace("-", "−") + " ms"
+    a = round(abs(ms) / 1000)
+    return out + (f" ({out[0]}{a // 60} min {a % 60} s)" if a >= 60 else "")
+
+
 def map_text(m, lang="cs", via=""):
     """What a map says in one sentence. m: align.Map as data; via: what led to it (parts.measure)"""
     cs = _lang(lang) == "cs"
     ps = m.get("parts") or []
     if not ps:
         return MAP_REASONS[_lang(lang)]["not_found"]
-    ms = f"{ps[0]['delay'] * 1000:+,.0f}".replace(",", " ").replace("-", "−") + " ms"
+    ms = offset_text(ps[0]["delay"] * 1000)
     seen = via == "picture"
     if len(ps) == 1:
         return (f"celý dabing na jednom místě{' (podle obrazu)' if seen else ''}, posun {ms}" if cs
@@ -1008,9 +1028,16 @@ def health_texts(h, lang="cs"):
         add("warn", f"ve stopě {track(x)} chybí {t} zvuku; kde, řekne přečtení celého filmu" if cs else f"track {track(x)} lacks {t} of sound; reading the whole film says where")
     for x in h.get("track_holes") or []:
         t = length_text(x["b"] - x["a"], lang)
+        if x.get("end"):
+            add("warn", f"stopa {track(x)} končí v {clock(x['a'])}, o {t} dřív než film" if cs else f"track {track(x)} ends at {clock(x['a'])}, {t} before the film", max(0.0, x["a"] - 10))
+            continue
         add("warn", f"stopa {track(x)} nemá v {clock(x['a'])} žádný zvuk ({t})" if cs else f"track {track(x)} has no sound at {clock(x['a'])} ({t})", x["a"])
     if h.get("pictures"):
         add("warn", "obal je uložený jako video, odebere ho Úklid MKV" if cs else "a cover is stored as video, Cleaning takes it away")
+    for x in h.get("early") or []:
+        t = length_text(x["s"], lang)
+        add("info", f"stopa {track(x)} končí v {clock(x['a'])}, o {t} dřív než film (nejspíš jen závěrečné titulky)" if cs else
+            f"track {track(x)} ends at {clock(x['a'])}, {t} before the film (most likely only the closing titles)", max(0.0, x["a"] - 10))
     for x in h.get("late") or []:
         t = length_text(x["ms"] / 1000, lang)
         add("info", f"zvuk [{x['idx']}] {x['lang']} začíná až po {t}, doplní ho Začátek zvuku" if cs else f"sound [{x['idx']}] {x['lang']} begins only after {t}, Start of the sound fills it")

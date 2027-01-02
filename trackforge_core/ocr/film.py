@@ -176,10 +176,11 @@ def write_srt(path, r):
     retime.write_srt(path, [(a, max(a + 0.04, b), "", t.split("\n")) for a, b, t, _s, _f in r.cues if t.strip()])
 
 
-def add(ctx, path, readings):
+def add(ctx, path, readings, out=None):
     """Puts texts into a finished film, each in front of the pictures it was read from (players take the first track of a language), the
     forced ones first. A Reading whose uid is that of a text track in the film takes the place of that track; the uid of every new track is
-    written into its Reading. Returns subs_fix.Result; the film stays as it was when anything is not right."""
+    written into its Reading. out: the film stays as it is and the result goes there. Returns subs_fix.Result; nothing is written when
+    anything is not right."""
     res, info, tracks = Result(path, "text"), mkvmerge_info(ctx, path), probe_tracks(ctx, path, estimate=False)["subs"]
     if not info:
         res.status, res.reason = "failed", "probe_failed"
@@ -190,7 +191,7 @@ def add(ctx, path, readings):
         res.status, res.reason = "unchanged", "no_text"
         return res
     uids = {t.get("properties", {}).get("uid"): t["id"] for t in info.get("tracks", []) if t["type"] == "subtitles" and "TEXT" in t.get("properties", {}).get("codec_id", "")}
-    tmp, new = temp_folder(ctx, "tf_text_"), part_path(os.path.dirname(os.path.abspath(path)), "text")
+    tmp, new = temp_folder(ctx, "tf_text_"), part_path(os.path.dirname(os.path.abspath(out or path)), "text")
     try:
         before, instead, last, files = {}, {}, [], []
         for n, r in enumerate(good, 1):
@@ -215,9 +216,9 @@ def add(ctx, path, readings):
         order += last
         drop = ["--subtitle-tracks", "!" + ",".join(str(i) for i in sorted(instead))] if instead else []
         ctx.emit("ocr.add", n=len(good))
-        _merge(ctx, res, [ctx.tools.mkvmerge, "-o", new, *drop, path, *files, "--track-order", ",".join(order)], new, info, sum(1 for t in info.get("tracks", []) if t["type"] == "subtitles") + len(good) - len(instead))
+        _merge(ctx, res, [ctx.tools.mkvmerge, "-o", new, *drop, path, *files, "--track-order", ",".join(order)], new, info, sum(1 for t in info.get("tracks", []) if t["type"] == "subtitles") + len(good) - len(instead), out)
         if res.status == "changed":
-            now = mkvmerge_info(ctx, path).get("tracks", [])
+            now = mkvmerge_info(ctx, out or path).get("tracks", [])
             for n, r in enumerate(good, 1):
                 r.uid = now[order.index(f"{n}:0")].get("properties", {}).get("uid", 0) if len(now) == len(order) else 0
         return res

@@ -4,6 +4,7 @@
   const keep = Vue.reactive({ folders: null, ears: true, guess: false });
   TF.parts['tf-find'] = {
     emits: ['close', 'added'],
+    mixins: [TF.layer],
     data: () => ({ k: keep, d: { search: {}, films: [], folders: [], langs: [], without: 0 }, loaded: false, sel: {}, busy: false, q: '', shown: 60 }),
     computed: {
       s() { return this.d.search || {}; },

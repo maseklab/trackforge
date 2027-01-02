@@ -292,9 +292,9 @@ def _seconds(h, m, s, frac):
 
 
 def text_events(path):
-    """[(start, end, False, text)] of a .srt / .ass / .ssa file."""
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
-        txt = f.read()
+    """[(start, end, False, text)] of a .srt / .ass / .ssa file, whatever its letters are (UTF-16 and Windows-1250 of older files as well)."""
+    from .retime import read_text
+    txt = read_text(path).replace("\r\n", "\n").replace("\r", "\n")
     ev = []
     if os.path.splitext(path)[1].lower() in (".ass", ".ssa"):
         fmt, in_ev = None, False

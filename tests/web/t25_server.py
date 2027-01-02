@@ -4,14 +4,17 @@ A  without a password: everything works, pages of other websites are refused
 B  with a password: nothing without signing in, wrong passwords wait, devices, a forgotten password
 C  the same steps in HB Cluster give the same answers (--hbc: folder with HB Cluster, otherwise skipped)
 D  folders: only films in connected folders, no links out, folders of a NAS are skipped, a folder that vanished
-E  settings and a disk that does not answer"""
+E  settings and a disk that does not answer
+F  a library with thousands of films; films right in the folder of the library"""
 import hashlib
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 from webcheck import REPO, Checker, Client, Server, args, ensure_gap_media, free_port
 
@@ -147,6 +150,8 @@ def main():
         got = sorted(f["name"] for f in s.films())
         c.check("D1 only films of the library: no folders of a NAS, no hidden or unfinished files, no links out", got == ["Film (2001) ěšč.mkv", "S01E01.mkv"], got)
         c.check("D2 search by a word of the folder, without %", len(s.films(q="Film%20ěšč".replace("ě", "%C4%9B").replace("š", "%C5%A1").replace("č", "%C4%8D"))) == 1 and not s.films(q="%25"))
+        got = s.api("/api/browse?path=" + quote(os.path.join(s.media, "Filmy")))[1]
+        c.check("D2b choosing on the disk shows no link that leads out either", [d["name"] for d in got["dirs"]] == ["Film (2001)"] and got["files"] == [], got)
         r = s.scan()
         c.check("D3 the second scan opens nothing", r["check"]["done"] == 0 and r["check"]["unchanged"] == 2, r["check"])
         os.rename(os.path.join(s.media, "Seriály"), os.path.join(s.dir, "away"))
@@ -165,7 +170,11 @@ def main():
         s.start()
         c.check("E2 settings survive a restart", s.state()["settings"]["slots"] == 4)
         c.check("E3 an unknown action, film and job", [s.api("/api/jobs/action", {"ids": [1], "action": "format"})[0], s.api("/api/library/999")[0], s.api("/api/jobs/999")[0]] == [400, 404, 404])
+        nan = [s.api(path, body)[0] for x in (float("nan"), float("inf")) for path, body in (("/api/settings", {"values": {"gap_min_ms": x}}), ("/api/dubs/1", {"manual": {"tempo": x}}))]
+        c.check("E3b what is no number of JSON is refused before anything is counted with it", nan == [400] * 4 and s.state()["settings"]["gap_min_ms"] == 500, nan)
         s.stop()
+        _many(c, s, os.path.join(gap, "library.mkv"))
+        _flat(c, a, os.path.join(gap, "library.mkv"))
         _stalled(c, a)
     finally:
         s.stop()
@@ -216,6 +225,54 @@ config.folders = slow
 from trackforge_web.__main__ import main
 sys.exit(main())
 """
+
+
+def _many(c, s, late, n=3000):
+    """A change of Settings judges all films again: the pages do not wait for it, and it happens."""
+    shutil.copy(late, os.path.join(s.media, "Filmy", "Late.mkv"))
+    s.start()
+    s.ready()
+    s.api("/api/settings", {"values": {"watch": ["gap"]}})
+    s.scan()
+    s.stop()
+    con = sqlite3.connect(os.path.join(s.data, "trackforge.db"))
+    cols = [r[1] for r in con.execute("pragma table_info(films)")]
+    at, row = {k: i for i, k in enumerate(cols)}, list(con.execute("select * from films where name = 'Late.mkv'").fetchone())
+    for i in range(n):
+        row[at["id"]], row[at["name"]], row[at["path"]] = None, f"Film {i}.mkv", os.path.join(s.media, "Filmy", f"Film {i}.mkv")
+        con.execute(f"insert into films values ({','.join('?' * len(cols))})", row)
+    con.commit()
+    con.close()
+    s.start()
+    t = time.time()
+    s.api("/api/settings", {"values": {"watch": []}})
+    first = time.time() - t
+    worst = 0.0
+    while time.time() - t < 60 and s.state()["library"]["states"]["fix"]:
+        q = time.time()
+        s.api("/api/settings", {"values": {"slots": 2 + int(q * 10) % 2}})       # somebody else writes meanwhile
+        worst = max(worst, time.time() - q)
+        time.sleep(0.05)
+    st = s.state()["library"]["states"]
+    c.check(f"F1 {n} films judged again after a change of Settings ({time.time() - t:.1f} s): the answer comes at once, others write in between", first < 1.0 and worst < 1.5 and st["fix"] == 0 and st["ok"] >= n,
+            f"{first:.2f} s, {worst:.2f} s, {st}")
+    s.stop()
+
+
+def _flat(c, a, film):
+    """Films right in the folder that is connected, without another folder in between."""
+    s = Server(a.work, "t25g")
+    shutil.copy(film, os.path.join(s.media, "Film.mkv"))
+    os.makedirs(os.path.join(s.media, "Seriály"))
+    s.start()
+    s.ready()
+    s.scan()
+    place = "/api/bench?place=" + quote(s.media)
+    got = s.api(place)[0], s.api(place)[1].get("all"), s.api("/api/browse?kind=out&path=" + quote(s.media))[1]
+    c.check("F2 films right in the connected folder: the tools work on it and a result can be saved there", got[0] == 200 and got[1] == 1 and os.path.realpath(got[2]["path"]) == os.path.realpath(s.media), got)
+    os.remove(os.path.join(s.media, "Film.mkv"))
+    c.check("F3 … without films it is only the place where folders are connected", s.api(place)[0] == 409 and s.api("/api/browse?kind=out&path=" + quote(s.media))[1]["path"] == "")
+    s.stop()
 
 
 def _stalled(c, a):

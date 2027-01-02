@@ -1,4 +1,4 @@
-"""Synthetic films that have only their picture in common (0.36.0-dev.8) with a KNOWN correct answer (TV, SCAN, LATER, STEP).
+"""Synthetic films that have only their picture in common (0.36.0-dev.8) with a KNOWN correct answer (TV, SCAN, SWAP, LATER, STEP).
 
   good.mkv    6 minutes, 23.976 fps, a wide picture with black bars, English 5.1 E-AC-3
   tv.mkv      a recording of a broadcast, 25 pictures a second: 4:3 cut out of the wide picture, noise, a logo, something before the film, an advert,
@@ -7,6 +7,8 @@
   scan.mkv    one scene is missing, and the 4:3 picture goes after what happens: another part of the wide one in every scene. Czech with other music
               and effects – only the voices speak at the same time as the English ones
   pan.mkv     the picture of scan.mkv, but with the music and effects of the film: the sound says where the parts are, the picture where they are cut
+  swap.mkv    the middle of the film with its music and effects: an advert is in the place of a scene, something else before it and after it, although
+              the film has begun long ago and goes on
   other.mkv   another film made in the same rooms, with the same first 18 seconds
 
 Requires: ffmpeg, mkvmerge, numpy, scipy.   Usage:  python make_sight_media.py <output_folder>
@@ -25,7 +27,7 @@ from make_measure_media import effects, ff, n_of, run, write_wav
 DUR, FPS, PAL_TEMPO = 360.0, M.FPS, M.PAL_TEMPO
 W, H = 160, 72                               # the picture without its bars
 NARROW = 96                                  # columns of it in a 4:3 picture
-MEDIA_VERSION = "2"
+MEDIA_VERSION = "4"                          # 3 = the number of threads is given (every computer makes the same pictures), versions of them that are hard to get right, 4 = swap
 at = M.at
 LATER, STEP_AT, STEP = 0.060, 232.0, 0.080
 COMMON = 10 ** (-21 / 20)
@@ -45,6 +47,7 @@ def parts_of(pieces):
 
 TV = parts_of([12.0, (8.0, 95.0), (118.5, 190.0), 21.0, (190.0, 262.0), (266.0, 352.0)])
 SCAN = parts_of([5.0, (3.0, 170.0), (186.0, 358.0)])
+SWAP, TAIL = parts_of([4.0, (20.0, 120.0), 16.5, (134.0, 250.0)]), 6.0
 
 
 def rooms(seed, count=9):
@@ -123,17 +126,19 @@ def main(out):
     same = rooms(3)
     rows = scenes(11)
     good = film(rows, same)
-    wide, h264 = "scale=320:144,pad=320:180:0:18:black", ("-c:v", "libx264", "-preset", "ultrafast", "-bf", "2")
+    wide, h264 = "scale=320:144,pad=320:180:0:18:black", ("-c:v", "libx264", "-threads", "6", "-preset", "ultrafast", "-bf", "2")
     put(p("v_good.mkv"), good, "24000/1001", wide, *h264, "-crf", "20", "-g", "120")
     strange = film(scenes(97, 60.0), rooms(98))
-    mpeg = ("-c:v", "mpeg2video", "-b:v", "700k", "-g", "15", "-bf", "2")
+    mpeg = ("-c:v", "mpeg2video", "-threads", "4", "-b:v", "700k", "-g", "15", "-bf", "2")
     tv = "scale=352:288,setsar=12/11,eq=brightness=0.03:contrast=0.92,noise=alls=8:allf=t,drawbox=x=300:y=20:w=25:h=16:color=white@0.7:t=fill"
     put(p("v_tv.mkv"), dubbed(good, TV, strange, np.full(len(good), 18)), "25", tv, *mpeg)
     rng = np.random.default_rng(12)
     where = np.zeros(len(good), int)
     for i, k, *_ in rows:
         where[i:k] = rng.integers(0, W - NARROW + 1)
-    put(p("v_scan.mkv"), dubbed(good, SCAN, strange, where), "24000/1001", "scale=320:240,noise=alls=6:allf=t", *h264, "-crf", "26", "-g", "250")
+    put(p("v_scan.mkv"), dubbed(good, SCAN, strange, where), "24000/1001", "scale=320:240,noise=alls=6:allf=t:all_seed=1", *h264, "-crf", "26", "-g", "250")
+    put(p("v_swap.mkv"), dubbed(good, SWAP, strange, np.full(len(good), 30)) + [strange[-int(TAIL * FPS):][:, :, :NARROW]], "24000/1001", "scale=320:240,noise=alls=4:allf=t:all_seed=2",
+        *h264, "-crf", "26", "-g", "250")
     second = film(scenes(13), same)
     second[:int(18 * FPS)] = good[:int(18 * FPS)]
     put(p("v_other.mkv"), second, "24000/1001", wide, *h264, "-crf", "22", "-g", "120")
@@ -150,6 +155,7 @@ def main(out):
     advert = M.noise(87, DUR + 30)
     heard = curve(COMMON * me + strange_me + 1.2 * cz, [(0.0, LATER), (STEP_AT, LATER), (STEP_AT, LATER + STEP), (DUR, LATER + STEP)])
     sounds = {"tv": M.cut(heard, TV, between=advert), "scan": M.cut(strange_me + 1.2 * cz, SCAN, between=advert), "pan": M.cut(0.8 * me + 1.2 * cz, SCAN, between=advert),
+              "swap": np.concatenate([M.cut(0.8 * me + 1.2 * cz, SWAP, between=advert), advert[-n_of(TAIL):]]),
               "other": 0.9 * strange_me[::-1] + 1.2 * voice(said(22, DUR), int(DUR), 88)[:n]}
     for name, y in sounds.items():
         write_wav(p(name + ".wav"), np.stack([y, 0.9 * y + 0.1 * np.roll(y, 60)], axis=1) * 0.5 / np.max(np.abs(y)))

@@ -7,7 +7,8 @@ D  what is not verified waits for a person; by hand; verifying of hand-made numb
 E  a series: pairs, one choice for all, a spare file, another file for an episode
 F  stopping, a restart in the middle of measuring, a file that vanished
 G  where the result goes: a name, a folder, in place, a name that exists already; repaired tracks are tidied up
-H  samples: pictures and sound of both films at the same moment, choosing on the disk"""
+H  samples: pictures and sound of both films at the same moment, choosing on the disk
+J  a recording (.ts) as the second film"""
 import hashlib
 import io
 import json
@@ -174,8 +175,12 @@ def main():
             put(show, f"Show S01E0{n}.mkv", os.path.join(d, g + ".mkv"))
         for n, b in ((1, "d_ok"), (3, "d_offset"), (9, "d_ok")):
             put(cz, f"show.1x0{n}.mkv", os.path.join(d, b + ".mkv"))
+        away = os.path.join(a.work, "t31_away")               # a link that leads out of the connected folders
+        put(away, "show.1x02.mkv", os.path.join(d, "d_ok.mkv"))
+        os.symlink(away, os.path.join(cz, "Link"))
+        os.symlink(os.path.join(away, "show.1x02.mkv"), os.path.join(cz, "show.1x02.mkv"))
         r = s.api("/api/dubs/series", {"good": show, "dub": cz})[1]
-        c.check("E1 paired by the number of the episode", r.get("films") == 3 and r.get("paired") == 2, r)
+        c.check("E1 paired by the number of the episode, a link that leads out is not followed", r.get("films") == 3 and r.get("paired") == 2, r)
         page = s.api("/api/dubs")[1]
         g = page["groups"][0]
         ep = {f["name"][5:11]: f for f in page["films"] if f["group"] == g["id"]}
@@ -286,6 +291,48 @@ def main():
         r = s.api("/api/browse?kind=track&path=" + quote(src))[1]
         c.check("H8 only what can be chosen is offered", [f["name"] for f in r["files"]] == ["film.cs.forced.srt"], r["files"])
         c.check("H9 folders for writing only from the library", {x["name"] for x in s.api("/api/browse?kind=out")[1]["dirs"]} == {"Filmy", "Hotové", "Seriály"})
+
+        # --- J
+        live = os.path.join(src, "nahrávka.ts")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", dub["d_ok"], "-map", "0:v", "-map", "0:a", "-c", "copy", "-output_ts_offset", "3600", "-f", "mpegts", live], check=True)
+        before[live] = sha(live)
+        i8 = s.pair(good, live)[1]["id"]
+        x, kept = s.measured()[i8], os.path.join(s.data, "work", f"dub_{i8}_source")
+        c.check("J1 a recording, whose clock begins at an hour: measured like the same dub in an MKV", x["state"] == "ready" and "−1 256 ms" in x["text"] and s.dub(i8)["dub_name"] == "nahrávka.ts" and
+                [f for _r, _d, fs in os.walk(kept) for f in fs] == ["nahrávka.mkv"], (x["state"], x["text"], s.dub(i8)["dub_name"]))
+        code, b, _h = s.api(f"/api/dubs/{i8}/sound?t=100&seconds=6&mode=both", raw="bytes")
+        y = np.frombuffer(wave.open(io.BytesIO(b)).readframes(6 * sr), "<i2").reshape(-1, 2).astype(float) if code == 200 else None
+        cc = np.fft.irfft(np.fft.rfft(y[:, 0], n) * np.conj(np.fft.rfft(y[:, 1], n)), n) if y is not None else [0]
+        k = int(np.argmax(cc))
+        c.check("J2 heard at the right place", code == 200 and abs((k - n if k > n // 2 else k) / sr * 1000) < 2, (code, k))
+
+        def sound_of(path):
+            r = subprocess.run(["ffmpeg", "-v", "error", "-copyts", "-i", path, "-map", "0:a:1", "-c", "copy", "-f", "framemd5", "-"], capture_output=True, text=True, check=True).stdout
+            return [(int(x.split(",")[2]), x.split(",")[5].strip()) for x in r.splitlines() if x[:1] != "#"]
+        made = []
+        for k in (1, 2):                                                                    # the second time its copy has to be made again
+            s.api(f"/api/dubs/{i8}", {"opts": {"out_name": f"Z nahrávky {k}", "out_dir": os.path.dirname(good)}})
+            r = act([i8], "queue")
+            s.idle()
+            made.append((r["added"], s.dub(i8)["state"], os.path.exists(kept)))
+        one, *two = (sound_of(p) for p in (outs[i1], os.path.join(os.path.dirname(good), "Z nahrávky 1.mkv"), os.path.join(os.path.dirname(good), "Z nahrávky 2.mkv")))
+        c.check("J3 the film has the same sound at the same times as from the MKV, also when it is made once more; the copy of the recording is tidied up", made == [(1, "done", False)] * 2 and
+                all(len(x) == len(one) and all(a[1] == b[1] and abs(a[0] - b[0]) <= 2 for a, b in zip(x, one)) for x in two), (made, [len(x) for x in (one, *two)], [(a, b) for a, b in zip(one, two[0]) if a != b][:3]))
+
+        short = os.path.join(src, "sestřih.mp4")                                            # nine tenths of a second cut off without encoding: they are hidden before zero
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "0.9", "-i", dub["d_ok"], "-map", "0:v", "-map", "0:a", "-c", "copy", short], check=True)
+        before[short] = sha(short)
+        i9 = s.pair(good, short)[1]["id"]
+        x = s.measured()[i9]
+        s.api(f"/api/dubs/{i9}", {"opts": {"out_name": "Ze sestřihu", "out_dir": os.path.dirname(good)}})
+        r = act([i9], "queue")
+        s.idle()
+        film = os.path.join(os.path.dirname(good), "Ze sestřihu.mkv")
+        where = {h: t for t, h in one}
+        gone = [(t, where[h]) for t, h in (sound_of(film) if os.path.exists(film) else []) if h in where and abs(t - where[h]) > 2]
+        c.check("J4 an MP4 with a piece cut off without encoding: the sound is where it was", x["state"] == "ready" and r["added"] == 1 and s.dub(i9)["state"] == "done" and os.path.exists(film) and
+                len(sound_of(film)) > 0.98 * len(one) and len(gone) < 0.05 * len(one), (x["state"], x["text"], s.dub(i9)["state"], s.dub(i9).get("error"), gone[:5], len(gone)))
+
         n = act([i1, i2, i5, i6], "delete")["changed"]
         c.check("H10 removed from the list, the films stay", n == 4 and s.api(f"/api/dubs/{i1}")[0] == 404 and os.path.exists(outs[i1]))
 

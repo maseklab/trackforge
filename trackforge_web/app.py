@@ -1,6 +1,7 @@
 """The server: pages and their API. A request never waits for a film or a network drive; long work has its own threads and
 processes (library.py, jobs.py)."""
 import hashlib
+import json
 import os
 import time
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ from typing import Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -66,7 +68,30 @@ def stop():
     db.close()
 
 
+def _no_number(name):
+    raise ValueError(name)
+
+
+class _Request(Request):
+    async def json(self):
+        if not hasattr(self, "_json"):
+            self._json = json.loads(await self.body(), parse_constant=_no_number)
+        return self._json
+
+
+class _Route(APIRoute):
+    """NaN and Infinity are no JSON, only Python reads them: what sends them has made a mistake, and nothing may be counted with it (400)."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def strict(request):
+            return await handler(_Request(request.scope, request.receive))
+        return strict
+
+
 app = FastAPI(title="TrackForge", version=config.VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.router.route_class = _Route
 app.middleware("http")(signin.middleware)
 app.include_router(signin.router)
 if config.DESKTOP:

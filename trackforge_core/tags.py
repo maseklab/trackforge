@@ -13,7 +13,7 @@ import shutil
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from .mux import temp_folder
+from .mux import own_file, temp_folder
 
 KEEP_GLOBAL_PREFIXES = ("ENCODING_", "AUDIO_SYNC_", "SUB_SYNC_")
 TRACK_STATISTICS = ("BPS", "DURATION", "NUMBER_OF_FRAMES", "NUMBER_OF_BYTES",
@@ -195,7 +195,7 @@ def write_global(ctx, path, global_tags):
     tmp = temp_folder(ctx, "tf_tagw_")
     try:
         args = write_args(tmp, global_tags)
-        rc, _out, _err = ctx.run_raw([ctx.tools.mkvpropedit, os.path.abspath(path)] + args, cwd=tmp)
+        rc, _out, _err = ctx.run_raw([ctx.tools.mkvpropedit, os.path.abspath(own_file(ctx, path))] + args, cwd=tmp)
         return rc in (0, 1)
     except OSError:
         return False

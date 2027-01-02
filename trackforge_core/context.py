@@ -98,6 +98,13 @@ def ok_codes_for(cmd):
     return (0, 1) if exe.startswith("mkv") else (0,)
 
 
+def named(cmd):
+    """MKVToolNix takes an argument that begins with @ for a file with options: a film of such a name (given without its folder) gets the folder in front."""
+    if not os.path.basename(str(cmd[0])).lower().startswith("mkv"):
+        return cmd
+    return [os.path.join(os.curdir, x) if isinstance(x, str) and x.startswith("@") and os.path.exists(x) else x for x in cmd]
+
+
 def writes_in_place(cmd):
     """mkvpropedit rewrites the header inside of a finished film. Stopped in the middle it could leave the film damaged, so it
     is never stopped: it takes a moment and a cancellation waits for it (HB-004)."""
@@ -129,6 +136,7 @@ class Ctx:
         self.creationflags = CREATE_NO_WINDOW if creationflags is None else creationflags
         self._lock = threading.Lock()
         self._procs = set()
+        self.on_whole = None      # called with True and False around a tool that must not be stopped (writes_in_place)
 
     # --- cancellation -----------------------------------------------------------------------------
     def cancelled(self):
@@ -214,16 +222,18 @@ class Ctx:
         """Runs a tool: cancel kills it (but see writes_in_place), a bad return code raises ToolError.
         Returns stdout (str when text=True, else bytes). tick: called about twice a second while the tool runs."""
         self.check()
-        kw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags, cwd=cwd,
-                  **_own_group())
+        kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags, cwd=cwd,
+                  **_own_group())                         # FFmpeg takes what comes to its standard input for keys: it must not see ours
         if text:
             kw.update(text=True, encoding="utf-8", errors="ignore")
-        proc = subprocess.Popen(cmd, **kw)
+        proc = subprocess.Popen(named(cmd), **kw)
         whole = writes_in_place(cmd)
         with self._lock:
             if not whole:
                 self._procs.add(proc)
         started = time.time()
+        if whole and self.on_whole:
+            self.on_whole(True)
         try:
             while True:
                 if not whole and self.cancelled():
@@ -242,6 +252,8 @@ class Ctx:
         finally:
             with self._lock:
                 self._procs.discard(proc)
+            if whole and self.on_whole:
+                self.on_whole(False)
         if ok_codes is None:
             ok_codes = ok_codes_for(cmd)
         if proc.returncode not in ok_codes:
@@ -255,7 +267,7 @@ class Ctx:
         """Runs a tool and gives every line it writes (also those ended by a carriage return) to on_line at once – for tools that
         report their progress that way. Cancellable; returns the return code and judges nothing."""
         self.check()
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(named(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 creationflags=self.creationflags, **_own_group())
         with self._lock:
             self._procs.add(proc)
@@ -318,13 +330,15 @@ class Ctx:
         """Like subprocess.run(capture_output=True), but cancellable. Returns (returncode, stdout bytes, stderr bytes)
         and never raises ToolError – for callers that judge the result themselves (as the desktop app did)."""
         self.check()
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags,
+        proc = subprocess.Popen(named(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=self.creationflags,
                                 cwd=cwd, **_own_group())
         whole = writes_in_place(cmd)
         with self._lock:
             if not whole:
                 self._procs.add(proc)
         started = time.time()
+        if whole and self.on_whole:
+            self.on_whole(True)
         try:
             while True:
                 if not whole and self.cancelled():
@@ -343,4 +357,6 @@ class Ctx:
         finally:
             with self._lock:
                 self._procs.discard(proc)
+            if whole and self.on_whole:
+                self.on_whole(False)
         return proc.returncode, out, err

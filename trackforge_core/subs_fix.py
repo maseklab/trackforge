@@ -1,8 +1,9 @@
 """Changes of the subtitles of a finished film: ASS → SRT, duplicate and empty tracks removed, a forced track taken out of Czech PGS.
 
 Everything is a remux by mkvmerge next to the film; the film is replaced only when the new file has exactly the tracks it should
-have. A track that cannot be read stays: a failed tool never means "empty" or "the same". Every function returns a Result and
-reports what it does as events (subs.*). The rules are those of the desktop app up to 0.35.0-dev.9.
+have. out: the film stays as it is and the result goes there, but only when there is something to do. A track that cannot be read
+stays: a failed tool never means "empty" or "the same". Every function returns a Result and reports what it does as events (subs.*).
+The rules are those of the desktop app up to 0.35.0-dev.9.
 """
 import hashlib
 import os
@@ -96,14 +97,14 @@ def fingerprint(ctx, path, track):
     return f"BITMAP|{track['lang']}|F:{int(bool(track['forced']))}|CNT:{len(sizes)}|SUM:{sum(sizes)}" if sizes else None
 
 
-def _drop(ctx, res, tag):
+def _drop(ctx, res, tag, out=None):
     """Removes res.removed from the film."""
     if any(t["mkv_id"] is None for t in res.removed):
         res.status, res.reason = "failed", "track_map_failed"
         res.removed = []
         return res
     try:
-        clean.drop_tracks(ctx, res.path, subs=[t["mkv_id"] for t in res.removed], tag=tag)
+        clean.drop_tracks(ctx, res.path, subs=[t["mkv_id"] for t in res.removed], out=out, tag=tag)
         res.status = "changed"
     except ReplaceError as e:
         res.status, res.reason, res.detail, res.removed = "failed", e.code, e.detail[-300:], []
@@ -115,7 +116,7 @@ def _drop(ctx, res, tag):
 # ---------------------------------------------------------------------------------------------------
 # Duplicate and empty tracks
 # ---------------------------------------------------------------------------------------------------
-def dedup(ctx, path):
+def dedup(ctx, path, out=None):
     """Removes subtitle tracks with the same content as another one (ASS goes before SRT)."""
     res = Result(path, "dedup")
     try:
@@ -141,7 +142,7 @@ def dedup(ctx, path):
         else:
             seen[fp] = t["idx"]
     res.status = "unchanged"
-    return _drop(ctx, res, "dedup") if res.removed else res
+    return _drop(ctx, res, "dedup", out) if res.removed else res
 
 
 def is_empty(ctx, path, track):
@@ -160,7 +161,7 @@ def is_empty(ctx, path, track):
     return None
 
 
-def drop_empty(ctx, path):
+def drop_empty(ctx, path, out=None):
     """Removes subtitle tracks without any content."""
     res = Result(path, "empty")
     try:
@@ -181,7 +182,7 @@ def drop_empty(ctx, path):
         if empty:
             res.removed.append(t)
     res.status = "unchanged"
-    return _drop(ctx, res, "clean") if res.removed else res
+    return _drop(ctx, res, "clean", out) if res.removed else res
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -207,7 +208,7 @@ def clean_srt(text):
     return "\n\n".join(out) + "\n" if out else ""
 
 
-def ass_to_srt(ctx, path, remove_fonts=True):
+def ass_to_srt(ctx, path, remove_fonts=True, out=None):
     """Replaces ASS / SSA tracks by clean SRT in the same place. A track whose SRT the film has already is only removed. The fonts go
     away when no ASS track is left."""
     res, info = Result(path, "ass"), mkvmerge_info(ctx, path)
@@ -227,7 +228,7 @@ def ass_to_srt(ctx, path, remove_fonts=True):
             except ToolError:
                 pass                                       # then the ASS track is converted, a duplicate is not lost data
     tmp = temp_folder(ctx, "tf_ass_")
-    new = part_path(os.path.dirname(os.path.abspath(path)), "ass2srt")
+    new = part_path(os.path.dirname(os.path.abspath(out or path)), "ass2srt")
     try:
         gone, made = set(), {}
         for t in todo:
@@ -259,8 +260,10 @@ def ass_to_srt(ctx, path, remove_fonts=True):
             res.status, res.reason = "unchanged", "not_converted"
             return res
         cmd = [ctx.tools.mkvmerge, "-o", new]
-        if remove_fonts and len(gone) == len(todo):         # a track that stayed ASS needs its fonts
-            cmd.append("--no-attachments")
+        if remove_fonts and len(gone) == len(todo):         # a track that stayed ASS needs its fonts; a cover is not theirs
+            files = info.get("attachments", [])
+            stay = [str(a["id"]) for a in files if not clean._is_font(a)]
+            cmd += ["--attachments", ",".join(stay)] if stay else ["--no-attachments"] if files else []
         kept = [str(t["mkv_id"]) for t in tracks if t["mkv_id"] not in gone]
         cmd += (["--subtitle-tracks", ",".join(kept)] if kept else ["--no-subtitles"]) + [path]
         for srt, t in made.values():
@@ -271,24 +274,24 @@ def ass_to_srt(ctx, path, remove_fonts=True):
             cmd.append(srt)
         place = {mkv_id: n for n, mkv_id in enumerate(made, 1)}
         order = [f"0:{t['id']}" if t["id"] not in gone else f"{place[t['id']]}:0" for t in info.get("tracks", []) if t["id"] not in gone or t["id"] in place]
-        return _merge(ctx, res, cmd + ["--track-order", ",".join(order)], new, info, len(kept) + len(made))
+        return _merge(ctx, res, cmd + ["--track-order", ",".join(order)], new, info, len(kept) + len(made), out)
     finally:
         _remove(new)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _merge(ctx, res, cmd, new, info, n_subs):
-    """Runs mkvmerge and puts the new file in the place of the film when it has the tracks it should have."""
+def _merge(ctx, res, cmd, new, info, n_subs, out=None):
+    """Runs mkvmerge and puts the new file in the place of the film (or to out) when it has the tracks it should have."""
     def count(i):
         kinds = [t.get("type") for t in i.get("tracks", [])]
         return [kinds.count(k) for k in ("video", "audio", "subtitles")]
     try:
-        ctx.run(cmd)
+        ctx.run(cmd, tick=ctx.watch_output(new, os.path.getsize(res.path)))
         got, want = count(mkvmerge_info(ctx, new)), count(info)[:2] + [n_subs]
         if got != want:
             res.status, res.reason, res.detail = "failed", "check_streams", f"{got} × {want}"
         else:
-            replace_file(new, res.path)
+            replace_file(new, out or res.path)
             res.status = "changed"
     except ReplaceError as e:
         res.status, res.reason, res.detail = "failed", e.code, e.detail[-300:]
@@ -317,9 +320,9 @@ def _name_without_labels(name):
     return re.sub(r"\s+", " ", name).strip()
 
 
-def add_forced(ctx, path, lang="cze", clear_default=False, reader=None):
+def add_forced(ctx, path, lang="cze", clear_default=False, reader=None, out=None):
     """Takes the captions with the forced flag out of the first PGS track of the language that has some and adds them as a track of
-    their own. clear_default: also the audio tracks lose the Default flag. reader(sup, out): another way to read a PGS that cannot be
+    their own. clear_default: the other tracks lose the Default flag. reader(sup, captions): another way to read a PGS that cannot be
     read here (the desktop app: BDSup2Sub); returns the number of captions."""
     res, info = Result(path, "forced"), mkvmerge_info(ctx, path)
     if not info:
@@ -341,9 +344,9 @@ def add_forced(ctx, path, lang="cze", clear_default=False, reader=None):
         return res
     ctx.emit("subs.forced_found", tracks=[t["id"] for t in mine])
     tmp = temp_folder(ctx, "tf_forced_")
-    new = part_path(os.path.dirname(os.path.abspath(path)), "forced")
+    new = part_path(os.path.dirname(os.path.abspath(out or path)), "forced")
     try:
-        out, count, source = os.path.join(tmp, "forced.sup"), 0, None
+        picked, count, source = os.path.join(tmp, "forced.sup"), 0, None
         for t in mine:
             ctx.check()
             ctx.emit("subs.forced_try", mkv_id=t["id"])
@@ -353,17 +356,17 @@ def add_forced(ctx, path, lang="cze", clear_default=False, reader=None):
                 ctx.emit("subs.forced_unread", level="warning", mkv_id=t["id"])
                 continue
             try:
-                count = subs.pgs_filter_forced(sup, out)
+                count = subs.pgs_filter_forced(sup, picked)
             except Exception as e:
                 ctx.emit("subs.forced_reader", level="warning", mkv_id=t["id"], detail=str(e)[:200])
-                count = (reader(sup, out) or 0) if reader else 0
+                count = (reader(sup, picked) or 0) if reader else 0
             os.remove(sup)
-            if count and os.path.exists(out):
+            if count and os.path.exists(picked):
                 source = t["id"]
                 ctx.emit("subs.forced_count", mkv_id=t["id"], count=count)
                 break
             count = 0
-            _remove(out)
+            _remove(picked)
             ctx.emit("subs.forced_none", mkv_id=t["id"])
         if not count:
             res.status, res.reason = "unchanged", "no_forced"
@@ -371,10 +374,9 @@ def add_forced(ctx, path, lang="cze", clear_default=False, reader=None):
         cmd, order = [ctx.tools.mkvmerge, "-o", new], {}
         for t in tracks:
             ref, kind = f"0:{t['id']}", t["type"]
-            if t["type"] == "audio" and clear_default:
+            if t["type"] in ("audio", "subtitles") and clear_default:
                 cmd += ["--default-track", f"{t['id']}:no"]
             if t["type"] == "subtitles":
-                cmd += ["--default-track", f"{t['id']}:no"]
                 cmd += ["--forced-track", f"{t['id']}:yes"] if t["forced"] else []
                 cmd += ["--hearing-impaired-flag", f"{t['id']}:yes"] if t["sdh"] else []
                 cmd += ["--track-name", f"{t['id']}:{_name_without_labels(t['name'])}"] if t["name"] else []
@@ -384,11 +386,11 @@ def add_forced(ctx, path, lang="cze", clear_default=False, reader=None):
                     kind = f"{fmt}_{'own' + ('_forced' if t['forced'] else '') if t['lang'] == lang else 'eng'}"
             order.setdefault(kind, []).append(ref)
         order["new"] = ["1:0"]
-        cmd += [path, "--language", f"0:{lang}", "--default-track", "0:no", "--forced-track", "0:yes", "--track-name", "0:", out]
+        cmd += [path, "--language", f"0:{lang}", "--default-track", "0:no", "--forced-track", "0:yes", "--track-name", "0:", picked]
         keys = ("video", "audio", "pgs_own", "new", "pgs_own_forced", "pgs_eng", "srt_own", "srt_own_forced", "srt_eng", "other")
         cmd += ["--track-order", ",".join(x for k in keys for x in order.get(k, []))]
         res.added.append({"lang": lang, "codec": "hdmv_pgs_subtitle", "forced": True, "count": count, "source": source})
-        return _merge(ctx, res, cmd, new, info, sum(1 for t in tracks if t["type"] == "subtitles") + 1)
+        return _merge(ctx, res, cmd, new, info, sum(1 for t in tracks if t["type"] == "subtitles") + 1, out)
     finally:
         _remove(new)
         shutil.rmtree(tmp, ignore_errors=True)

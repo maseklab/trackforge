@@ -142,11 +142,12 @@ def patterns(tracks):
 
 
 def spans_of_film(ctx, path, tracks, tmp):
-    """{idx: [(start, end)]} of tracks of the film: from the index, otherwise the tracks are taken out (the whole file is read)."""
+    """{idx: [(start, end)]} of tracks of the film: from the index, otherwise (or when only tracks with a few captions are in it) the tracks are taken out, for
+    which the whole file is read."""
     got = from_index(ctx, path, tracks, tmp)
     out = {t["idx"]: got[t["mkv_id"]] for t in tracks if t["mkv_id"] in got}
     left = [t for t in tracks if t["idx"] not in out]
-    if out or not left:
+    if any(len(x) >= ENOUGH for x in out.values()) or not left:
         return out
     names = {t["idx"]: os.path.join(tmp, f"sub_{t['idx']}" + {"pgs": ".sup", "vobsub": ".idx"}.get(group(t["codec"]), ".ass" if "ass" in t["codec"] or "ssa" in t["codec"] else ".srt"))
              for t in left[:3]}
@@ -385,9 +386,13 @@ class _Chosen:
 
 def write(path, fit, duration, dst, ads=True):
     """Writes the fitted copy of a separate file; the original is never changed. dst without an extension. ads: leave the adverts out.
-    Returns (path of the copy, captions in it) or (None, 0)."""
+    Returns (path of the copy, captions in it) or (None, 0). ValueError = the file has other captions than when it was fitted."""
     spans = sy.spans_of(path)
     f = read_fit(fit, len(spans))
+    if not spans:
+        return None, 0
+    if f.lines and f.lines != len(spans) or any(p["last"] >= len(spans) for p in f.parts):
+        raise ValueError("other captions")
     skip = set(f.lost) | (set(_adverts_of(path, fit)) if ads else set())
     dst += {"ass": os.path.splitext(path)[1].lower(), "pgs": ".sup", "vobsub": ".idx"}.get(kind_of(path), ".srt")
     n = move(path, dst, _Chosen(f, spans, duration, skip))

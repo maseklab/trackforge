@@ -62,6 +62,8 @@ def main():
         root = os.path.join(s.data, "texts")
         for name in os.listdir(root):
             about = os.path.join(root, name, "film.json")
+            if not os.path.exists(about):                 # the folder of a job, made above
+                continue
             x = json.load(open(about, encoding="utf-8"))
             if x["seen"][1] != os.stat(F[n]).st_mtime_ns:
                 continue
@@ -157,6 +159,22 @@ def main():
         s.ready()
         x = one("Dva")
         c.check("E3 … also after a restart", x["texts"]["state"] == "added" and page("Dva", full, which="all")[0] == 200 and len(os.listdir(os.path.join(s.data, "texts"))) == 5, os.listdir(os.path.join(s.data, "texts")))
+
+        home = os.path.join(s.data, "texts")
+        s.api("/api/settings", {"values": {"intake": False}})
+        i = s.api("/api/library/queue", {"films": [film("Tri")["id"]], "fixes": ["text", "clean", "style"]})[1]["jobs"]
+        s.stop()
+        for n in [*i, 99999]:
+            os.makedirs(os.path.join(home, f"job_{n}", "0"), exist_ok=True)
+        s.start()
+        s.ready()
+        s.until(lambda q: not os.path.isdir(os.path.join(home, "job_99999")), 15)
+        c.check("E4 after the start the folder of a job that is not done yet stays, the one of a job that is gone does not", i and sorted(n for n in os.listdir(home) if n.startswith("job_")) == [f"job_{i[0]}"],
+                (i, os.listdir(home)))
+        s.api("/api/jobs/action", {"ids": i, "action": "cancel"})
+        s.api("/api/jobs/action", {"ids": i, "action": "delete"})
+        s.api("/api/settings", {"values": {"intake": True}})
+        s.scan()
 
         # --- F
         if importlib.util.find_spec("playwright"):

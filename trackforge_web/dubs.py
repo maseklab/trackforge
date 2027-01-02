@@ -37,6 +37,16 @@ def work_dir(dub_id):
     return os.path.join(config.DATA, "work", f"dub_{int(dub_id)}")
 
 
+def recordings_dir(dub_id):
+    """A recording as a Matroska file (trackforge_core.recording), as long as it is worked with."""
+    return work_dir(dub_id) + "_source"
+
+
+def _tidy(dub_id):
+    for d in (work_dir(dub_id), recordings_dir(dub_id)):
+        shutil.rmtree(d, ignore_errors=True)
+
+
 # --- what the result looks like -----------------------------------------------------------------------
 def wanted(info):
     """The tracks chosen at first. Without languages in Settings: those the good film does not have."""
@@ -185,16 +195,18 @@ def add_own(film_id):
 
 
 def films_in(folder, want=lambda name: name.lower().endswith(config.VIDEO_EXT)):
-    """Films of a series (or other files of it): the folder and its seasons. Reads the disk."""
+    """Films of a series (or other files of it): the folder and its seasons. Links that lead out of the connected folders are left out. Reads the disk."""
     out, todo = [], [(folder, 0)]
     while todo:
         d, depth = todo.pop()
+        if not config.readable(d):
+            continue
         try:
             with os.scandir(d) as it:
                 for e in it:
                     if e.is_dir() and depth < 2 and not config.skipped_dir(e.name):
                         todo.append((e.path, depth + 1))
-                    elif e.is_file() and want(e.name) and not e.name.startswith("."):
+                    elif e.is_file() and want(e.name) and not e.name.startswith(".") and (not e.is_symlink() or config.readable(e.path)):
                         out.append(e.path)
         except OSError as err:
             logs.say("log_folder_unreadable", d, str(err)[:160], level="warn", src="dub")
@@ -302,7 +314,7 @@ def remove(ids):
             s.delete(g)
     WORK.stop([f"g{g.id}" for g in empty])
     for i in gone:
-        shutil.rmtree(work_dir(i), ignore_errors=True)
+        _tidy(i)
     live.bump("dubs")
     return n
 
@@ -366,8 +378,18 @@ def _rows(data):
     return [{k: float(x[k]) for k in ("a", "b", "delay")} for x in data]
 
 
+def about(d):
+    """What was read about the two films, for the core (dub.Pair)."""
+    return {k: v for k, v in d.info.items() if k not in ("size", "size_dub", "recordings")}
+
+
+def over(d):
+    """Does the finished film take the place of the good one? Only a Matroska file can: the result is one."""
+    return bool((d.opts or {}).get("in_place")) and d.good.lower().endswith(config.MEDIA_EXT)
+
+
 def pair_of(d):
-    return core_dub.Pair(**{k: v for k, v in d.info.items() if k not in ("size", "size_dub")})
+    return core_dub.Pair(**about(d))
 
 
 def change(dub_id, data):
@@ -610,7 +632,7 @@ def queue(ids, confirm=False):
     def skip(why):
         skipped[why] = skipped.get(why, 0) + 1
     with read() as s:                                     # the disk is asked before anything is locked
-        outs = {d.id: out_path(d) for d in s.query(Dub).filter(Dub.id.in_(ids)).all() if not (d.opts or {}).get("in_place")}
+        outs = {d.id: out_path(d) for d in s.query(Dub).filter(Dub.id.in_(ids)).all() if not over(d)}
     there = {i for i, p in outs.items() if p and os.path.exists(p)}
     with write() as s:
         pos = (s.query(func.max(Job.pos)).filter(Job.status.in_(ACTIVE)).scalar() or 0) + 1
@@ -626,7 +648,7 @@ def queue(ids, confirm=False):
             if st != "ready":
                 skip({"queued": "queued", "running": "queued", "done": "done", "check": "confirm"}.get(st, "not_ready"))
                 continue
-            out = d.good if (d.opts or {}).get("in_place") else out_path(d)
+            out = d.good if over(d) else out_path(d)
             if not out:
                 skip("no_folder")
                 continue
@@ -634,7 +656,7 @@ def queue(ids, confirm=False):
                 skip("output_exists")
                 continue
             j = Job(kind="dub", dub_id=d.id, film_id=0, path=d.good, folder=config.folder_name(d.good), name=d.name, pos=pos, fixes=["dub"],
-                    in_place=bool((d.opts or {}).get("in_place")), created=time.time(), findings=summary(d), size_before=(d.info or {}).get("size", 0))
+                    in_place=over(d), created=time.time(), findings=summary(d), size_before=(d.info or {}).get("size", 0))
             s.add(j)
             s.flush()
             d.job_id = j.id
@@ -659,8 +681,8 @@ def task_of(j):
     if d is None or not d.info:
         return {"kind": "dub", "path": j.path, "gone": True}
     o, lang = d.opts or {}, settings.get("lang")
-    info = {k: v for k, v in d.info.items() if k not in ("size", "size_dub")}
-    return {"kind": "dub", "path": d.good, "in_place": j.in_place, "out": d.good if j.in_place else out_path(d, lang), "pair": info, "plan": d.plan,
+    return {"kind": "dub", "path": d.good, "in_place": j.in_place, "out": d.good if j.in_place else out_path(d, lang), "pair": about(d), "sizes": [d.info.get("size"), d.info.get("size_dub")], "plan": d.plan,
+            "recordings": d.info.get("recordings"), "recordings_in": recordings_dir(d.id),
             "sync": d.sync if d.dub else None, "finish": finish_options(is_own(d)).__dict__, "chapters_good": o.get("chapters_good", settings.get("keep_chapters")),
             "chapters_dub": o.get("chapters_dub", False) and not is_own(d), "trim": o.get("trim", True) and not is_own(d), "fill": fill_of(d), "captions": settings.get("fill_captions"), "untouched": is_own(d)}
 
@@ -678,7 +700,7 @@ def finished(dub_id, out):
         if d is not None:
             d.done_at, d.out_path = time.time(), out or ""
             s.query(Hint).filter(Hint.film == d.good).delete()            # nobody has to look for its dub any more
-    shutil.rmtree(work_dir(dub_id), ignore_errors=True)
+    _tidy(dub_id)
     live.bump("dubs")
 
 
@@ -771,10 +793,9 @@ class Work:
 
     @staticmethod
     def _task(d):
-        t = {"kind": d.want, "path": d.good, "dub": d.dub}
+        t = {"kind": d.want, "path": d.good, "dub": d.dub, "recordings_in": recordings_dir(d.id)}
         if d.want != "read":
-            info = {k: v for k, v in d.info.items() if k not in ("size", "size_dub")}
-            t.update(pair=info, ref=reference(d), add=added_audio(d), keep=kept_audio(d), folder=work_dir(d.id), points=settings.get("measure_points"), way=settings.get("compare"),
+            t.update(pair=about(d), recordings=d.info.get("recordings"), ref=reference(d), add=added_audio(d), keep=kept_audio(d), folder=work_dir(d.id), points=settings.get("measure_points"), way=settings.get("compare"),
                      sync=d.sync if d.want == "verify" else None)
             if d.want == "fit":
                 t.update(subtitles.task(d, work_dir(d.id)))
@@ -792,7 +813,8 @@ class Work:
             if r is None:
                 self._failed(dub_id, run.error() or "crashed")
             elif r.get("outcome") == "error":
-                self._failed(dub_id, r.get("detail") or r.get("reason") or "")
+                why = r.get("reason") or ""
+                self._failed(dub_id, texts.tr("dub_" + why) if why.startswith("recording_") else r.get("detail") or why)
             else:
                 self._done(dub_id, what, r["data"], name)
         except Exception as e:
@@ -931,7 +953,7 @@ def headline(d):
     s, lang = d.sync, texts.current
     if not s:
         return ""
-    ms = f"{s['delay_ms']:+,d}".replace(",", " ").replace("-", "−") + " ms"
+    ms = core_texts.offset_text(s["delay_ms"])
     tempo = f", {core_texts.tempo_name(s['candidate'], lang)}" if s.get("stretch") and s.get("candidate") else f", ×{s['tempo']:.6f}" if s.get("stretch") else ""
     if s.get("parts"):
         return _parts_line(s, lang)
@@ -969,7 +991,8 @@ def _parts_line(s, lang):
     if s["status"] == core_dub.MANUAL:
         return texts.tr("sync_whole_manual", text) + ("" if s.get("checked") is None else " " + texts.tr("sync_manual_ok" if s["checked"] else "sync_manual_bad"))
     bad = (s.get("message") or {}).get("tracks") or []
-    return text + ". " + "; ".join((f"[{x['track']}] {x['lang'].upper()} " if len(tracks) > 1 else "") + core_texts.map_reason_text(x, lang) for x in bad) + "."
+    why = "; ".join((f"[{x['track']}] {x['lang'].upper()} " if len(tracks) > 1 else "") + core_texts.map_reason_text(x, lang) for x in bad)
+    return text + ". " + why[:1].upper() + why[1:] + "."
 
 
 def summary(d):
@@ -1096,7 +1119,7 @@ def view(d, job=None):
     info = d.info or {}
     out = {"id": d.id, "group": d.group_id, "name": d.name, "good": config.shown(d.good), "dub": config.shown(d.dub) if d.dub else "", "dub_name": os.path.basename(d.dub or ""),
            "state": st, "why": texts.tr("dub_why_" + why) if why else "", "why_code": why, "text": headline(d) if st not in ("reading", "error") and why not in ("no_audio", "nothing_added", "no_reference") else "", "error": d.error,
-           "size": info.get("size", 0), "duration": info.get("duration_good", 0), "edited": bool(d.edited), "in_place": bool((d.opts or {}).get("in_place")),
+           "size": info.get("size", 0), "duration": info.get("duration_good", 0), "edited": bool(d.edited), "in_place": over(d),
            "job": {"id": job.id, "status": job.status, "reason": _job_reason(job)} if job is not None and job.status != "COMPLETED" else None,
            "out": os.path.basename(d.out_path) if d.out_path else "", "done_at": d.done_at, "stretch": bool((d.sync or {}).get("stretch")), "parts": _count_parts(d),
            "repaired": any(a.get("repaired") for a in (d.sync or {}).get("added") or []),
@@ -1132,6 +1155,9 @@ def page():
         jobs = {j.id: j for i in range(0, len(ids), 500) for j in s.query(Job).filter(Job.id.in_(ids[i:i + 500])).all()}
     best = best_of(rows)
     films = [{**view(d, jobs.get(d.job_id)), "best": best.get(d.id, False)} for d in rows]
+    for f in films:                                       # an episode whose dub is being looked for by sound: nothing to decide yet
+        if f["state"] == "lone" and f["group"] in groups and groups[f["group"]].want:
+            f["state"] = "pairing"
     def series(g):
         lone, files = open_ends([d for d in rows if d.group_id == g.id], g.spare)
         return {"id": g.id, "name": g.name, "spare": [{"path": p, "name": os.path.basename(p)} for p in g.spare or []], "set": bool(g.sample), "want": g.want or "", "error": g.error or "",
@@ -1143,11 +1169,12 @@ def counts():
     with read() as s:
         rows = s.query(Dub).filter(Dub.done_at == 0).all()
         busy = {i for (i,) in s.query(Job.dub_id).filter(Job.status.in_(ACTIVE), Job.kind == "dub").all()}
+        pairing = {i for (i,) in s.query(DubGroup.id).filter(DubGroup.want != "").all()}
     out = {"all": len(rows), "ready": 0, "check": 0, "measuring": 0}
     for d in rows:
         if d.id not in busy:
             st = state_of(d)[0]
-            st = "measuring" if st == "reading" else "check" if st == "error" else st
+            st = "measuring" if st == "reading" or st == "lone" and d.group_id in pairing else "check" if st in ("error", "new", "lone") else st
             if st in out:
                 out[st] += 1
     return out
@@ -1171,10 +1198,10 @@ def detail(dub_id):
                 "audio": [{"idx": x["idx"], "lang": x["lang_raw"], "label": track_label({"kind": "audio", "t": x}), "title": x.get("title_raw") or ""} for x in t.get("audio", [])]} if path else None
     return {**view(d, job), "plan": [entry_view(e, d) for e in d.plan or []], "sync": sync_view(d), "films": [film("good"), film("dub")], "ref": reference(d),
             "series": {"id": g.id, "name": g.name, "films": around, "spare": [{"path": p, "name": os.path.basename(p)} for p in g.spare or []]} if g else None,
-            "opts": {"hand": bool(o.get("hand")), "out_name": o.get("out_name") or "", "out_dir": o.get("out_dir") or "", "in_place": bool(o.get("in_place")), "trim": o.get("trim", True),
+            "opts": {"hand": bool(o.get("hand")), "out_name": o.get("out_name") or "", "out_dir": o.get("out_dir") or "", "in_place": over(d), "trim": o.get("trim", True),
                      "chapters_good": o.get("chapters_good", settings.get("keep_chapters")), "chapters_dub": bool(o.get("chapters_dub")), "fill": fill_of(d)},
-            "out_path": config.shown(out) if out else "", "out_exists": bool(out) and not o.get("in_place") and os.path.exists(out), "out_folder": config.shown(folder) if folder else "",
-            "can_replace": bool(config.inside(d.good)), "decided": bool(d.decided), "finish": finish_view(d), "listened": bool(d.found), "tempos": TEMPOS}
+            "out_path": config.shown(out) if out else "", "out_exists": bool(out) and not over(d) and os.path.exists(out), "out_folder": config.shown(folder) if folder else "",
+            "can_replace": bool(config.inside(d.good)) and d.good.lower().endswith(config.MEDIA_EXT), "decided": bool(d.decided), "finish": finish_view(d), "listened": bool(d.found), "tempos": TEMPOS}
 
 
 def finish_view(d):

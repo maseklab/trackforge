@@ -48,6 +48,11 @@ folders you choose: by name (also the original name next to the local one), year
 another name are compared by sound when you allow it. Nothing is made by itself – you choose from what was found, and the pairs are measured
 like any others.
 
+**Recordings** (`.ts`, `.m2ts`, `.mpg`). Their clock does not begin at zero and MKVToolNix lists their tracks in another order, so TrackForge
+first writes such a file as an MKV – picture and sound stay as they are – and works with that. The same is done with an MP4 that was cut
+without encoding. It needs as much free space on the disk with the data of TrackForge as the file takes, and it is deleted when the film is
+made. The file itself is not changed.
+
 **How good a dub sounds** (alpha) is measured along with the sync: how high the sound reaches, what is really in the channels and how much
 noise there is – a file labelled as 5.1 may be a mono recording from a tape. When a film has several files with a dub, the better one is
 marked.
@@ -126,6 +131,7 @@ Five color themes (dark, light, OLED black, graphite, high contrast) are in *Set
        image: ghcr.io/maseklab/trackforge:dev
        container_name: trackforge
        restart: unless-stopped
+       stop_grace_period: 1m
        network_mode: host
        environment:
          - PUID=1000
@@ -149,6 +155,7 @@ TrackForge cannot open anything else.
 usually `1026` and the group `100`. Without them TrackForge runs as root; a repaired film keeps the owner and the rights of the original
 either way.
 **Platforms:** amd64 and arm64. FFmpeg and MKVToolNix are a part of the image, nothing is downloaded while it runs.
+**Stopping:** jobs stop and go on after the next start. `stop_grace_period` lets a header that is just being written into a film be finished first.
 
 | Variable | Meaning |
 |---|---|

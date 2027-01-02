@@ -207,7 +207,8 @@ def chapters(ctx, pair, state, tmp):
 def check(ctx, path, pair, in_film, state, count=CHECKS):
     """Places of the finished film against the dub it was made from: does every piece of the dub play where the map says? The sound
     is the same, so it is clear everywhere except in silence. in_film: items in the order of the film (mux.run made_of), dub tracks
-    with "source" in their track = the number in the dub file. Returns {"ok", "places", "fits", "worst_ms", "tracks"}."""
+    with "source" in their track = the number in the dub file. Returns {"ok", "places", "fits", "worst_ms", "tracks"}, with "reason" silent
+    when a track was not heard at any of its places."""
     out = {"ok": True, "places": 0, "fits": 0, "worst_ms": 0.0, "tracks": []}
     sound = [i for i in in_film if i.kind == "audio"]
     have = probe_tracks(ctx, path, estimate=False)["audio"]
@@ -235,7 +236,9 @@ def check(ctx, path, pair, in_film, state, count=CHECKS):
         out["places"] += mine["places"]
         out["fits"] += mine["fits"]
         out["worst_ms"] = max(out["worst_ms"], mine["worst_ms"])
-    out["ok"] = out["fits"] == out["places"]
+        if places and not mine["places"]:                 # nothing measured is no proof: the track may be empty
+            out["reason"] = "silent"
+    out["ok"] = out["fits"] == out["places"] and not out.get("reason")
     return out
 
 

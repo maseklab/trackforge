@@ -4,6 +4,7 @@ the clock. Started by windows/run.pyw, which also starts it again and exchanges 
 Everything here answers only to this computer: choosing folders, the settings of the application, its update and its end."""
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -14,7 +15,7 @@ from pydantic import BaseModel
 
 from trackforge_core.plan import EXT_AUDIO, SUB_CODECS
 
-from . import config, jobs, library, live, logs, storage, texts, update
+from . import config, db, jobs, library, live, logs, signin, storage, texts, update
 from .update import E
 
 DEFAULTS = {"port": 8484, "lan": False, "auto_update": True, "window": "app"}
@@ -32,8 +33,11 @@ def conf():
 
 
 def here(request: Request):
-    """Is the page open on this computer, not on a phone or another one in the network?"""
-    return bool(request.client) and request.client.host in ("127.0.0.1", "::1")
+    """Is the page open on this computer, not on a phone or another one in the network? The name in the address has to be that of this computer as well: a page from the
+    internet can make its own name lead here, and a proxy on this computer brings in others."""
+    name = (request.headers.get("host") or "").strip().lower()
+    name = name[1:].split("]")[0] if name.startswith("[") else name.rsplit(":", 1)[0]
+    return signin.SEC.client_ip(request) in ("127.0.0.1", "::1") and name in ("127.0.0.1", "::1", "localhost")
 
 
 def local(request: Request):
@@ -138,14 +142,38 @@ def shortcut():
 
 # --- the end ------------------------------------------------------------------------------------------
 def leave(rc=E.QUIT):
+    if rc == E.UPDATE:
+        try:
+            db.backup()                                   # another version is going to open it
+        except (OSError, sqlite3.Error) as e:
+            logs.say("log_backup_failed", str(e)[:200], level="warn")
     _code["rc"] = rc
     _end.set()
 
 
 # --- for the pages ------------------------------------------------------------------------------------
+_lan = {"at": 0.0, "ip": ""}
+
+
+def address():
+    """Where other devices at home find the pages, "" when they may not. Nothing is sent: the system only says which way it would go."""
+    if not _started.get("lan"):
+        return ""
+    if time.time() - _lan["at"] > 60:
+        ip = ""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("192.0.2.1", 9))                       # an address no computer has (RFC 5737)
+                ip = s.getsockname()[0]
+        except OSError:
+            pass
+        _lan.update(at=time.time(), ip="" if ip.startswith("127.") or ip == "0.0.0.0" else ip)
+    return f"http://{_lan['ip']}:{port}" if _lan["ip"] else ""
+
+
 def view():
     c = conf()
-    return {**c, "real_port": port, "autostart": autostart(), "explorer": explorer(), "folders": [r for r in config.listed() if not r["quick"]], "update": update.view(), "program": E.ROOT, "data": E.home()}
+    return {**c, "address": address(), "real_port": port, "autostart": autostart(), "explorer": explorer(), "folders": [r for r in config.listed() if not r["quick"]], "update": update.view(), "program": E.ROOT, "data": E.home()}
 
 
 def state(request, hidden=False):
@@ -240,7 +268,7 @@ def add_folder(data: Folder, request: Request):
 @router.post("/folders/drop")
 def drop_folder(data: Folder, request: Request):
     local(request)
-    name = next((r["name"] for r in config.listed() if r["path"] == data.path), "")
+    name = next((r["name"] for r in config.listed() if config._same(r["path"], data.path)), "")
     if not config.drop_folder(data.path):
         raise HTTPException(404, "folder_unreadable")
     library.forget(name)

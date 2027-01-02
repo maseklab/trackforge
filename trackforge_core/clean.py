@@ -2,7 +2,9 @@
 owner's conventions (order of the audio, names of the tracks, the Default flag) and the integrity check.
 
 Every function works on one file. What needs a new file (removing or reordering tracks) is written next to it by mkvmerge
-and moved into place when complete; the rest changes only the header (mkvpropedit). Nothing here re-encodes.
+and moved into place when complete; the rest changes only the header (mkvpropedit). Nothing here re-encodes. out: the film stays
+as it is and the result goes there, but only when there is something to do. A film with another name on the disk (a hard link) gets
+a copy of its own before its header is changed.
 Results come back as data (Cleaned, Styled, Checked); the caller makes texts from them.
 """
 import os
@@ -13,7 +15,7 @@ from dataclasses import dataclass, field
 from . import tags as mkvtags
 from .context import ToolError, part_path
 from .fallback import is_lossless
-from .mux import MIN_OUTPUT, MuxError, late_tracks, replace_file, temp_folder
+from .mux import MIN_OUTPUT, MuxError, late_tracks, own_file, replace_file, temp_folder
 from .probe import get_duration, is_picture_video_track, mkvmerge_info, normalize_lang, probe_tracks
 from .roles import label_role
 
@@ -101,8 +103,8 @@ def _has_ass(tracks):
                                                     for x in ("ASS", "SSA")) for t in tracks)
 
 
-def clean(ctx, path, title=True, tags=True, attachments=True, default_flags=False, global_tags=None):
-    """Cleans one file in place. tags: only ENCODING_* / AUDIO_SYNC_* / SUB_SYNC_* stay (global_tags = exactly these,
+def clean(ctx, path, title=True, tags=True, attachments=True, default_flags=False, global_tags=None, out=None):
+    """Cleans one file. tags: only ENCODING_* / AUDIO_SYNC_* / SUB_SYNC_* stay (global_tags = exactly these,
     from tags.result_tags) and the statistics of the tracks. attachments: also cover pictures stored as video; fonts stay
     when the file has ASS subtitles. default_flags: Default off for all audio and subtitles. Returns Cleaned."""
     r = Cleaned()
@@ -112,8 +114,8 @@ def clean(ctx, path, title=True, tags=True, attachments=True, default_flags=Fals
         if pics and not real:
             r.only_pictures = True
         elif pics:
-            drop_tracks(ctx, path, video=[t["id"] for t in pics], tag="nopic")
-            r.pictures = pics
+            path = drop_tracks(ctx, path, video=[t["id"] for t in pics], out=out, tag="nopic")
+            r.pictures, out = pics, None
             info = mkvmerge_info(ctx, path)       # the remux changes the numbers of the tracks
     if not info.get("tracks"):
         r.readable = False
@@ -153,7 +155,7 @@ def clean(ctx, path, title=True, tags=True, attachments=True, default_flags=Fals
                     r.defaults += 1
         if args:
             try:
-                ctx.run([ctx.tools.mkvpropedit, os.path.abspath(path)] + args, cwd=tmp)
+                ctx.run([ctx.tools.mkvpropedit, os.path.abspath(own_file(ctx, path, out))] + args, cwd=tmp)
                 r.changed = True
             except ToolError as e:
                 r.error = (e.stderr or e.stdout).strip() or str(e)
@@ -216,8 +218,8 @@ def drops_name(name, mode, tracks_of_language, special=False):
     return mode == NAMES_DROP or (mode == NAMES_DISTINCT and (tracks_of_language < 2 or is_technical_name(name)))
 
 
-def apply_style(ctx, path, style):
-    """Applies the conventions to one file in place. Returns Styled; a failed tool raises ToolError."""
+def apply_style(ctx, path, style, out=None):
+    """Applies the conventions to one file. Returns Styled; a failed tool raises ToolError."""
     r = Styled()
     if style.order is not None:
         audio = probe_tracks(ctx, path).get("audio", [])
@@ -226,7 +228,7 @@ def apply_style(ctx, path, style):
         if r.reordered:
             it = iter(new)
             full = [f"0:{next(it) if t['type'] == 'audio' else t['id']}" for t in mkvmerge_info(ctx, path).get("tracks", [])]
-            _remux(ctx, path, ["--track-order", ",".join(full)], path, "style")
+            path, out = _remux(ctx, path, ["--track-order", ",".join(full)], out or path, "style"), None
     info = mkvmerge_info(ctx, path)
     if not info.get("tracks"):
         r.readable = False
@@ -254,7 +256,7 @@ def apply_style(ctx, path, style):
         if edits:
             args += ["--edit", f"track:@{p['number']}"] + edits
     if args:
-        ctx.run([ctx.tools.mkvpropedit, path] + args)
+        ctx.run([ctx.tools.mkvpropedit, own_file(ctx, path, out)] + args)
     return r
 
 
@@ -262,7 +264,7 @@ ROLE_FLAGS = {"comment": ("flag-commentary=1", "flag-visual-impaired=0"), "ad": 
               "main": ("flag-commentary=0", "flag-visual-impaired=0")}
 
 
-def mark(ctx, path, rows):
+def mark(ctx, path, rows, out=None):
     """The labels of audio tracks put right in the header. rows: [{"idx" (FFprobe), "role": comment | ad | main}]; main = labelled by mistake, its name
     goes as well. Returns how many tracks were changed."""
     tracks, info = {a["idx"]: a for a in probe_tracks(ctx, path, estimate=False).get("audio", [])}, mkvmerge_info(ctx, path)
@@ -275,7 +277,7 @@ def mark(ctx, path, rows):
             raise MuxError("track_map", str(r.get("idx")))
         args += ["--edit", f"track:@{n}"] + [x for f in ROLE_FLAGS[r["role"]] for x in ("--set", f)] + (["--delete", "name"] if r["role"] == "main" else [])
     if args:
-        ctx.run([ctx.tools.mkvpropedit, path] + args)
+        ctx.run([ctx.tools.mkvpropedit, own_file(ctx, path, out)] + args)
     return len(rows)
 
 

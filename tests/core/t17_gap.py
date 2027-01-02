@@ -419,6 +419,15 @@ def main():
     r = gap.fix_file(Ctx(on_event=ev.append), film, out=res)
     c.check("G2 the result goes into the given file, the unfinished file was announced", r.status == "fixed" and r.out_path == res and os.path.exists(res)
             and [e["path"].endswith(".part") and not os.path.exists(e["path"]) for e in ev if e["code"] == "file.part"] == [True], f"{r} {ev}")
+    asked, ev, elsewhere, real = [], [], os.path.join(outd, "elsewhere"), shutil.disk_usage
+    os.makedirs(elsewhere)
+    gap.shutil.disk_usage = lambda p: asked.append(p) or real(p)
+    try:
+        r = gap.fix_file(Ctx(on_event=ev.append), film, out=os.path.join(elsewhere, "film.mkv"))
+    finally:
+        gap.shutil.disk_usage = real
+    c.check("G5 the result goes to another folder: the place is counted and the unfinished file lies there, not beside the film", r.status == "fixed" and os.listdir(elsewhere) == ["film.mkv"]
+            and set(asked) == {elsewhere} and [os.path.dirname(e["path"]) for e in ev if e["code"] == "file.part"] == [elsewhere], f"{asked} {ev}")
     twice = os.path.join(outd, "two_originals.mkv")
     again = str(next(s.mkv_id for s in gap.starts(Ctx(), film) if s.codec == "dts"))
     rc = subprocess.run(["mkvmerge", "-q", "-o", twice, film, "--no-video", "--audio-tracks", again, "--no-global-tags", film], stdout=subprocess.DEVNULL).returncode

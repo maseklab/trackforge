@@ -13,7 +13,7 @@ import numpy as np
 from tfcheck import REPO, Checker, args
 
 import trackforge_core
-from trackforge_core import dsp, dts, mux as mux_core, roles, texts
+from trackforge_core import Ctx, context, dsp, dts, measure, mux as mux_core, roles, texts
 from trackforge_core.measure import Point, Signal, Track as Track_, channel_mixes
 from trackforge_core.sync import added_pairs
 from trackforge_core.verify import (RULE_ADDED, RULE_ANCHORS, Rule, _evaluate_anchors, anchor_points, apart, find_drift, find_jumps, needed,
@@ -133,9 +133,9 @@ def main():
              Rule().min_points, Rule().min_share) == (40.0, 8, (0.05, 0.95), 0.08, 0.12, 4, 0.75))
     ra, rd = RULE_ANCHORS, RULE_ADDED
     c.check("D3 rules anchors / added: 20 s (60 s when few), PSR 8, ±40 ms, 5 / 3 anchors, 75 %, median 0.5 / 0.08 s, "
-            "jump 0.15 s, drift 0.04 s, 3 / 2 thirds, more places than 5 minutes of common music",
+            "jump 0.12 s, drift 0.04 s, 3 / 2 thirds, more places than 5 minutes of common music",
             (ra.window, ra.long_window, ra.min_quality, ra.tol, ra.min_points, ra.min_share, ra.max_median, ra.max_jump,
-             ra.max_drift, ra.min_thirds, ra.common, ra.anchors) == (20.0, 60.0, 8.0, 0.04, 5, 0.75, 0.5, 0.15, 0.04, 3, 300.0, True)
+             ra.max_drift, ra.min_thirds, ra.common, ra.anchors) == (20.0, 60.0, 8.0, 0.04, 5, 0.75, 0.5, 0.12, 0.04, 3, 300.0, True)
             and (rd.min_points, rd.min_thirds, rd.common, rd.max_median, rd.long_window, rd.anchors) == (3, 2, None, 0.08, 60.0, True))
     c.check("D4 number of anchors: one per 40 s, 24 to 60",
             [anchor_points(d) for d in (180, 1600, 2400, 7200)] == [24, 40, 60, 60])
@@ -163,6 +163,35 @@ def main():
 
     def pts(offs):
         return [Point(pct=0.03 + 0.94 * i / (len(offs) - 1), t_good=10.0 + 30.0 * i, window=20.0, offset=o) for i, o in enumerate(offs)]
+    wrong, right = 0, 0                              # near silence with a few clicks: one click meeting another one is no clear place
+    for n in range(200):
+        quiet = [1e-6 * np.abs(rng.standard_normal(4000)) for _ in range(2)]
+        for x in quiet:
+            x[rng.integers(600, 3400, 3)] = rng.uniform(0.5, 1.5, 3)
+        wrong += dsp.xcorr_peak(quiet[0], quiet[1], rate)[1] >= 8
+        many = 1e-6 * np.abs(rng.standard_normal(4000))
+        many[rng.integers(600, 3400, 9)] = rng.uniform(0.5, 1.5, 9)
+        o, p, _r = dsp.xcorr_peak(np.roll(many, 20), many, rate)
+        right += p >= 8 and abs(o * rate - 20) < 1
+    c.check(f"D5b a click in silence that meets another one is not a clear place ({wrong} of 200), nine common ones are ({right} of 200)", wrong <= 6 and right >= 195)
+    seen, real = [], measure.exact_args
+    measure.exact_args = lambda _ctx, _track, _t, dur, tempo=1.0, preroll=3.0: seen.append((round(dur, 3), tempo))
+    try:
+        measure.radar_window(Ctx(), Track_("a", 1), Track_("b", 1), 0.0, 0.0, 60.0, Signal(), 0.959)
+    finally:
+        measure.exact_args = real
+    c.check("D5c a window of the radar is equally long in both films after the speed of the dub was changed", seen == [(60.0, 1.0), (57.54, 0.959)], str(seen))
+    here, folder = os.getcwd(), tempfile.mkdtemp()
+    try:
+        os.chdir(folder)
+        with open("@film.mkv", "w") as fh:
+            fh.write("x")
+        got = [context.named(x) for x in (["/a/mkvmerge", "-J", "@film.mkv"], ["mkvmerge.exe", "@options.json", "a@b.mkv"], ["ffmpeg", "-i", "@film.mkv"])]
+    finally:
+        os.chdir(here)
+        shutil.rmtree(folder)
+    c.check("D5d a film whose name begins with @ is not taken for a file with options of MKVToolNix", got == [["/a/mkvmerge", "-J", os.path.join(os.curdir, "@film.mkv")], ["mkvmerge.exe", "@options.json", "a@b.mkv"],
+            ["ffmpeg", "-i", "@film.mkv"]], str(got))
     jumps = find_jumps(pts([0.0] * 10 + [0.1] * 10), RULE_ANCHORS)
     scatter = find_jumps(pts(list(rng.uniform(-0.6, 0.6, 20))), RULE_ANCHORS)
     c.check(f"D8 jumps: +100 ms in the middle found ({jumps[0]['size'] * 1000 if jumps else None} ms at "
@@ -192,6 +221,33 @@ def main():
     d_step = find_drift(step, find_jumps(step, RULE_ANCHORS), 0.04)
     c.check(f"D9 drift: a ramp of 100 ms = {d_ramp * 1000:.0f} ms, a jump is no drift ({d_step * 1000:.1f} ms)",
             0.06 < d_ramp < 0.11 and d_step < 0.005)
+    # What an independent review of 0.36.0-dev.8 found: a stretch in the middle, a smaller step that was worse than a bigger one, thirds
+    judged = lambda offs: _evaluate_anchors(rule, [Point(pct=0.03 + 0.94 * i / (len(offs) - 1), t_good=5400 * (0.03 + 0.94 * i / (len(offs) - 1)), window=20.0, offset=o,  # noqa: E731
+                                                         counted=o is not None) for i, o in enumerate(offs)], 0.04, 20.0)
+    reel = judged([0.0] * 12 + [0.22] * 6 + [0.0] * 12)
+    c.check(f"D9b 18 minutes in the middle of a film 220 ms beside: {reel.reason}, {[round(j['size'], 2) for j in reel.jumps]}", reel.reason == "jump" and [round(j["size"], 2) for j in reel.jumps] == [0.22, -0.22]
+            and abs(reel.jumps[0]["pct"] - 0.41) < 0.03 and abs(reel.jumps[1]["pct"] - 0.6) < 0.03, str(reel.jumps))
+    two, odd = judged([0.0] * 14 + [0.5, 0.505] + [0.0] * 14), judged([0.0] * 14 + [0.5, -0.3] + [0.0] * 14)
+    c.check("D9c two places next to each other that say the same are a stretch of their own, two that do not are nothing", two.reason == "jump" and odd.passed and not odd.jumps, f"{two.reason} {odd.reason} {odd.jumps}")
+    steps = {ms: judged([0.0] * 15 + [ms / 1000] * 15) for ms in (30, 55, 75, 110, 145)}
+    c.check("D9d a step in the middle: 30 ms is not worth a word, 55 and 75 ms are reported and pass, of 110 ms the places do not agree, 145 ms is a jump",
+            [(steps[k].reason, len(steps[k].jumps)) for k in steps] == [(None, 0), (None, 1), (None, 1), ("inconsistent", 1), ("jump", 1)], str({k: (v.passed, v.reason, len(v.jumps)) for k, v in steps.items()}))
+    slow = {ms: judged([ms / 1000 * i / 29 + 0.002 * (-1) ** i for i in range(30)]) for ms in (30, 50, 90)}
+    c.check("D9d2 a slow drift is never taken for a step: 30 ms over the film pass, 50 and 90 ms do not", [slow[k].passed for k in slow] == [True, False, False] and not any(v.jumps for v in slow.values()),
+            str({k: (v.reason, v.jumps) for k, v in slow.items()}))
+    late = judged([0.0] * 24 + [0.145] * 6)
+    c.check("D9e the last fifth of the film 145 ms beside", late.reason == "jump", f"{late.reason} {late.jumps}")
+    third = judged([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, None, None, 0.5, -0.4])
+    c.check("D9f a third of the film where no place agrees is a third nobody heard", third.reason == "spread", str(third.reason))
+    from trackforge_core import dub, parts
+    from types import SimpleNamespace
+    some = {"status": "found", "tempo": 1.0, "parts": [{"a": 0.0, "b": 100.0, "delay": 0.0, "curve": []}], "joins": [], "film": 100.0, "dub": 100.0}
+    found = [{"track": 1, "lang": "cze", "status": "unverified", "message": {"reason": "scatter"}, "via": "direct", "map": some},
+             {"track": 2, "lang": "slo", "status": parts.NOT_FOUND, "message": {"reason": "not_found"}, "via": "direct", "map": {**some, "parts": []}}]
+    r = dub.with_maps({"status": "verified", "message": None}, found, SimpleNamespace(duration_dub=100.0))
+    c.check("D9g one of two added tracks is not in the film: nothing is verified", r["status"] == "unverified" and not r["parts"] and [x["track"] for x in r["message"]["tracks"]] == [1, 2], f"{r['status']} {r['message']}")
+    c.check("D9h a verified dub that changes its offset by 75 ms is looked at as a whole, one that changes it by 50 ms is not",
+            [dub.steps({"verification": {"checks": [judged([0.0] * 15 + [x] * 15).to_dict()]}}) for x in (0.075, 0.05)] == [True, False] and not dub.steps({}))
     kept = [{"idx": 1, "lang_raw": "eng", "channels": 6}, {"idx": 2, "lang_raw": "cze", "channels": 2, "is_comm": 1},
             {"idx": 3, "lang_raw": "cze", "channels": 6}, {"idx": 4, "lang_raw": "cze", "channels": 2}]
     added = [{"idx": 5, "lang_raw": "cze", "channels": 2}, {"idx": 6, "lang_raw": "und", "channels": 2},
@@ -388,6 +444,17 @@ def main():
     finally:
         os.replace, shutil.move, shutil.copy2, os.remove, mux_core.REPLACE_WAIT = real
         shutil.rmtree(box, ignore_errors=True)
+
+    # --- H: languages -------------------------------------------------------------------------------------------------
+    from trackforge_core.plan import guess_language
+    from trackforge_core.probe import normalize_lang
+    got = {x: normalize_lang(x) for x in ("cs", "cs-CZ", "ces", "sk-SK", "en-US", "pt-BR", "de_DE", "el", "", None, "und", "xx")}
+    c.check("H1 a code of two letters and one with a country", [got[x] for x in ("cs", "cs-CZ", "ces", "sk-SK", "en-US", "pt-BR", "de_DE", "el")] == ["cze", "cze", "cze", "slo", "eng", "por", "ger", "gre"]
+            and got[""] == got[None] == got["und"] == "und", str(got))
+    names = {"The.IT.Crowd.S01E01.mkv": "und", "English.Patient.1996.cze.srt": "cze", "Film (2001).cs.srt": "cze", "Film.2001.en.forced.srt": "eng", "Film.sk.ac3": "slo", "The Italian Job (2003).srt": "und",
+             "It (2017).srt": "und", "Film.2001.1080p.CZ.ac3": "cze"}
+    got = {n: guess_language(n) for n in names}
+    c.check("H2 the language of a separate file: behind the title or at the end, never a word of the title", got == names, str({n: v for n, v in got.items() if v != names[n]}))
 
     # --- command line -------------------------------------------------------------------------------------------------
     r = subprocess.run([sys.executable, "-m", "trackforge_core", "--help"], cwd=REPO, capture_output=True, text=True)

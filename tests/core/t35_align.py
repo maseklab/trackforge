@@ -76,6 +76,14 @@ def main():
     case("a speed nobody uses", played(dub, 0.9731), [(0.0, dur, 0.0)], 0.9731, tol=0.004)
     steps = [(0.5, 100.0, 0.5), (100.0, 220.0, 0.44), (220.06, dur, 0.5)]
     case("steps of 60 ms there and back", M.cut(dub, steps, between=0.001 * rng.standard_normal(n_of(dur))), steps)
+    # one step in the middle is not another speed: with it the whole dub would have to be encoded anew, and every part be a little off
+    once = [(0.5, 150.0, 0.5), (150.0, dur, 0.42)]
+    one = M.cut(dub, once, between=0.001 * rng.standard_normal(n_of(dur)))
+    case("one step of 80 ms", one, once)
+    case("… at 25 pictures a second", played(one, M.PAL_TEMPO), once, M.PAL_TEMPO)
+    three = [(0.5, 90.0, 0.5), (90.05, 170.0, 0.55), (170.09, 280.0, 0.64), (280.06, dur, 0.70)]
+    case("three steps in the same direction", M.cut(dub, three, between=0.001 * rng.standard_normal(n_of(dur))), three)
+    case("a speed a little beside the usual one", played(dub, 1.00041), [(0.0, dur, 0.0)], 1.00041, tol=0.003)
     m = find(film, ear(0.8 * (M.music(191, 200.0) + effects(192, 200.0)) + speech(193, 200.0)))
     c.check("A another film is not found", m.status == "not_found" and not m.parts, f"{m.share} {m.tried[:3]}")
     quiet = ear(0.10 * me + 1.2 * cz + 0.5 * M.noise(178, dur))
@@ -117,6 +125,13 @@ def main():
     both.joins[0].b, both.joins[0].d = both.joins[0].a + 30.0, both.joins[0].c + 12.0
     s, why = worth(both)
     c.check("B5c … and a place where a piece of the dub is left out although a scene is missing there", s == "unverified" and [p["at"] for p in why["places"]] == [round(both.joins[0].a, 1)], str((s, why)))
+    for n, want in ((1, "verified"), (3, "unverified")):
+        aside = Map.from_dict(full.to_dict())
+        row = [x for x in max(aside.parts, key=lambda p: len(p.curve)).curve if x[2] >= parts.CLEAR][4:4 + n]
+        for x in row:
+            x[1] += 0.08
+        s, why = worth(aside)
+        c.check(f"B5d {n} clear place(s) in a row beside their part: {want}", s == want and (n == 1 or why["reason"] == "unsure" and [p["from"] for p in why["places"]] == [round(row[0][0], 1)]), str((s, why)))
     flat = parts.plain(full)
     c.check(f"B6 a map is plain data ({len(json.dumps(flat))} letters)", right(Map.from_dict(json.loads(json.dumps(flat))), M.TRUTH) is None)
     long = Map(status="found", parts=[Part(0, 7200, 0.0, curve=[[i * 4.0, 0.0, 9.0 + i % 7] for i in range(1800)])], film=7200, dub=7200)

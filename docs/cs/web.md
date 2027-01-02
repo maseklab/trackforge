@@ -43,6 +43,11 @@ názvy nesedí vůbec; jinak použijte u seriálu *Spárovat … podle zvuku*.
 které vyberete: podle názvu (i původního vedle českého), roku, dílu a délky. Soubory ze stejného roku a stejně dlouhé, ale s jiným názvem,
 porovná podle zvuku, když to dovolíte. Samo se nic nevytvoří – z nalezeného si vyberete a dvojice se změří jako každá jiná.
 
+**Nahrávky** (`.ts`, `.m2ts`, `.mpg`). Jejich časy nezačínají od nuly a MKVToolNix v nich vidí stopy v jiném pořadí. TrackForge proto takový
+soubor nejdřív přepíše do MKV – obraz ani zvuk se nemění – a pracuje s ním. Totéž udělá s MP4, ze kterého se bez převodu vystřihl kus. Na
+disku s daty TrackForge je na to potřeba tolik místa, kolik soubor zabírá; po vytvoření filmu se tahle kopie smaže. Samotný soubor zůstane,
+jak je.
+
 **Jak dobře dabing zní** (alfa), se změří spolu se synchronizací: jak vysoko zvuk sahá, co v kanálech opravdu je a kolik je v něm šumu –
 soubor označený 5.1 může být mono nahrávka z kazety. Když má film víc souborů s dabingem, ten lepší je označený.
 
@@ -120,6 +125,7 @@ Pět barevných témat (tmavé, světlé, OLED černé, grafit, vysoký kontrast
        image: ghcr.io/maseklab/trackforge:dev
        container_name: trackforge
        restart: unless-stopped
+       stop_grace_period: 1m
        network_mode: host
        environment:
          - PUID=1000
@@ -142,6 +148,7 @@ Nic jiného TrackForge otevřít nemůže.
 **Uživatel:** `PUID` a `PGID` jsou uživatel a skupina, kterým filmy patří – na serveru spusťte `id`. Na Synology bývá první uživatel
 `1026` a skupina `100`. Bez nich běží TrackForge jako root; opravený film má v obou případech stejného vlastníka a práva jako původní.
 **Platformy:** amd64 a arm64. FFmpeg a MKVToolNix jsou součástí obrazu, za běhu se nic nestahuje.
+**Zastavení:** úlohy se přeruší a po dalším spuštění pokračují. Díky `stop_grace_period` se předtím dopíše hlavička filmu, pokud se zrovna zapisuje.
 
 | Proměnná | Význam |
 |---|---|

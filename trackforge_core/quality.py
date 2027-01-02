@@ -119,8 +119,9 @@ def _channels(names, power, cross, side):
         if "C" in at and "L" in at:
             if back:
                 layout = "7.1" if len(back) == 4 else "5.1"
-                # the surrounds only repeat the front: somebody made it from stereo
-                spread = all(max(abs(r[at[b], at["L"]]), abs(r[at[b], at["R"]])) > ALIKE or flat for b in back)
+                # the surrounds only repeat the front: somebody made it from stereo. From mono, when the front has one sound and the surrounds have another one in common
+                like = lambda x, y: abs(r[at[x], at[y]]) > ALIKE     # noqa: E731
+                spread = all(like(b, "L") or like(b, "R") for b in back) or flat and all(like(b, back[0]) for b in back[1:])
             elif "C" not in empty:
                 layout = "3.0" if not flat else "mono"
     return {"layout": layout, "spread": bool(spread), "empty": empty}

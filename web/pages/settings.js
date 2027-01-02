@@ -7,7 +7,7 @@
     ['security', 'sec_card_network', (s, sec) => sec.home_bypass || sec.behind_proxy || sec.public_stats === false]];
   // a theme shown in its own colours (data-theme on the sample)
   TF.parts['tf-themes'] = {
-    props: { short: { default: false } },
+    props: { short: { type: Boolean, default: false } },
     computed: { now() { return this.S.themeOwn || this.S.settings.theme; } },
     methods: {
       pick(x) { if (this.S.themeOwn) TF.themeOwn(x); else { TF.save({ theme: x }, this.short); TF.paint(); } },
@@ -39,7 +39,7 @@
     },
     template: `
 <div class="flex flex-col md:flex-row gap-6 items-start">
-  <aside v-if="!S.narrow || !sec" class="w-full md:w-72 shrink-0 md:sticky md:top-4 space-y-4"><nav class="hb-card p-2 space-y-1" :aria-label="t('tab_settings')"><button v-for="x in SECTIONS" :key="x[0]" type="button" class="hb-set-nav" :class="sec === x[0] ? 'is-on' : ''" @click="go('settings', x[0])" :data-set="x[0]"><tf-ico :n="x[1]" c="w-5 h-5"></tf-ico><span><span class="block text-sm font-bold" :class="sec === x[0] ? '' : 'text-ink'">{{ t('set_' + x[0]) }}</span><span class="block text-[11px] text-mute leading-snug mt-0.5">{{ t(x[0] === 'app' && S.container ? 'upd_title' : 'set_' + x[0] + '_d') }}</span></span></button></nav>
+  <aside v-if="!S.narrow || !sec" class="w-full md:w-72 shrink-0 md:sticky md:top-4 md:max-h-[calc(100vh-2rem)] md:overflow-y-auto space-y-4"><nav class="hb-card p-2 space-y-1" :aria-label="t('tab_settings')"><button v-for="x in SECTIONS" :key="x[0]" type="button" class="hb-set-nav" :class="sec === x[0] ? 'is-on' : ''" @click="go('settings', x[0])" :data-set="x[0]"><tf-ico :n="x[1]" c="w-5 h-5"></tf-ico><span><span class="block text-sm font-bold" :class="sec === x[0] ? '' : 'text-ink'">{{ t('set_' + x[0]) }}</span><span class="block text-[11px] text-mute leading-snug mt-0.5">{{ t(x[0] === 'app' && S.container ? 'upd_title' : 'set_' + x[0] + '_d') }}</span></span></button></nav>
     <div class="px-3 space-y-3"><tf-sw :on="!!s.advanced" :label="t('set_adv')" @set="S.advPeek = false; set('advanced', $event)"></tf-sw><tf-sw :on="!!s.help_open" :label="t('set_help')" @set="set('help_open', $event)"></tf-sw></div></aside>
   <div v-if="sec" class="flex-1 min-w-0 w-full space-y-4" :data-section="sec">
     <button v-if="S.narrow" type="button" class="hb-btn hb-btn-sec" @click="go('settings', '')"><tf-ico n="chevron-right" class="rotate-180"></tf-ico>{{ t('tab_settings') }}</button>

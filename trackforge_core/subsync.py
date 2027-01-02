@@ -37,6 +37,7 @@ SPEED = 4.0                                  # … and every other one a little
 LEAST_LINES, LEAST_FIT = 4, 6.0              # a part has so many captions at least, and they fit so well together
 LOST, GONE = 0.5, 3.0                        # what it costs to leave a caption out, and that a whole scene is missing in the film
 SURE, MAYBE, WHOLE = 0.35, 0.20, 40.0        # a fit is verified: by how much a caption fits better than in the same subtitles from the end to the
+FEW = 10, 0.50                               # so few captions find a place in every film sometimes: under this number they have to fit better
 SHARE = 0.75                                 # beginning (on average, all together); share of the groups of captions that agree with their place
 GROUP = 12                                   # captions measured together afterwards
 PER_PART = 40                                # by the speech alone: with fewer captions per part a cut of a few seconds may have been missed
@@ -349,7 +350,7 @@ def fit(spans, ref, duration, speeds=SPEEDS, reach=REACH, check=None):
     end = spans[-1][1]
     chance = _Rater(sorted((end - b, end - a) for a, b in spans), ref, tempo, reach).path()[1]
     f.sure = (score - chance) / len(spans)
-    parts = _settled(rate, rows) if f.sure >= MAYBE else []
+    parts = _settled(rate, rows) if f.sure >= (MAYBE if len(spans) >= FEW[0] else FEW[1]) else []
     if not parts:
         return f
     lost = []
@@ -384,12 +385,14 @@ def _joined(parts):
 
 
 def _agreement(rate, parts, near):
-    """Share of the groups of captions whose own best offset within some seconds is the one they got."""
+    """Share of the groups of captions whose own best offset within some seconds is the one they got. Where no part has enough captions for a group (forced
+    captions of a film), every part is one."""
     good = total = 0
     w = int(6 * SEARCH)
+    few = all(p["last"] - p["first"] + 2 <= GROUP // 2 for p in parts)
     for p in parts:
         k = int(round(p["delay"] * SEARCH)) + rate.m
-        for i in range(p["first"], p["last"] + 2 - GROUP // 2, GROUP):
+        for i in [p["first"]] if few else range(p["first"], p["last"] + 2 - GROUP // 2, GROUP):
             a, b = max(0, k - w), min(rate.w, k + w + 1)
             v = rate.sum(range(i, min(p["last"] + 1, i + GROUP)), a, b)
             total += 1

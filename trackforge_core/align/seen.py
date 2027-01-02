@@ -39,6 +39,10 @@ POOR = 0.7                                   # a piece less alike than this (1 =
 GRID = 0.04                                  # s: step of a long search
 BEGIN = 10.0                                 # s: a first or a last part shorter than this has to be clear
 CLEAR = 8.0                                  # quality of a clear place (as in mapping)
+ALSO = 0.85                                  # the speed by the frame rates of both files wins when so much of the best agreement speaks for it
+LEAVE = 4.0                                  # times its uncertainty the speed has to be off before a usual one is left for it
+TURNS = 5                                    # how many times the speed is put right at most
+PAIR = 15.0, 60.0                            # s: places this far from each other say how the speed differs
 SAME_SCENE = 1.0                             # evidence of a second that is no chance: the pictures belong together even when they do not say when exactly
 WANDERS = 1.2                                # so many times better has a picture that wanders to explain the film
 STEP, JITTER = 40.0, 0.012                   # cost of one more part along the curve, and how exactly a place is known (s)
@@ -160,6 +164,8 @@ def find_speed(found, t, fps=None, step=None):
         for v in FREE:
             tried[float(v)] = _agree(some, t, float(v))
     best = max(tried, key=tried.get)
+    if wanted and tried[wanted[0]] >= ALSO * tried[best]:
+        best = wanted[0]                                 # 24 : 25 and 23.976 : 25 differ by a thousandth, a few pictures cannot tell them apart
     return best, [[float(v), round(s, 3), 0.0] for v, s in sorted(tried.items(), key=lambda x: -x[1])[:8]]
 
 
@@ -269,6 +275,10 @@ class Evidence:
         return out
 
 
+def _usual(tempo):
+    return min(abs(tempo / s - 1) for s in SPEEDS) < 1e-9
+
+
 def rough(ks, t, oks, d, u, ok_d, fps=None, step=None):
     """(tempo, parts [(from, to, offset in coarse values)], other offsets worth trying, [[tempo, share, 0]], evidence of one second of the film) from key
     pictures; parts are None when it is another film. ks, oks: one or more views of them."""
@@ -286,7 +296,7 @@ def rough(ks, t, oks, d, u, ok_d, fps=None, step=None):
         some = [(t[n] * COARSE, at * COARSE, search.NOISE + 20.0 * s) for (n, at, *_r), s, c in zip(found, share, count) if c >= 2]
         way = search.chain(some, tempo)
         s, sure = search.slope(way, tempo)
-        if not way or abs(s) < max(1e-6, 2 * sure) or abs(s) > 0.003:
+        if not way or abs(s) < max(1e-6, (LEAVE if _usual(tempo) else 2) * sure) or abs(s) > 0.003:
             break
         tempo *= 1 + s
     if not way:
@@ -438,6 +448,66 @@ def border(e, p, q, reach=8.0):
     return float(cuts[k]), float(cuts[near[0]]), float(cuts[near[-1]])
 
 
+def fits(e, parts, tempo, tries=1200):
+    """Evidence of all parts together when the dub has the speed `tempo`: every part at the delay that suits it best, and something off for every one that
+    does not go on with the delay of the one before it. parts: [(from, to, delay)] as they were found with the speed e.tempo."""
+    total, steps, before = 0.0, 0, None
+    for a, b, delay in parts:
+        n = np.arange(*np.searchsorted(e.t, (a, b)))
+        n = n[e.ok[n]]
+        if len(n) < 6:
+            continue
+        n = n[np.unique(np.linspace(0, len(n) - 1, tries).astype(int))]
+        mid = (a + b) / 2
+        d = delay + (mid - delay) * (1 - e.tempo / tempo)      # the middle of the part stays where it was in the dub
+        best = None
+        for x in np.arange(-0.24, 0.2401, 0.03):
+            r = e.like(n, (e.t[n] - d - x) * tempo)
+            much = float((np.where(r > -1, e.level[np.clip(np.digitize(r, e.edges) - 1, 0, len(e.level) - 1)], 0.0) * e.weight[n]).sum()) * max(1.0, (b - a) * WORTH / max(1e-9, float(e.weight[n].sum())))
+            if best is None or much > best[0]:
+                best = much, d + x
+        total, steps = total + best[0], steps + (before is not None and abs(best[1] - before) > 0.045)
+        before = best[1]
+    return total - ev.CHANGE * steps
+
+
+def usual_speed(e, parts):
+    """The usual speed the pictures of the whole film agree with, or the one that was found when they agree with it clearly better. The pictures of one scene say
+    where they are only to a few hundredths of a second, so the slope of a short part can be wrong by a thousandth – as much as two usual speeds differ."""
+    near = [s for s in SPEEDS if abs(s / e.tempo - 1) < 0.0025]
+    if not near:
+        return e.tempo
+    said = {s: fits(e, parts, s) for s in dict.fromkeys([*near, e.tempo])}
+    best = max(near, key=said.get)
+    return best if _usual(e.tempo) or said[best] >= said[e.tempo] - ev.CHANGE else e.tempo
+
+
+def lean(curves):
+    """How the offset changes along the parts because the speed is not exact: (s per second of the film, its uncertainty, on the safe side) from pairs of places that
+    are not far from each other – most of them have no step of the offset between them, so a step hidden in a part does not look like another speed.
+    curves: clear places [(s, offset, quality)] of every part."""
+    slope, long = [], 0.0
+    for c in curves:
+        if len(c) < 10:
+            continue
+        x, y = np.array([(p[0], p[1]) for p in c]).T
+        i, j = np.triu_indices(len(x), 1) if len(x) <= 400 else [v.ravel() for v in np.broadcast_arrays(np.arange(len(x) - 30)[:, None], np.arange(len(x) - 30)[:, None] + np.arange(5, 31))]
+        far = (x[j] - x[i] >= PAIR[0]) & (x[j] - x[i] <= PAIR[1])
+        slope.append((y[j] - y[i])[far] / (x[j] - x[i])[far])
+        long += float(x[-1] - x[0])
+    s = np.concatenate(slope) if slope else np.zeros(0)
+    if len(s) < 10:
+        return 0.0, 1.0
+    middle = float(np.median(s))
+    return middle, 1.85 * float(np.median(np.abs(s - middle))) / math.sqrt(max(1.0, long / 25.0))
+
+
+def _taken(tempo, sure):
+    """A usual speed when the measured one may be it: in a short film the pictures do not say it to a few millionths."""
+    near = min(SPEEDS, key=lambda s: abs(tempo / s - 1))
+    return near if abs(tempo / near - 1) <= 3 * sure else _snap(tempo, sure)
+
+
 def fine(e, rows, offsets=(), check=None):
     """(tempo, [Part], [Join]) from a rough map and about ten pictures a second. rows: [(from, to, offset)] in coarse values; offsets: others worth trying."""
     rows = ev.settle(e, ev.second_pass(e, {r[2] for r in rows} | set(offsets), outside=ev.CHANGE))
@@ -451,11 +521,14 @@ def fine(e, rows, offsets=(), check=None):
         rows = now
     rows = ends(e, rows)
     parts = [(a / COARSE, b / COARSE, -o / COARSE) for a, b, o in rows]
-    for turn in range(3):
-        out, num, den = [], 0.0, 0.0
+    new = usual_speed(e, parts)
+    parts, e.tempo = [(a, b, d + ((a + b) / 2 - d) * (1 - e.tempo / new)) for a, b, d in parts], new
+    for turn in range(TURNS + 1):
+        out, num, den, curves, left = [], 0.0, 0.0, [], []
         for a, b, delay in parts:
             c = curve(e, a, b, delay, ASIDE if not turn else 0.3)
             good = [x for x in c if x[2] >= CLEAR]
+            curves.append(good)
             lv = levels(good, STEP, JITTER, 0.01)
             for n, (i, off) in enumerate(lv):
                 u = a if n == 0 else (good[i - 1][0] + good[i][0]) / 2
@@ -467,6 +540,7 @@ def fine(e, rows, offsets=(), check=None):
                 if len(clear) >= 10:
                     x, y = np.array([v[0] for v in clear]), np.array([v[1] for v in clear])
                     num, den = num + float(((x - x.mean()) * (y - y.mean())).sum()), den + float(((x - x.mean()) ** 2).sum())
+                    left += (y - np.median(y)).tolist()
                 out.append(Part(u, v, delay + off, round(float(np.median([x[2] for x in own])), 1) if own else 0.0, len(clear), len(own), own))
         joined = []
         for p in out:
@@ -476,13 +550,20 @@ def fine(e, rows, offsets=(), check=None):
                 q.b, q.clear, q.points = p.b, q.clear + p.clear, q.points + p.points
             else:
                 joined.append(p)
-        wrong = -num / den if den else 0.0
+        slope, sure = lean(curves)
+        if abs(slope) > 2 * sure:                            # a leaning part was described by steps: they have to go first
+            wrong = -slope
+        elif den:                                            # two: the neighbours are from the same scene
+            wrong, sure = -num / den, 2 * max(JITTER, 1.5 * float(np.median(np.abs(left)))) / math.sqrt(den)
+        else:
+            wrong, sure = 0.0, 1.0
         if check:
             check()
         longest = max(p.b - p.a for p in joined)
-        if abs(wrong) * longest < 0.004 or min(abs(e.tempo / s - 1) for s in SPEEDS) < 1e-9 and abs(wrong) < 4e-5:
+        # the first turn looks three seconds around every place and seldom sees it clearly enough to say anything about the speed
+        if turn == TURNS or (abs(wrong) * longest < 0.004 or _usual(e.tempo) and abs(wrong) < max(4e-5, 3 * sure) if sure < 1.0 else turn):
             break
-        new = _snap(e.tempo * (1 + wrong), JITTER / math.sqrt(den))
+        new = _taken(e.tempo * (1 + wrong), sure) if sure < 1.0 else e.tempo
         parts = [(p.a, p.b, p.delay + ((p.a + p.b) / 2 - p.delay) * (1 - e.tempo / new)) for p in joined]
         e.tempo = new
     joins = []

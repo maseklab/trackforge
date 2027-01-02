@@ -252,4 +252,6 @@ def _inside(path, source):
     real = os.path.realpath(path)
     if DESKTOP:
         return real if any(_covers(r, real) for r in listed() if r["source"] == source) else None
-    return real if _under(real, os.path.realpath(SOURCES if source else MEDIA)) else None
+    base = os.path.realpath(SOURCES if source else MEDIA)
+    # the folder itself only when films lie right in it: otherwise it belongs to the container, and what is written there is lost with it
+    return real if _under(real, base) or _same(real, base) and any(f["self"] for f in folders(SOURCES if source else MEDIA)) else None

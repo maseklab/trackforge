@@ -432,7 +432,8 @@ def _pipe(ctx, cmd):
 
 
 class _Source:
-    """The dub in the time of the film without its delay, read forward only: take(a, n) = n samples from sample a."""
+    """The dub in the time of the film without its delay, read forward only: take(a, n) = n samples from sample a. ComposeError "order" when they were read long ago –
+    a map never goes back like that (parts.edited), and silence instead of the dub must not pass."""
 
     def __init__(self, out, channels):
         self.out, self.channels = out, channels
@@ -463,6 +464,8 @@ class _Source:
             i = min(n, -a)
         start = self.at - len(self.kept)             # what is still here
         if a + i < self.at:
+            if a + i < start and n > i:
+                raise ComposeError("order", f"{(a + i) / RATE:.2f} s")
             u = max(a + i, start)
             v = min(a + n, self.at)
             if v > u:

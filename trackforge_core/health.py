@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 
 from . import clean
 from .dts.model import BENIGN_STDERR
+from .mux import from_start
 from .probe import ffprobe_json, mkvmerge_info, probe_tracks
 
 QUICK, READ, DECODE = "quick", "read", "decode"
@@ -25,7 +26,11 @@ JOIN = 1.0                    # s; two missing pieces with less than this betwee
 START = 1.0                   # s; a few messages at the very beginning are usual (the sound or the picture was cut there)
 MAX_PLACES = 12
 TAIL = 64 * 1024              # bytes at the end that are looked at: a copy made by Windows has its full size at once and zeros where nothing was written yet
+BACK, STEP = 64 * 2 ** 20, 2 ** 20           # so much of these zeros is read back step by step to their beginning, in more of them it is searched for
 THIN = 0.5                    # s of sound missing somewhere in a track before it is said
+HEAD = 1.0                    # s: a film where nothing at all begins earlier lacks its beginning
+TAIL_GAP = 30.0               # s: an audio track that ends this much before the film is said …
+CREDITS = (720.0, 0.12)       # … and up to so many seconds and such a share of the film it is most likely only the closing titles
 NO_PACKETS = ("truehd", "mlp")    # over a thousand packets a second: only decoded, their times are not watched
 PICTURES = {"h264", "hevc", "av1", "libdav1d", "vc1", "mpeg2video", "mpeg1video", "mpeg4", "vp9", "vp8", "msmpeg4v3", "wmv3", "prores"}
 SAME_AS = {"dca": "dts", "mp3float": "mp3", "libdav1d": "av1"}         # decoder → codec
@@ -38,7 +43,8 @@ class Health:
     """problem: "" | missing, incomplete, duration, no_video, no_audio (the header) | unreadable, holes, ends_early (read). short, size: bytes that are missing at the end and
     bytes the whole file should have. thin: [{"idx", "lang", "codec", "s"}] audio tracks with s seconds less of sound than their length, by the header (where, only reading
     says). holes: [{"a", "b"}] seconds of the film that are missing; track_holes: the same in one audio track; errors: [{"what": sound | picture | file, "codec", "idx",
-    "t", "to", "n"}], n messages between the times t and to. more_errors: places that did not fit into the list."""
+    "t", "to", "n"}], n messages between the times t and to. more_errors: places that did not fit into the list. early: [{"idx", "lang", "codec", "a", "s"}] tracks that end
+    at a, s seconds before the film, without being said as a fault (the closing titles); when more is missing, it is in track_holes with "end"."""
     how: str = QUICK
     problem: str = ""
     detail: str = ""
@@ -50,6 +56,7 @@ class Health:
     short: int = 0
     size: int = 0
     late: list = field(default_factory=list)
+    early: list = field(default_factory=list)
     thin: list = field(default_factory=list)
     holes: list = field(default_factory=list)
     track_holes: list = field(default_factory=list)
@@ -73,13 +80,28 @@ def _number(b, i):
     return (None if v == (1 << (7 * n)) - 1 else v), n
 
 
+def _filling(fh, last, end):
+    """Is the byte at `last` the last one of the head of a Void that reaches right to `end`? A program that took a picture or tags out of the end of a film may leave such
+    a filling of zeros in their place."""
+    at = max(0, last - 8)
+    fh.seek(at)
+    b = fh.read(24)
+    for i in range(last - at + 1):
+        if b[i] == 0xEC and b[i + 1:i + 2].strip(b"\0"):
+            size, n = _number(b, i + 1)
+            head = at + i + 1 + n
+            if size is not None and last < head and head + size == end:
+                return True
+    return False
+
+
 def missing_end(path):
     """(bytes missing at the end, bytes the file should have): an MKV says at its beginning how long it is. (0, 0) = whole, or it does not say. What Windows copies has
     its full size from the beginning, then zeros are at the end."""
     have = os.path.getsize(path)
     with open(path, "rb") as fh:
         b = fh.read(4096)
-        if b[:4] != b"\x1a\x45\xdf\xa3":
+        if b[:4] != b"\x1a\x45\xdf\xa3" or len(b) < 64:
             return 0, 0
         size, n = _number(b, 4)
         i = 4 + n + (size or 0)
@@ -92,38 +114,60 @@ def missing_end(path):
         if have < whole:
             return whole - have, whole
 
-        def empty(at):
-            fh.seek(at)
-            x = fh.read(TAIL)
-            return not x.strip(b"\0")
-        if have < 2 * TAIL or not empty(have - TAIL):
+        def last(a, to):
+            """Place of the last byte between a and `to` that is not zero, None = only zeros."""
+            fh.seek(a)
+            k = len(fh.read(to - a).rstrip(b"\0"))
+            return a + k - 1 if k else None
+        if whole < 2 * TAIL or last(whole - TAIL, whole) is not None:
             return 0, whole
-        good, bad = 0, have - TAIL                         # the zeros begin between them
-        while bad - good > TAIL:
-            mid = (good + bad) // 2
-            good, bad = (good, mid) if empty(mid) else (mid, bad)
-        return have - bad, whole
+        z, to = None, whole - TAIL
+        while z is None and to > max(0, whole - BACK):
+            z, to = last(max(0, to - STEP), to), max(0, to - STEP)
+        if z is None:                                      # much is missing: the zeros begin between these two
+            good, bad = 0, to
+            while bad - good > TAIL:
+                mid = (good + bad) // 2
+                good, bad = (good, mid) if last(mid, mid + TAIL) is None else (mid, bad)
+            z = last(good, bad)
+        return (0 if _filling(fh, z, whole) else whole - z - 1), whole
 
 
-def _thin(ctx, path, tracks):
-    """Tracks with less sound than their length, by what mkvmerge (or MakeMKV) counted when it wrote this very file."""
+def _early(r, tracks, ends, film):
+    """Audio tracks that end long before the film does. ends: {index: s}. A commentary often does."""
+    for a in tracks:
+        end = ends.get(a["idx"])
+        if end is None or film - end < TAIL_GAP or a.get("is_comm"):
+            continue
+        x = {"idx": a["idx"], "lang": a["lang_raw"], "codec": a["codec"], "a": round(end, 2)}
+        if film - end <= min(CREDITS[0], CREDITS[1] * film):
+            r.early.append({**x, "s": round(film - end, 2)})
+        else:
+            r.track_holes.append({**x, "b": round(film, 2), "end": True})
+
+
+def _thin(ctx, path, tracks, r):
+    """Tracks with less sound than their length, by what mkvmerge (or MakeMKV) counted when it wrote this very file. Those that end early go into r."""
     info = mkvmerge_info(ctx, path)
     written = re.sub(r"[TZ]", " ", ((info.get("container") or {}).get("properties") or {}).get("date_utc") or "").strip()
     frame = {t.get("id"): (t.get("properties") or {}).get("default_duration") for t in info.get("tracks") or []}
     # the counts from FFprobe: mkvmerge names them only in its newer versions. "DURATION-eng" is the same as "DURATION"
     counted = {s.get("index"): {k.lower().split("-")[0]: v for k, v in (s.get("tags") or {}).items()} for s in ffprobe_json(ctx, path).get("streams") or []}
-    out = []
+    out, ends, late = [], {}, {x["idx"]: x["ms"] / 1000 for x in r.late}
     for a in tracks:
         t, d = counted.get(a["idx"]) or {}, frame.get(a["mkv_id"])
         if not written or t.get("_statistics_writing_date_utc") != written or not d:
             continue
         try:
             h, m, s = t["duration"].split(":")
-            left = int(h) * 3600 + int(m) * 60 + float(s) - int(t["number_of_frames"]) * d / 1e9
+            long = int(h) * 3600 + int(m) * 60 + float(s)
+            left = long - int(t["number_of_frames"]) * d / 1e9
         except (KeyError, ValueError):
             continue
+        ends[a["idx"]] = long + late.get(a["idx"], 0.0)
         if left >= THIN:
             out.append({"idx": a["idx"], "lang": a["lang_raw"], "codec": a["codec"], "s": round(left, 2)})
+    _early(r, tracks, ends, r.duration or 0.0)
     return out
 
 
@@ -145,14 +189,16 @@ class _Times:
         p = ln.split(",", 4)
         i = int(p[0])
         kind, _ = self.watch[i]
+        if p[1].strip() == "N/A" or p[3].strip() == "N/A":
+            return                                         # a packet nobody knows the time of says nothing about time
         tb = self.tb.get(i, 0.001)
         t, d = int(p[1]) * tb, int(p[3]) * tb              # the order of decoding: pictures are not stored in the order of time
         if kind == "audio":                                # some FLAC has packets over a second: then all of them are like that
             d = min(d, max(LONGEST, 1.5 * self.usual.setdefault(i, d if d < 2 else 0.0)))
         e = self.end.get(i)
         self.n[i] = self.n.get(i, 0) + 1
-        if e is not None and t - e > GAP:
-            self.gaps[i].append((e, t))
+        if t - (e or 0.0) > (HEAD if e is None else GAP):
+            self.gaps[i].append((e or 0.0, t))
         self.end[i] = max(e or 0.0, t + d)
         self.now = max(self.now, t)
 
@@ -170,8 +216,8 @@ class _Times:
                 else:
                     whole.append(h)
         for i in snd:
-            for x, y in self.gaps[i]:
-                if y - x >= TRACK_GAP and not any(min(y, h["b"]) - max(x, h["a"]) > 0 for h in whole):
+            for x, y in self.gaps[i]:                      # a track that only begins late is said elsewhere (Health.late)
+                if x > 0 and y - x >= TRACK_GAP and not any(min(y, h["b"]) - max(x, h["a"]) > 0 for h in whole):
                     alone.append({"idx": self.watch[i][1], "a": round(x, 2), "b": round(y, 2)})
         return whole, alone
 
@@ -225,7 +271,7 @@ def _read(ctx, path, r, tracks, picture):
         if kind in ("video", "audio") and s.get("codec_name") not in NO_PACKETS:
             watch[len(watch)] = (kind, s["index"])
             maps += ["-map", f"0:{s['index']}"]
-    cmd = [ctx.tools.ffmpeg, "-v", "repeat+error", "-nostdin", "-err_detect", "crccheck", "-copyts", "-i", path] + maps + ["-c", "copy", "-max_interleave_delta", "500000", "-f", "framecrc", "pipe:1"]
+    cmd = [ctx.tools.ffmpeg, "-v", "repeat+error", "-nostdin", "-err_detect", "crccheck", *from_start(path), "-i", path] + maps + ["-c", "copy", "-max_interleave_delta", "500000", "-f", "framecrc", "pipe:1"]
     for s in streams:
         if s.get("codec_type") == "audio" or picture and s.get("codec_type") == "video":
             cmd += ["-map", f"0:{s['index']}", "-f", "null", "-"]
@@ -245,6 +291,7 @@ def _read(ctx, path, r, tracks, picture):
     rc = ctx.run_pipes(cmd, packet, message)
     whole, r.track_holes = times.holes()
     r.holes, r.ends = whole, round(max(times.end.values(), default=0.0), 2)
+    _early(r, tracks, {times.watch[i][1]: e for i, e in times.end.items()}, r.ends)
     by = {a["idx"]: a for a in tracks}
     for h in r.track_holes:
         h.update(lang=by.get(h["idx"], {}).get("lang_raw", ""), codec=by.get(h["idx"], {}).get("codec", ""))
@@ -272,7 +319,7 @@ def examine(ctx, path, how=QUICK):
         r.problem = "incomplete"
     if how == QUICK or c.problem == "duration":
         if not c.problem:
-            r.thin = _thin(ctx, path, probe_tracks(ctx, path, estimate=False)["audio"])
+            r.thin = _thin(ctx, path, probe_tracks(ctx, path, estimate=False)["audio"], r)
         return r
     first = r.problem, r.detail
     r.problem = r.detail = ""

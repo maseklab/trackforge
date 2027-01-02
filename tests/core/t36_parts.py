@@ -4,10 +4,12 @@ missing filled with the original, subtitles and chapters moved along, captions f
 A frames and pieces (no files)     B another cut, without encoding     C 25 pictures a second, the pitch     D an end that is missing
 E another film      F a map changed by a person     G a film that does not fit is never given out
 """
+import io
 import json
 import os
 import shutil
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -36,6 +38,18 @@ def units(c):
     h = compose.header(data)
     c.check("A4 the header of an AC-3 frame: 192 kbit/s = 768 bytes, 48 kHz", h and (h["codec"], h["size"], h["rate"]) == ("ac3", 768, 48000), str(h))
     c.check("A5 something else is no frame", compose.header(b"RIFF" + bytes(20)) is None and compose.split(b"\x00" * 50) == [])
+    x = np.arange(1, 4 * compose.RATE + 1, dtype=np.float32)
+    src = compose._Source(io.BytesIO(x.tobytes()), 1)
+    first = src.take(-5, 15)[:, 0]
+    got = [src.take(a, 100)[:, 0] for a in (1000, 1050, 100000, 99900)]
+    c.check("A6 the dub read forward, the last second once more, silence before its beginning", first.tolist() == [0] * 5 + x[:10].tolist()
+            and all((y == x[a:a + 100]).all() for a, y in zip((1000, 1050, 100000, 99900), got)))
+    try:
+        src.take(2000, 100)
+        why = ""
+    except compose.ComposeError as e:
+        why = e.code
+    c.check("A7 what was read long ago is an error, not silence", why == "order", why)
 
 
 def packets(ctx, path, idx, tmp):
@@ -201,19 +215,30 @@ def main():
     # ------------------------------------------------------------------------- G nothing wrong leaves
     real = assemble.compose.track
 
-    def late(*x, **k):
-        r = real(*x, **k)
-        r.delay_ms += 150
-        return r
-    assemble.compose.track = late
+    said = []
+    for ms in (150, -3_600_000):                                                       # the second one is so far away that nothing of it is left in the film
+        def late(*x, **k):
+            r = real(*x, **k)
+            r.delay_ms += ms                                                           # noqa: B023
+            return r
+        assemble.compose.track = late
+        try:
+            film("wrong", pair, s, subtitles=False)
+            said.append("")
+        except mux.MuxError as err:
+            said.append(err.code)
+        finally:
+            assemble.compose.track = real
+    anchor = assemble.measure_anchor
+    assemble.measure_anchor = lambda *x, **k: SimpleNamespace(counted=False, offset=None)
     try:
-        out, _r = film("wrong", pair, s, subtitles=False)
-        said = ""
+        film("wrong", pair, s, subtitles=False)
+        said.append("")
     except mux.MuxError as err:
-        said = err.code
+        said.append(err.code)
     finally:
-        assemble.compose.track = real
-    c.check("G a film whose dub is not where it should be is an error", said == "sync_check", said)
+        assemble.measure_anchor = anchor
+    c.check("G a film whose dub is not where it should be is an error, and so is one where it is empty or cannot be heard", said == ["sync_check", "empty_track", "dub_silent"], said)
     c.check("G the sources are as they were", not [f for f in os.listdir(d) if f.endswith(".part")])
     return c.done()
 

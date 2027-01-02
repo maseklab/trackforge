@@ -5,7 +5,7 @@ import uuid
 import numpy as np
 
 from ..measure import SR_MEASURE, stream_info
-from ..mux import TIMELINE_FILTER
+from ..mux import TIMELINE_FILTER, from_start
 from ..probe import get_duration
 from .ear import listen
 
@@ -21,7 +21,7 @@ def hear(ctx, tracks, tmp, keep=False):
     for k, (path, items) in enumerate(by_path.items()):
         if os.path.exists(seen):
             os.remove(seen)
-        cmd = [ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", seen, "-copyts", "-i", path]
+        cmd = [ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", seen, *from_start(path), "-i", path]
         for n in items:
             cmd += ["-map", f"0:{tracks[n].idx}", "-af", TIMELINE_FILTER, "-ar", str(SR_MEASURE), "-c:a", "pcm_s16le", "-f", "s16le", names[n]]
         with ctx.span(0.8 * k / len(by_path), 0.8 * (k + 1) / len(by_path)):

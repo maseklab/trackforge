@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from . import captions, clean, roles, subs, tags
 from .context import ToolError
-from .mux import Flags, Item
+from .mux import Flags, Item, MuxError
 from .probe import ffprobe_json, normalize_lang, safe_float, score_audio_track, sort_audio_tracks
 
 GOOD, DUB, EXTERNAL = 0, 1, 2
@@ -22,6 +22,10 @@ EXT_AUDIO = (".ac3", ".eac3", ".ec3", ".dts", ".dtshd", ".thd", ".truehd", ".fla
 FLAGS = ("name", "default", "forced", "comment", "vi", "hi")
 LANG_CODES = {"cs", "cz", "cze", "ces", "sk", "slo", "slk", "en", "eng", "de", "ger", "deu", "fr", "fre", "fra", "es", "spa", "it", "ita", "ru", "rus",
               "pl", "pol", "hu", "hun", "ja", "jpn"}
+NO_WORDS = {"cze", "ces", "eng", "slk", "deu", "fra", "fre", "jpn"}        # codes no title has for a word
+# what follows the language in names of separate files
+NAME_MARKS = {"forced", "vynucene", "full", "plne", "sdh", "cc", "hi", "default", "normal", "signs", "songs", "dab", "dabing", "dub", "dubbed", "dubbing", "sub", "subs", "tit", "titulky", "audio", "zvuk",
+              "stopa", "track", "ac3", "eac3", "ec3", "dts", "hd", "ma", "aac", "flac", "mp3", "truehd", "atmos", "stereo", "mono", "fixed", "opraveno", "sync", "synced"}
 
 
 @dataclass
@@ -203,13 +207,18 @@ def apply_roles(entries, found):
 # Separate files
 # ---------------------------------------------------------------------------------------------------
 def guess_language(name):
-    """Film.cze.srt, Film.cs.forced.srt, Film [Czech].ass … ("und" = the name does not say)."""
-    words = [x for x in re.split(r"[._\-\s\[\]()]+", os.path.splitext(os.path.basename(name))[0].lower()) if x]
-    for w in reversed(words):
-        lang = normalize_lang(w) if len(w) >= 2 else "und"
-        if lang != "und" and (len(w) > 3 or w in LANG_CODES):
-            return lang
-    return "und"
+    """Film.cze.srt, Film.cs.forced.srt, Film [Czech].ass … ("und" = the name does not say). A word counts behind the title, which ends with the year, the episode or the
+    first technical word, and at the end of the name: The.IT.Crowd is not in Italian and The.English.Patient says nothing about its subtitles."""
+    from .names import TAGS
+    words = [x for x in re.split(r"[._\-\s\[\]()]+", plain(os.path.splitext(os.path.basename(name))[0])) if x]
+
+    def lang(w):
+        return normalize_lang(w) if w in LANG_CODES or len(w) > 3 else "und"
+    title = next((n for n, w in enumerate(words) if n and (re.fullmatch(r"(?:19|20)\d\d|s\d{1,2}(?:e\d{1,3})*|\d{1,2}x\d{1,3}", w) or TAGS.match(w))), len(words))
+    if title == len(words):                          # nothing says where the title ends: only the words at the end of the name
+        while title and (words[title - 1] in NAME_MARKS or words[title - 1].isdigit() or lang(words[title - 1]) != "und"):
+            title -= 1
+    return next((lang(w) for n, w in reversed(list(enumerate(words))) if lang(w) != "und" and (n >= title or n and w in NO_WORDS)), "und")
 
 
 def plain(text):
@@ -265,8 +274,8 @@ def take_forced(ctx, path, track, tmp, name):
 
 def items(ctx, entries, good, dub, tmp, duration=0.0, ads=False):
     """mux.Item of every included entry, audio first. duration: of the film (s), for separate subtitles that are moved; ads: without the
-    adverts of the pages they come from. Returns (items, left out [key]): a separate file that is gone or captions that cannot be taken
-    out are reported, never silently missing."""
+    adverts of the pages they come from. Returns (items, left out [key]): forced captions that cannot be taken out of their track are
+    reported. A separate file that is gone or has nothing in it is an error, the film would be made without what the user chose."""
     out, left, by_key = [], [], {e["key"]: e for e in entries}
     for kind in ("audio", "subs"):
         for n, e in enumerate(x for x in entries if x["kind"] == kind and x["include"]):
@@ -274,6 +283,8 @@ def items(ctx, entries, good, dub, tmp, duration=0.0, ads=False):
             if e.get("virtual"):
                 base = by_key.get(e["virtual"]["of"])
                 ext = (base or {}).get("external")
+                if ext and not os.path.exists(ext["path"]):
+                    raise MuxError("file_gone", ext["path"])
                 if base is not None:
                     try:
                         path = take_forced(ctx, ext["path"] if ext else dub if e["src"] == DUB else good, base["t"], tmp, f"{e['src']}_{n}")
@@ -286,13 +297,14 @@ def items(ctx, entries, good, dub, tmp, duration=0.0, ads=False):
             elif e.get("external"):
                 path, delay = e["external"]["path"], int(e["external"].get("delay_ms") or 0)
                 if not os.path.exists(path):
-                    left.append(e["key"])
-                    continue
+                    raise MuxError("file_gone", path)
                 if kind == "subs" and captions.needs_copy(path, e["external"].get("fit"), ads):
-                    path = captions.write(path, e["external"].get("fit"), duration or float("inf"), os.path.join(tmp, f"own_{n}"), ads)[0]
+                    try:
+                        path = captions.write(path, e["external"].get("fit"), duration or float("inf"), os.path.join(tmp, f"own_{n}"), ads)[0]
+                    except ValueError:
+                        raise MuxError("file_changed", path) from None
                     if not path:
-                        left.append(e["key"])
-                        continue
+                        raise MuxError("file_empty", e["external"]["path"])
             out.append(Item(e["src"], kind, e["t"], Flags(default=bool(e["default"]), forced=bool(e["forced"]), comment=bool(e["comment"]), vi=bool(e["vi"]),
                                                           hi=bool(e["hi"]), name=e["name"] or ""), path, delay))
     return out, left

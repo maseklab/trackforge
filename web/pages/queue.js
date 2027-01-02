@@ -2,7 +2,7 @@
 (() => {
   const { t, tn, api, toast } = TF;
   const keep = Vue.reactive({ state: 'all', q: '', searching: false, sel: [] });
-  const ST = { RUNNING: ['is-run', 'st_running'], WAITING: ['is-wait', 'st_waiting'], PAUSED: ['is-hold', 'st_paused'], ERROR: ['is-err', 'st_failed'], CANCELLED: ['', 'st_cancelled'] };
+  const ST = { RUNNING: ['is-run', 'st_running'], DUB: ['is-run', 'st_making'], WAITING: ['is-wait', 'st_waiting'], PAUSED: ['is-hold', 'st_paused'], ERROR: ['is-err', 'st_failed'], CANCELLED: ['', 'st_cancelled'] };
   const FILTER = { all: () => true, run: j => j.status === 'RUNNING', wait: j => j.status === 'WAITING', hold: j => j.status === 'PAUSED', err: j => j.status === 'ERROR', cancel: j => j.status === 'CANCELLED' };
 
   TF.pages.queue = {
@@ -62,7 +62,7 @@
         const d = j.paused ? 0 : (this.now - this.at) / 1000, per = j.elapsed > 5 ? j.progress / j.elapsed : 0;
         return { p: Math.min(99.9, (j.progress || 0) + per * d), el: (j.elapsed || 0) + d, eta: Math.max(0, (j.eta || 0) - d) };
       },
-      stOf(j) { return j.paused ? ['is-hold', 'st_frozen'] : ST[j.status]; },
+      stOf(j) { return j.paused ? ['is-hold', 'st_frozen'] : ST[j.status === 'RUNNING' && j.kind === 'dub' ? 'DUB' : j.status]; },
       note(j) {
         if (j.paused && j.aside) return { c: 'text-warn-text', t: t('q_aside') };
         if (j.status === 'WAITING' && j.info) return { c: 'text-mute', t: t('info_' + j.info) + (j.reason ? ` (${j.reason})` : '') };

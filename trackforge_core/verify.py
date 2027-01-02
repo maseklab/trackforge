@@ -39,7 +39,7 @@ class Rule:
     min_quality: float = None
     max_median: float = None
     max_jump: float = None
-    warn_jump: float = 0.06
+    warn_jump: float = 0.045
     max_drift: float = None
     min_thirds: int = 1
     long_window: float = None
@@ -58,10 +58,10 @@ class Rule:
 # The reference pair (the sync is measured on it) and the added track (checked after the sync was found; the sync is
 # already known then, so 3 clear places that agree are enough – a mono sitcom in another language has few of them)
 RULE_ANCHORS = Rule(name="anchors", window=20.0, points=0, span=(0.03, 0.97), tol=0.04, min_points=5, min_share=0.75,
-                    min_quality=ANCHOR_MIN_PSR, max_median=0.5, max_jump=0.15, max_drift=0.04, min_thirds=3,
+                    min_quality=ANCHOR_MIN_PSR, max_median=0.5, max_jump=0.12, max_drift=0.04, min_thirds=3,
                     long_window=60.0, common=300.0)
 RULE_ADDED = Rule(name="anchors_added", window=20.0, points=0, span=(0.03, 0.97), tol=0.04, min_points=3, min_share=0.75,
-                  min_quality=ANCHOR_MIN_PSR, max_median=0.08, max_jump=0.15, max_drift=0.04, min_thirds=2,
+                  min_quality=ANCHOR_MIN_PSR, max_median=0.08, max_jump=0.12, max_drift=0.04, min_thirds=2,
                   long_window=60.0)
 RULE_LEGACY = Rule()
 SPARSE = 0.5                   # share of the places that say the same: with less it is worth asking the whole film
@@ -164,43 +164,55 @@ def sparse(check):
 
 
 def find_jumps(anchors, rule):
-    """The jump in the residuals of anchors ordered by time: the split into two parts (at least 2 anchors each) that
-    the medians of the parts explain best (the smallest sum of distances from them). consistent = each part agrees
-    within the tolerance (then it is a real jump, not scattered places). Returns a list with one jump (warn_jump and
-    more) or an empty list."""
+    """Where the offset changes in steps, by the residuals of anchors ordered by time: one step (two parts), or two steps around a stretch of the film that
+    lies elsewhere than what is before and after it. Every part has at least 2 anchors and the medians of the parts explain the places best (the smallest
+    sum of distances from them) – better than a straight line, otherwise it is a drift. consistent = each part agrees within the tolerance (then it is a
+    real jump, not scattered places). Returns the steps of warn_jump and more, or an empty list."""
     pts = sorted(anchors, key=lambda pt: pt.t_good)
     if len(pts) < 4:
         return []
-    offs = np.array([pt.offset for pt in pts])
-    best = None
-    for k in range(2, len(pts) - 1):
-        before, after = float(np.median(offs[:k])), float(np.median(offs[k:]))
-        cost = float(np.sum(np.abs(offs[:k] - before)) + np.sum(np.abs(offs[k:] - after)))
-        if best is None or cost < best[0] - 1e-12:
-            best = (cost, k, before, after)
-    _cost, k, before, after = best
-    d = after - before
-    if abs(d) < rule.warn_jump:
-        return []
-    tol = rule.tol if rule.tol is not None else 0.04
-    share = float(np.mean(np.concatenate([np.abs(offs[:k] - before), np.abs(offs[k:] - after)]) <= tol))
-    # place of the jump: between the centres of the two windows around it
-    t_mid = (pts[k - 1].t_good + pts[k].t_good + (pts[k - 1].window + pts[k].window) / 2.0) / 2.0
-    scale = pts[k].t_good / pts[k].pct if pts[k].pct > 0 else 0.0
-    return [{"pct": round(t_mid / scale, 4) if scale else round(pts[k].pct, 4), "t": round(t_mid, 1),
-             "before": round(before, 4), "after": round(after, 4), "size": round(d, 4),
-             "n_before": k, "n_after": len(pts) - k, "consistent": share >= rule.min_share}]
+    offs, tol = np.array([pt.offset for pt in pts]), rule.tol if rule.tol is not None else 0.04
+
+    def far(v):
+        return np.abs(v - np.median(v))
+    best = min(((float(far(offs[:k]).sum() + far(offs[k:]).sum()), (k,)) for k in range(2, len(pts) - 1)), key=lambda x: x[0])
+    if len(pts) >= 7:                                # a stretch in the middle, and at least as much around it
+        for i in range(1, len(pts) - 2):
+            for k in range(i + 2, min(len(pts), i + len(pts) // 2 + 1)):
+                inside, around = offs[i:k], np.concatenate([offs[:i], offs[k:]])
+                cost = float(far(inside).sum() + far(around).sum())
+                if cost < 0.6 * best[0] - 1e-9 and (k - i > 2 or far(inside).max() <= tol / 4) and abs(np.median(inside) - np.median(around)) >= (2 * tol if k - i < 4 else rule.warn_jump):
+                    best = cost, (i, k)
+    cuts = best[1]
+    if len(cuts) == 1:
+        t = np.array([pt.t_good for pt in pts])
+        if float(far(offs - np.polyval(np.polyfit(t, offs, 1), t)).sum()) < best[0]:
+            return []                                # it drifts
+    around = np.concatenate([offs[:cuts[0]], offs[cuts[-1]:]]) if len(cuts) == 2 else None
+    parts = [offs[:cuts[0]], offs[cuts[0]:]] if around is None else [around, offs[cuts[0]:cuts[1]], around]
+    share = float(np.mean(np.concatenate([far(v) for v in parts[:2]]) <= tol))
+    out = []
+    for k, before, after in zip(cuts, parts, parts[1:]):
+        before, after = float(np.median(before)), float(np.median(after))
+        if abs(after - before) < rule.warn_jump:
+            continue
+        # place of the jump: between the centres of the two windows around it
+        t_mid = (pts[k - 1].t_good + pts[k].t_good + (pts[k - 1].window + pts[k].window) / 2.0) / 2.0
+        scale = pts[k].t_good / pts[k].pct if pts[k].pct > 0 else 0.0
+        out.append({"pct": round(t_mid / scale, 4) if scale else round(pts[k].pct, 4), "t": round(t_mid, 1),
+                    "before": round(before, 4), "after": round(after, 4), "size": round(after - before, 4),
+                    "n_before": k, "n_after": len(pts) - k, "consistent": share >= rule.min_share})
+    return out
 
 
 def find_drift(anchors, jumps, tol):
     """Change of the residuals along the film by a straight line, within the parts between jumps (a wrong tempo gives
-    a slope, a jump does not). Only anchors that agree with the median of their part count.
+    a slope, a jump does not). Only anchors that agree with the median of their part count. A step too small to be reported
+    is no slope either, it changes the offset by its own size.
     Returns the largest change in seconds over the time of its part (0.0 = flat)."""
     pts = sorted(anchors, key=lambda pt: pt.t_good)
-    parts = [pts]
-    if jumps and jumps[0].get("consistent"):
-        k = jumps[0]["n_before"]
-        parts = [pts[:k], pts[k:]]
+    cuts = [0] + [j["n_before"] for j in jumps if j.get("consistent")] + [len(pts)]
+    parts = [pts[i:k] for i, k in zip(cuts, cuts[1:])]
     worst = 0.0
     for part in parts:
         if len(part) < 4:
@@ -214,8 +226,14 @@ def find_drift(anchors, jumps, tol):
         y = np.array([pt.offset for pt in sel])
         if float(np.ptp(t)) <= 0:
             continue
-        slope = float(np.polyfit(t, y, 1)[0])
-        worst = max(worst, abs(slope) * float(np.ptp(t)))
+        line = np.polyfit(t, y, 1)
+        change, left = abs(float(line[0])) * float(np.ptp(t)), float(np.sum((y - np.polyval(line, t)) ** 2))
+        for k in range(3, len(y) - 2):
+            a, b = y[:k], y[k:]
+            cost = float(np.sum((a - a.mean()) ** 2) + np.sum((b - b.mean()) ** 2))
+            if cost < 0.5 * left:
+                change, left = abs(float(b.mean() - a.mean())), 2 * cost
+        worst = max(worst, change)
     return worst
 
 
@@ -282,7 +300,7 @@ def _evaluate_anchors(check, points, tol, win):
     med_all = float(np.median([pt.offset for pt in anchors])) if anchors else None
     ok_pts = [pt for pt in anchors if abs(pt.offset - med_all) <= tol] if anchors else []
     median = float(np.median([pt.offset for pt in ok_pts])) if ok_pts else None
-    thirds = len({min(2, int(pt.pct * 3)) for pt in anchors})
+    thirds = len({min(2, int(pt.pct * 3)) for pt in ok_pts})
     different, need = apart(ok_pts), needed(rule, points)
     jumps = find_jumps(anchors, rule)
     drift = find_drift(anchors, jumps, tol) if len(anchors) >= 4 else 0.0

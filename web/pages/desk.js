@@ -34,7 +34,7 @@
 
   // connected folders; in the Windows application they can be added and removed here
   TF.parts['tf-folders'] = {
-    props: { short: { default: false } },
+    props: { short: { type: Boolean, default: false } },
     data: () => ({ busy: false, typed: '', kind: false }),
     computed: {
       rows() { const s = this.S.storage, all = [...(s.folders || []).map(f => ({ ...f, source: false })), ...(s.sources || []).map(f => ({ ...f, source: true }))]; return all; },
@@ -52,7 +52,7 @@
         <template v-if="!short"><div class="hb-bar !h-1.5"><i :class="used(f) > 97 ? 'is-held' : 'is-check'" :style="{ width: used(f) + '%' }"></i></div></template><div class="text-[11px] text-faint font-mono break-all">{{ f.path }}</div></div>
       <template v-if="desk"><div class="flex gap-2 flex-wrap"><button type="button" class="hb-btn hb-btn-pri" :disabled="busy" @click="add(false)" data-desk-add><tf-ico n="folder"></tf-ico>{{ t('desk_add_lib') }}</button><button type="button" class="hb-btn hb-btn-sec" :disabled="busy" @click="add(true)" data-desk-add-source><tf-ico n="download"></tf-ico>{{ t('desk_add_src') }}</button></div>
         <p v-if="busy" class="text-xs text-accent-text hb-pulse">{{ t('desk_picking') }}</p><p class="hb-help">{{ t('desk_folders_h') }}</p>
-        <form v-if="!short" class="flex gap-2 flex-wrap items-center" @submit.prevent="type"><input v-model.trim="typed" class="hb-field flex-1 min-w-[14rem] font-mono text-xs" placeholder="\\\\NAS\\films" :aria-label="t('desk_typed')"><label class="flex items-center gap-1.5 text-xs text-soft"><input type="checkbox" class="hb-check" v-model="kind">{{ t('fold_source') }}</label><button type="submit" class="hb-btn hb-btn-sec" :disabled="!typed">{{ t('desk_add') }}</button></form></template>
+        <form v-if="!short" class="flex gap-2 flex-wrap items-center" @submit.prevent="type"><input v-model.trim="typed" class="hb-field flex-1 min-w-[14rem] font-mono text-xs" :placeholder="t('desk_path_eg')" :aria-label="t('desk_typed')"><label class="flex items-center gap-1.5 text-xs text-soft"><input type="checkbox" class="hb-check" v-model="kind">{{ t('fold_source') }}</label><button type="submit" class="hb-btn hb-btn-sec" :disabled="!typed">{{ t('desk_add') }}</button></form></template>
       <div v-if="S.storage.known && !rows.length" class="hb-well !border-warn p-3 text-xs text-warn-text">{{ t(desk ? 'desk_no_folders' : 'no_folders_text') }}</div></div>`,
   };
 
@@ -103,7 +103,7 @@
       <div class="hb-card hb-grp"><div class="hb-grp-h"><tf-ico n="sliders"></tf-ico>{{ t('desk_run') }}</div><tf-sw :on="!!d.autostart" :label="t('desk_auto')" k="desk_auto_h" @set="set({ autostart: $event })"></tf-sw>
         <tf-sw :on="!!d.explorer" :label="t('desk_explorer')" k="desk_explorer_h" @set="set({ explorer: $event })"></tf-sw>
         <div class="hb-row"><div class="text-sm font-bold text-ink">{{ t('desk_window') }}</div><div class="hb-seg"><button v-for="x in ['app', 'browser']" :key="x" type="button" :class="d.window === x ? 'is-on' : ''" @click="set({ window: x })">{{ t('desk_window_' + x) }}</button></div></div>
-        <tf-sw :on="!!d.lan" :label="t('desk_lan')" k="desk_lan_h" @set="set({ lan: $event })"></tf-sw>
+        <tf-sw :on="!!d.lan" :label="t('desk_lan')" k="desk_lan_h" @set="set({ lan: $event })"></tf-sw><div v-if="d.address" class="text-xs text-soft" data-desk-address>{{ t('desk_lan_at') }} <b class="font-mono text-ink select-all">{{ d.address }}</b></div>
         <div class="hb-row"><label class="text-sm font-bold text-ink" for="desk-port">{{ t('desk_port') }}</label><input id="desk-port" type="number" min="1024" max="65535" class="hb-field w-28 font-mono text-right" :value="d.port" @change="port"></div><p v-if="d.real_port && d.port !== d.real_port && !restart" class="text-xs text-warn-text">{{ t('desk_port_taken', d.port, d.real_port) }}</p>
         <div v-if="restart" class="hb-well !border-warn p-3 flex items-center gap-3 flex-wrap text-xs text-warn-text"><span class="flex-1 min-w-[12rem]">{{ t('desk_restart') }}</span><button type="button" class="hb-btn hb-btn-sec" @click="act('restart')">{{ t('desk_restart_now') }}</button></div></div>
       <div class="hb-card hb-grp"><div class="hb-row"><div class="min-w-0"><div class="text-sm font-bold text-ink">{{ t('desk_quit') }}</div><div class="hb-help">{{ t('desk_quit_h') }}</div></div><button type="button" class="hb-btn" :class="S.arm === 'quit' ? 'hb-btn-warn hb-pulse' : 'hb-btn-sec'" @click="quit">{{ t(S.arm === 'quit' ? 'desk_quit_q' : 'desk_quit') }}</button></div>

@@ -24,7 +24,9 @@ SHORT_FILM = 45 * 60                         # s; up to here a window every 10 s
 SNAP = 3e-5                                  # a speed this near to a usual one is that one
 CLEAR = 8.0                                  # quality of a clear place on the curve
 SAME = 0.012                                 # s: two neighbouring parts with this small a difference are one
-STEP_COST = 250.0                            # how much a part has to be split for (levels)
+STEPS_LIKE = 1.5e-3                          # a speed this far from a usual one may be a usual one and steps in the sound
+STEP_COST = 250.0                            # how much a part has to be split for (levels) …
+BIG, BIG_COST = 0.025, 100.0                 # … and for a step of at least so many s, which is no slow drift
 QUIET_DB = -50.0
 NOT_FOUND, FOUND = "not_found", "found"
 
@@ -172,9 +174,25 @@ def _snap(tempo, sure):
     return near if abs(tempo / near - 1) <= min(SNAP, max(4e-6, 3 * sure)) else tempo
 
 
-def levels(points, cost=STEP_COST, sd=0.006, grid=0.004):
+def levels(points, cost=STEP_COST, sd=0.006, grid=0.004, big=None):
     """A curve that is not flat (slow drift, a step too small to be a part): [(index of the first point, offset)] – as few steady
-    levels as describe it."""
+    levels as describe it. big: what a step of at least BIG s costs when it is less."""
+    if big is not None and big < cost:               # a small step has to be worth the whole price
+        raw = np.array([p[1] for p in points])
+        lv = levels(points, big, sd, grid)
+        while len(lv) > 1:
+            ends = [i for i, _d in lv[1:]] + [len(raw)]
+            worst = []
+            for n in range(len(lv) - 1):
+                i, j, k = lv[n][0], lv[n + 1][0], ends[n + 1]
+                if abs(lv[n + 1][1] - lv[n][1]) < BIG:
+                    one = float(np.median(raw[i:k]))
+                    worst.append((_left(raw[i:k], one, sd) - _left(raw[i:j], lv[n][1], sd) - _left(raw[j:k], lv[n + 1][1], sd), n, one))
+            if not worst or min(worst)[0] >= cost:
+                break
+            _much, n, one = min(worst)
+            lv[n:n + 2] = [(lv[n][0], one)]
+        return lv
     o = np.array([p[1] for p in points])
     if not len(o):
         return [(0, 0.0)]
@@ -194,6 +212,48 @@ def levels(points, cost=STEP_COST, sd=0.006, grid=0.004):
     path = path[::-1]
     starts = [0] + [i for i in range(1, len(o)) if path[i] != path[i - 1]]
     return [(a, float(np.median(o[a:b]))) for a, b in zip(starts, starts[1:] + [len(o)])]
+
+
+def _left(o, d, sd):
+    """What is left of a piece of a curve after taking off the level d"""
+    return float(np.minimum(9.0, ((o - d) / sd) ** 2).sum())
+
+
+def _steps(t, o, cost, sd, grid):
+    """How badly a curve is described by steady levels: every step between them costs something, and what is left of it too."""
+    lv = levels(list(zip(t, o)), cost, sd, grid)
+    ends = [i for i, _d in lv[1:]] + [len(o)]
+    return cost * (len(lv) - 1) + sum(_left(o[i:k], d, sd) for (i, d), k in zip(lv, ends))
+
+
+def tilt(curves, tempo, cost=STEP_COST, sd=0.006, grid=0.004):
+    """How much slower (relatively) the dub is than `tempo`, so that the curves of all parts, [(s in the film, offset in s)], are steady levels with as few steps as
+    possible. A step looks like a slope and a slope like many small steps: a usual speed with a step or two is likelier than any other speed with more."""
+    curves = [(np.array([p[0] for p in c]), np.array([p[1] for p in c])) for c in curves if len(c) >= 10]
+    if not curves:
+        return 0.0
+
+    def much(b):
+        return sum(_steps(t, o - b * (t - t.mean()), cost, sd, grid) for t, o in curves)
+    usual = [1.0 - s / tempo for s in SPEEDS if abs(s / tempo - 1) < STEPS_LIKE]
+    lines = []
+    for t, o in curves:
+        x = t - t.mean()
+        lines.append((float((x * x).sum()), float((x * (o - o.mean())).sum() / max(1e-9, (x * x).sum()))))
+        i, k = np.triu_indices(len(t), 1) if len(t) <= 300 else (np.arange(len(t) - 15), np.arange(15, len(t)))
+        near = (t[k] - t[i] >= 20) & (t[k] - t[i] <= 90)               # most of such pairs have no step between them
+        if near.sum() >= 10:
+            lines.append((float((x * x).sum()) * 1.01, float(np.median((o[k] - o[i])[near] / (t[k] - t[i])[near]))))
+    free = [b for _w, b in sorted(lines, reverse=True)[:4]]
+    said = {b: much(b) - (cost / 2 if b in usual else 0.0) for b in dict.fromkeys([*usual, 0.0, *free])}
+    best = min(said, key=said.get)
+    if best not in usual:                            # nearer and nearer
+        step = grid / max(float(np.ptp(t)) for t, _o in curves)
+        for _ in range(4):
+            for b in (best - 2 * step, best - step, best + step, best + 2 * step):
+                said[b] = much(b)
+            best, step = min(said, key=said.get), step / 2.5
+    return best
 
 
 def _speech(e):
@@ -259,14 +319,13 @@ def find(film, dub, fps=None, same_lang=False, check=None, progress=None):
         return m
     step(0.75)
     parts = [(a / COARSE, b / COARSE, -o / COARSE) for a, b, o in parts]
-    for _ in range(3):                               # the parts are measured to the millisecond, so the speed to a millionth
-        out, wrong = _fine(t, e, parts, tempo, check)
-        if not wrong:
+    found = tempo
+    for turn in range(5):                            # the parts are measured to the millisecond, so the speed to a millionth
+        # the middle of every part stays where it is; where a small step is, is looked for anew with every speed
+        out, wrong = _fine(t, e, [(a, b, d + ((a + b) / 2 - d) * (1 - found / tempo)) for a, b, d in parts], tempo, check)
+        if not wrong or turn == 4:
             break
-        new = tempo * (1 + wrong)
-        # the middle of every part stays where it is
-        parts = [(p.a, p.b, p.delay + ((p.a + p.b) / 2 - p.delay) * (1 - tempo / new)) for p in out]
-        tempo = new
+        tempo *= 1 + wrong
     proved = sum((p.b - p.a) * p.clear / max(1, p.points) for p in out) / min(film.seconds, dub.seconds / tempo)
     if proved < LITTLE or (proved < PROVED and e.talk_clear < VOICES):
         return m
@@ -290,24 +349,15 @@ def _fine(t, e, parts, tempo, check):
     dub = {k: Fine(t.dub.onsets[k]) for k in dict.fromkeys(b for _a, b in t.pairs)}
     t.fine = film, dub
     weights = list(e.weight * e.scale)
-    out, num, den = [], 0.0, 0.0
+    out, curves = [], []
     for a, b, delay in parts:
         c = curve(film, dub, t.pairs, weights, tempo, a, b, delay, check)
         good = [p for p in c if p[2] >= CLEAR]
-        if good:
-            d = float(np.median([p[1] for p in good]))
-            good = [p for p in good if abs(p[1] - d) < 0.1]
-        if len(good) >= 20:
-            x = np.array([p[0] for p in good])
-            y = np.array([p[1] for p in good])
-            k = np.polyfit(x, y, 1)
-            left = np.abs(y - np.polyval(k, x))
-            ok = left <= 3 * np.median(left) + 1e-4
-            x, y = x[ok], y[ok]
-            if np.std(y - np.polyval(np.polyfit(x, y, 1), x)) < 0.004:             # a straight line, not steps
-                num += float(((x - x.mean()) * (y - y.mean())).sum())
-                den += float(((x - x.mean()) ** 2).sum())
-        for n, (i, d) in enumerate(lv := levels(good)):
+        if good:                                 # a single place may say nonsense, but not several in a row: they are another level
+            o = np.array([p[1] for p in good])
+            good = [p for i, p in enumerate(good) if abs(p[1] - np.median(o[max(0, i - 3):i + 4])) < 0.05]
+        curves.append(good)
+        for n, (i, d) in enumerate(lv := levels(good, big=BIG_COST)):
             u = a if n == 0 else (good[i - 1][0] + good[i][0]) / 2
             v = b if n == len(lv) - 1 else (good[lv[n + 1][0] - 1][0] + good[lv[n + 1][0]][0]) / 2
             own = [[round(p[0], 2), round(p[1] - d, 5), round(p[2], 1)] for p in c if u <= p[0] < v or len(lv) == 1]
@@ -323,8 +373,33 @@ def _fine(t, e, parts, tempo, check):
             q.b, q.delay, q.clear, q.points, q.quality = p.b, d, q.clear + p.clear, q.points + p.points, round((q.quality * w[0] + p.quality * w[1]) / sum(w), 1)
         else:
             joined.append(p)
-    wrong = num / den if den else 0.0
-    return joined, -wrong if abs(wrong) * max(p.b - p.a for p in joined) > 0.001 and min(abs(tempo / s - 1) for s in SPEEDS) > 1e-9 else 0.0
+    for p, q in zip(joined, joined[1:]):
+        _divide(p, q)
+    wrong = tilt(curves, tempo) if min(abs(tempo / s - 1) for s in SPEEDS) > 1e-9 else 0.0
+    return joined, -wrong if abs(wrong) * max(b - a for a, b, _d in parts) > 0.001 else 0.0
+
+
+def _divide(p, q):
+    """The place where a small step is between two parts was known to a window only; the places measured along both of them say it better."""
+    if not 0 < abs(q.delay - p.delay) < 0.1 or q.a - p.b > 0.05:
+        return
+    seen = [(x, y + r.delay, z) for r in (p, q) for x, y, z in r.curve]
+    clear = [v for v in seen if v[2] >= CLEAR]
+    if len(clear) < 4:
+        return
+    t, o = np.array([v[0] for v in clear]), np.array([v[1] for v in clear])
+    one, two = (np.minimum(9.0, ((o - r.delay) / 0.006) ** 2) for r in (p, q))
+    total = np.concatenate([[0.0], np.cumsum(one)]) + np.concatenate([np.cumsum(two[::-1])[::-1], [0.0]])
+    k, now = int(np.argmin(total)), int(np.searchsorted(t, p.b))
+    if not 0 < k < len(t) or total[now] - total[k] < 27:                       # three places have to say so
+        return
+    at = float((t[k - 1] + t[k]) / 2)
+    if not p.a + 1 < at < q.b - 1:
+        return
+    p.b = q.a = at
+    for r, some in ((p, [v for v in seen if v[0] < at]), (q, [v for v in seen if v[0] >= at])):
+        r.curve = [[x, round(y - r.delay, 5), z] for x, y, z in some]
+        r.clear, r.points = sum(v[2] >= CLEAR for v in some), len(some)
 
 
 def _gains(e, parts):

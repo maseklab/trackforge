@@ -13,7 +13,7 @@ from trackforge_core import texts as core_texts
 from trackforge_core.context import PART_NAME
 
 from . import bench, config, dubs, library, live, logs, reading, settings, texts, tools
-from .db import ACTIVE, Film, Job, read, write
+from .db import ACTIVE, Dub, Film, Job, read, write
 from .proc import Proc, progress_view
 
 MAX_ATTEMPTS = 3
@@ -148,6 +148,7 @@ class Running(Proc):
 
     def __init__(self, job):
         self.id = job.id
+        self.needs, self.writes = files_of(job)
         self.parts = list(job.parts or [])
         live.jobs[job.id] = {}
         super().__init__(task_of(job), os.path.join(config.TEMP, f"job_{job.id}"), live.jobs[job.id])
@@ -183,9 +184,31 @@ def task_of(j):
     return task
 
 
+def files_of(j):
+    """(files a job reads, files it writes), under names that are the same for the same file. Asks the disk, so nothing may be locked."""
+    name = lambda p: os.path.normcase(os.path.realpath(p))  # noqa: E731
+    needs = {name(p) for p in [j.path] + (dubs.sources(j) if j.kind == "dub" else []) if p}
+    if j.in_place:
+        return needs, {name(j.path)}
+    if j.kind != "dub":
+        return needs, {name((free_name if (j.opts or {}).get("tool") else out_name)(j.path, settings.get("lang")))}
+    with read() as s:
+        d = s.get(Dub, j.dub_id)
+    out = dubs.out_path(d) if d is not None else ""
+    return needs, {name(out)} if out else set()
+
+
 def _set(job_id, **values):
     with write() as s:
         s.query(Job).filter(Job.id == job_id).update(values)
+
+
+def _untouched(pl):
+    """Is the film still the one from before the job? pl: placing; was: its size, time and number on the disk then (None = there was no such file)."""
+    if "was" not in pl or pl["was"] is None:
+        return False
+    st = os.stat(pl["out"])
+    return [st.st_size, st.st_mtime_ns, st.st_ino] == list(pl["was"])
 
 
 def remove_parts(paths):
@@ -196,9 +219,10 @@ def remove_parts(paths):
         if not PART_NAME.match(os.path.basename(p)) or not config.inside(p):
             continue
         try:
-            first = p[:-5] + "-001.part"                  # a film that is cut at the end is written in numbered pieces
-            if os.path.exists(first):
-                os.remove(first)
+            pieces = re.compile(re.escape(os.path.basename(p)[:-5]) + r"-\d{3}\.part")      # a film that is cut at the end is written in numbered pieces
+            for name in os.listdir(os.path.dirname(p)) if os.path.isdir(os.path.dirname(p)) else ():
+                if pieces.fullmatch(name):
+                    os.remove(os.path.join(os.path.dirname(p), name))
             if os.path.exists(p):
                 os.remove(p)
                 logs.say("log_part_removed", os.path.basename(p), src="job")
@@ -236,7 +260,7 @@ class Queue:
             left = s.query(Job).filter(Job.status == "RUNNING").order_by(Job.pos.desc()).all()
         for j in left:
             pl = j.placing or {}
-            if pl and not os.path.exists(pl["part"]) and os.path.exists(pl["out"]) and os.path.getsize(pl["out"]) == pl["size"]:
+            if pl and not os.path.exists(pl["part"]) and os.path.exists(pl["out"]) and os.path.getsize(pl["out"]) == pl["size"] and not _untouched(pl):
                 # the result had already got its name; only the answer was lost
                 self._finish(j.id, {"outcome": "fixed", "out_path": pl["out"], "size_before": j.size_before, "size_after": pl["size"], "reason": ""})
                 continue
@@ -252,11 +276,19 @@ class Queue:
             runs = list(self.running.values())
         for r in runs:
             r.cancel("stop")
-        end = time.time() + wait_s
-        while self.running and time.time() < end:
-            time.sleep(0.05)
+        self._gone(wait_s)
+        if any(r.whole for r in runs):                    # a header is written in a moment, unless the disk sleeps
+            for r in runs:
+                r.settle(60.0)
+            self._gone(3.0)                               # the process says how it ended
         for r in runs:
             r.kill()
+        self._gone(1.0)
+
+    def _gone(self, seconds):
+        end = time.time() + seconds
+        while self.running and time.time() < end:
+            time.sleep(0.05)
 
     def _loop(self):
         cleaned = 0.0
@@ -297,8 +329,11 @@ class Queue:
         """When no urgent job is left, those set aside go on."""
         with self.lock:
             if self.urgent:
+                wait = ["folder_away"]
+                if self.aside and not [i for i in self.running if i not in self.aside]:
+                    wait.append("same_film")              # the film is used by a job set aside because of this one: that one has to end first
                 with read() as s:
-                    left = {i for (i,) in s.query(Job.id).filter(Job.id.in_(self.urgent), Job.status == "WAITING", func.coalesce(Job.info, "") != "folder_away").all()}
+                    left = {i for (i,) in s.query(Job.id).filter(Job.id.in_(self.urgent), Job.status == "WAITING", func.coalesce(Job.info, "").notin_(wait)).all()}
                 self.urgent = [i for i in self.urgent if i in left]
             if self.aside and not self.urgent and not [i for i in self.running if i not in self.aside]:
                 for i in self.aside:
@@ -307,24 +342,37 @@ class Queue:
                 self.aside = set()
 
     def _pick(self):
-        """The first waiting job whose folder is connected; the others wait for theirs, they do not fail one after another.
-        Reads the disk, so nothing may be locked here."""
+        """The first waiting job whose folder is connected; the others wait for theirs, they do not fail one after another. A film that one job
+        writes is not touched by another one at the same time. Reads the disk, so nothing may be locked here."""
         with read() as s:
-            rows = s.query(Job.id, Job.path, Job.info, Job.parts).filter(Job.status == "WAITING").order_by(Job.pos, Job.id).all()
+            rows = s.query(Job).filter(Job.status == "WAITING").order_by(Job.pos, Job.id).all()
         if self.urgent:
-            rows = [r for r in rows if r[0] in self.urgent]
-        known, away, pick = {}, [], None
-        for i, path, info, parts in rows:
-            root = config.root_of(path)
+            rows = [j for j in rows if j.id in self.urgent]
+        with self.lock:
+            runs = [(r.needs, r.writes) for r in self.running.values()]
+        known, away, same, pick = {}, [], [], None
+        for j in rows:
+            root = config.root_of(j.path)
             if root not in known:
                 known[root] = config.alive(root)
-            if known[root]:
-                pick = i
-                if parts:
-                    _set(i, parts=remove_parts(parts))
-                break
-            if info != "folder_away":
-                away.append(i)
+            if not known[root]:
+                if j.info != "folder_away":
+                    away.append(j.id)
+                continue
+            if runs:
+                needs, writes = files_of(j)
+                if any(writes & (n | w) or needs & w for n, w in runs):
+                    if j.info != "same_film":
+                        same.append(j.id)
+                    continue
+            pick = j.id
+            if j.parts:
+                _set(j.id, parts=remove_parts(j.parts))
+            break
+        if same:
+            with write() as s:
+                s.query(Job).filter(Job.id.in_(same)).update({"info": "same_film", "reason": ""}, synchronize_session=False)
+            live.bump("queue")
         if away:
             with write() as s:
                 s.query(Job).filter(Job.id.in_(away)).update({"info": "folder_away", "reason": ""}, synchronize_session=False)
@@ -414,7 +462,8 @@ class Queue:
     def _failed(self, job_id, reason, detail, result=None):
         """A failure: again from the top of the queue, after the third one it is an error. What cannot change by trying again
         (the result exists, no space, the film is gone) is an error at once."""
-        final = reason.split(":")[-1] in ("output_exists", "no_space", "read_only", "replace_failed", "no_folder", "pair_gone", "output_is_source", "repaired_gone", "track_map") or \
+        final = reason.split(":")[-1] in ("output_exists", "no_space", "read_only", "replace_failed", "no_folder", "pair_gone", "pair_changed", "output_is_source", "repaired_gone", "track_map",
+                                            "file_gone", "file_empty", "file_changed", "sync_check", "dub_silent", "empty_track") or \
             reason.startswith("check:")
         with read() as s:
             j = s.get(Job, job_id)

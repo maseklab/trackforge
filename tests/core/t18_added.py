@@ -5,6 +5,7 @@ or jumps, a picture with another cut, clear places that say something else. The 
 is measured."""
 import os
 import shutil
+import subprocess
 
 import numpy as np
 
@@ -24,6 +25,7 @@ CASES = [   # good, dub, status, verdict, via, own offset, relation, roles that 
     ("p_good", "d_wobble", "verified", "fits", "direct", 0.0, "picture", {"reference", "picture", "added"}),
     ("p_cut", "d_wobble", "unverified", None, None, 0.0, "sound", {"reference", "picture"}),
     ("g_little", "d_offset", "verified", "offset", "direct", -0.091, "sound", {"reference", "added"}),
+    ("g_wander", "d_ok", "verified", "fits", "dub_file", 0.0, "picture", {"reference", "picture", "added", "added_vs_bad_ref"}),
 ]
 
 
@@ -84,6 +86,15 @@ def main():
         elif verdict:
             c.check(f"{tag}: the reason says so", r["message"]["reason"] == "added" and r["message"]["checks"][0]["verdict"] == verdict
                     and r["message"]["checks"][0]["where"] == ("own" if g == "g_mix" else "good"), str(r["message"])[:300])
+    # a recording whose sound lies 300 ms beside its own picture: the picture says how the files fit together, but the dub only agrees with the other sound of its file
+    rec = os.path.join(outd, "recorded.mkv")
+    subprocess.run(["mkvmerge", "-q", "-o", rec, "--sync", "1:300", "--sync", "2:300", m("d_ok")], check=True)
+    rc, r, err = cli("solve", m("g_wander"), rec, "--add", "2")
+    c.check("A12b a dub that agrees only with a sound beside its picture is not verified by the picture", rc == 0 and r and r["status"] == "unverified" and [x["passed"] for x in r["verification"]["checks"] if x["role"] == "picture"] == [True]
+            and not r["added_tracks"][0]["via"], err[-300:] or str(r and (r["status"], r["added_tracks"], [(x["role"], x["passed"], x["median"]) for x in r["verification"]["checks"]])))
+    rc, r, err = cli("solve", m("g_same"), rec, "--add", "2")
+    c.check("A12c where the dub can be measured in the good film, it is put into its place", rc == 0 and r and r["status"] == "verified" and abs(r["delay"] + r["added_tracks"][0]["extra"] + LATER + 0.3) <= 0.003,
+            err[-300:] or str(r and (r["status"], r["delay"], r["added_tracks"])))
     rc, r, _e = cli("verify", m("g_mix"), m("d_ok"), "--tempo", "1", "--delay", str(-LATER), "--add", "2")
     c.check("A13 verify over the original of the dub's own file", rc == 0 and r["passed"] and r["added_tracks"][0]["via"] == "dub_file")
     rc, r, _e = cli("verify", m("g_same"), m("d_offset"), "--tempo", "1", "--delay", str(-LATER), "--add", "2")

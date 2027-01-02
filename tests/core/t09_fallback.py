@@ -7,7 +7,7 @@ import sys
 
 from tfcheck import REPO, Checker, args, load_suite, make_app, ref_legacy
 
-from trackforge_core import roles
+from trackforge_core import fallback, roles
 
 
 def aud(idx, codec, br, ch=6, lang="eng", title="", comm=0, ad=0):
@@ -65,6 +65,9 @@ def main():
             [il({"codec": "dts", "bit_rate": b}) for b in (4437000, 1509000, 768000, 0)] == [1, 0, 0, 1])
     c.check("C2 core: TrueHD / FLAC / PCM lossless, AC3 / EAC3 not",
             [il({"codec": x, "bit_rate": 640000}) for x in ("truehd", "flac", "pcm_s24le", "ac3", "eac3")] == [1, 1, 1, 0, 0])
+    c.check("C3 the name of a track decides only about DTS: an AC3 named \"from TrueHD\" is no lossless one",
+            [fallback.is_lossless(aud(1, k, b, title=t)) for k, b, t in (("ac3", 640000, "from TrueHD"), ("aac", 0, "FLAC rip"), ("eac3", 1000000, "DTS-HD MA 7.1"), ("dts", 1509000, "DTS-HD MA 5.1"))]
+            == [False, False, False, True])
     return c.done()
 
 

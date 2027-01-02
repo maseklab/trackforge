@@ -29,6 +29,10 @@ def weights(alphabet, lang):
     return out
 
 
+SHORT = r"(?!bs?\b|td\b|gbt)"                  # lbs., ltd. and lgbt begin with a small l
+# what stands in front of the last -ťte of an imperative (pusťte, vraťte, zaplaťte, odleťte, chyťte, krouťte …); Charlotte, baguette or latte have nothing like that
+COMMANDS = re.compile(r"(?:s|[bktv]r[aá]|pl[aá]|ml[aá]|zla|kro|(?:^|po|vy|pro)c[ií]|sv(?:[ií]|ie|ě)|(?:za|pod|roz)nie?|(?:^|do|při|pri|vy|po|z)n[uú]|kr(?:ou|u|ú)|rmou|chy|sy|"
+                      r"^(?:ne)?(?:od|při|pri|vy|po|za|pře|pre|do|na|u|roz|s|vz)?le)$")
 LOW = "a-zßàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþăąāćčďđēėęěğģīįıķĺľłļńňņőōœŕřśšşșťţțūůűųźžż"
 UP = "A-ZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĂĄĀĆČĎĐĒĖĘĚĞĢĪĮİĶĹĽŁĻŃŇŅŐŌŒŔŘŚŠŞȘŤŢȚŪŮŰŲŹŽŻ"
 
@@ -38,8 +42,8 @@ def polish(text, lang=""):
     t = re.sub(r"[ \u00a0]+", " ", text).strip()
     own = OWN.get(lang, "ťďľ")
     for a, b in (("ť", "t'"), ("ď", "d'"), ("ľ", "l'")):       # an apostrophe after t is drawn like a hook
-        if a not in own:
-            t = t.replace(a + "'", b).replace(a, b)
+        if a not in own:                                      # a Slovak kráľ in a Czech film keeps it: nothing is left out behind the last letter
+            t = re.sub(a + (rf"(?=[{LOW}{UP}])" if a == "ľ" and lang == "cze" else ""), b, t.replace(a + "'", b))
     t = re.sub(rf"(?<=[{LOW}])(?<!Mc)(?<!Mac)I(?=[{LOW}])", "l", t)
     t = re.sub(rf"(?<![{LOW}{UP}])(?=[il]*[{UP}][il]*[{UP}])[{UP}il]{{3,}}(?![{LOW}{UP}])", lambda m: m.group()[0] + m.group()[1:].replace("i", "I") if m.group()[0] == "i" else m.group().replace("l", "I").replace("i", "I"), t)      # GIGi, UTl; not iPHONE
     t = re.sub(rf"(?<![{LOW}{UP}'’])([{UP}])I(?=[{LOW}])", r"\1l", t)
@@ -50,22 +54,23 @@ def polish(text, lang=""):
     if lang in LOW_QUOTES:
         t = re.sub("„([^„\"]*)\"", "„\\1“", t)
     if lang in ("cze", "slo"):                                # no word begins with these, "It…", "Ind…", "Ir…" do
-        t = re.sub(rf"(?<![{LOW}{UP}'’])l(?=[dfgmrt]|n[bcčdďfghjklmnpqrřsštťvwxzž])", "I", t)
+        t = re.sub(rf"(?<![{LOW}{UP}'’])l{SHORT}(?=[dfgmrt]|n[bcčdďfghjklmnpqrřsštťvwxzž])", "I", t)
     if lang and lang != "eng":                                # l' stands only in front of a vowel or h: Italkou was read as l'talkou
         t = re.sub(rf"(?<![{LOW}{UP}])l['’](?=[bcdfgjklmnpqrstvwxz][{LOW}]{{2}})", "I", t)
     if lang == "eng":
-        t = re.sub(r"(?<![A-Za-z'’])l(?=(?:['’](?:m|ll|ve|d|s)\b)|(?![A-Za-z'’]))", "I", t)
-        t = re.sub(r"(?<![A-Za-z'’])l(?=[bcdfghjkmnpqrstvxz])", "I", t)
+        t = re.sub(r"(?<![A-Za-z'’])A(?:Il|lI|II)(?![A-Za-z])", "All", t)
+        t = re.sub(r"(?<![A-Za-z'’])(?<!\d )(?<!\d)l(?=(?:['’](?:m|ll|ve|d|s)\b)|(?![A-Za-z'’]))", "I", t)           # not 2 l
+        t = re.sub(rf"(?<![A-Za-z'’])l{SHORT}(?=[bcdfghjkmnpqrstvxz])", "I", t)
     return t
 
 
 def hooks(text, sure, lang):
-    """The hook of ť is easily lost in front of another t: a doubtful -tte at the end of a Czech or Slovak word is -ťte (Vraťte, Pusťte)."""
+    """The hook of ť is easily lost in front of another t: a doubtful -tte at the end of a Czech or Slovak imperative is -ťte (Vraťte, Pusťte). Other words stay, and in doubt."""
     if lang not in ("cze", "slo"):
         return text, sure
     out, sure = list(text), list(sure)
     for m in re.finditer(r"(?<=[^\W\d_])t(?=te(?![^\W\d_]))", text):
-        if sure[m.start()] < 0.9:
+        if sure[m.start()] < 0.9 and COMMANDS.search(re.search(r"[^\W\d_]*$", text[:m.start()]).group().lower()):
             out[m.start()], sure[m.start()] = "ť", max(SURE, sure[m.start()])
     return "".join(out), sure
 

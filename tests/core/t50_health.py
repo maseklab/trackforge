@@ -119,6 +119,31 @@ def main():
     p = spoil(film, os.path.join(w, "picture.mkv"), place(film, "v:0", 60), place(film, "v:0", 60.2))
     q, r = health.examine(ctx, p, "read"), health.examine(ctx, p, "decode")
     c.check("A6 a broken picture shows only when it is decoded", q.state == "ok" and r.state == "warn" and {e["what"] for e in r.errors} == {"picture"} and near(r.errors[0]["t"], 60, 2.5), (q.errors, r.errors))
+    # what an independent review of 0.36.0-dev.8 found: a track that ends in the middle, a film without its beginning
+    only, half, end, late = (os.path.join(w, x) for x in ("only.mka", "half.mkv", "credits.mkv", "begins.mkv"))
+    for t, out in ((60, half), (110, end)):
+        mkv("mkvmerge", "-q", "-o", only, "--split", f"parts:-00:{t // 60:02d}:{t % 60:02d}", "--no-video", "--no-subtitles", "--audio-tracks", "1", film)
+        mkv("mkvmerge", "-q", "-o", out, "--audio-tracks", "2,3", film, only)
+        os.remove(only)
+    real, health.TAIL_GAP = health.TAIL_GAP, 5.0
+    try:
+        rows = {(f, how): health.examine(ctx, f, how) for f in (half, end, film) for how in ("quick", "read")}
+    finally:
+        health.TAIL_GAP = real
+    c.check("A6b the sound of one language ends in the middle of the film: a warning that says where, also from the header alone", all(rows[half, h].state == "warn" and not rows[half, h].problem and not rows[half, h].early
+            and [(x["lang"], round(x["a"]), round(x["b"]), x["end"]) for x in rows[half, h].track_holes] == [("cze", 60, 120, True)] for h in ("quick", "read")), {k: v.to_dict() for k, v in rows.items() if k[0] == half})
+    c.check("A6c it ends with the closing titles: only a word about it, the film is in order", all(rows[end, h].state == "ok" and not rows[end, h].track_holes and [(x["lang"], round(x["s"])) for x in rows[end, h].early] == [("cze", 10)]
+            for h in ("quick", "read")) and not any(rows[film, h].early or rows[film, h].track_holes for h in ("quick", "read")), {k: v.to_dict() for k, v in rows.items() if k[0] == end})
+    said = [[x["text"] for x in texts.health_texts(rows[f, "read"].to_dict(), lang)] for f, lang in ((half, "cs"), (end, "en"))]
+    c.check("A6d … in words", "končí v 1:00, o 60 s dřív než film" in said[0][0] and "before the film (most likely only the closing titles)" in said[1][0], said)
+    mkv("mkvmerge", "-q", "-o", late, *[x for n in range(5) for x in ("--sync", f"{n}:12000")], film)
+    r = health.examine(ctx, late, "read")
+    c.check("A6e nothing at all in the first 12 s: a piece of the film is missing", r.problem == "holes" and len(r.holes) == 1 and r.holes[0]["a"] == 0 and near(r.holes[0]["b"], 12, 0.2) and not r.track_holes, r)
+    with open(os.path.join(w, "tiny.mkv"), "wb") as fh:
+        fh.write(b"\x1a\x45\xdf\xa3")
+    c.check("A6f a file of four bytes is no film and no crash", health.missing_end(os.path.join(w, "tiny.mkv")) == (0, 0) and health.examine(ctx, os.path.join(w, "tiny.mkv"), "read").state == "bad")
+    for f in (half, end, late, os.path.join(w, "tiny.mkv")):
+        os.remove(f)
     before = {f: sha(os.path.join(w, f)) for f in os.listdir(w)}
     for f in before:
         health.examine(ctx, os.path.join(w, f), "read")
@@ -151,6 +176,28 @@ def main():
     pieces = [health.missing_end(x) for x in (film, os.path.join(gap_d, "library.mkv"), os.path.join(clean_d, "junk.mkv"), os.path.join(subs_d, "pgs.mkv"), junk)]
     c.check("B3b a copy Windows did not finish: full size, zeros at the end", q.problem == "incomplete" and q.size == len(whole) and abs(q.short - (len(whole) - at(60))) <= 2 * health.TAIL and [x for x, _ in pieces] == [0] * 5 and
             [n for _, n in pieces[:4]] == [os.path.getsize(x) for x in (film, os.path.join(gap_d, "library.mkv"), os.path.join(clean_d, "junk.mkv"), os.path.join(subs_d, "pgs.mkv"))], (q.short, len(whole) - at(60), pieces))
+    got = []                                                                              # a program that took something out may leave a filling of zeros at the end
+    for size, n in ((200000, 4), (70000, 5), (3000000, 8), (70 * 2 ** 20, 8), (100, 1)):
+        p = os.path.join(w, "filling.mkv")
+        head = b"\xec" + (size | 1 << (7 * n)).to_bytes(n, "big")
+        k = whole.index(b"\x18\x53\x80\x67") + 4
+        long, m = health._number(whole, k)
+        with open(p, "wb") as fh:
+            fh.write(whole[:k] + (long + len(head) + size | 1 << (7 * m)).to_bytes(m, "big") + whole[k + m:] + head)
+            fh.truncate(len(whole) + len(head) + size)
+        got.append((health.missing_end(p), os.path.getsize(p)))
+        if n == 5:
+            read = health.examine(ctx, p, "read")
+        with open(p, "r+b") as fh:                                                        # the same without the head of the filling: nobody wrote the end of it
+            fh.seek(len(whole))
+            fh.write(bytes(len(head)))
+        got.append((health.missing_end(p), os.path.getsize(p)))
+    os.remove(p)
+    with open(os.path.join(w, "after.mkv"), "wb") as fh:                                  # zeros behind the end of the film are not the film
+        fh.write(whole + bytes(300000))
+    c.check("B3e zeros that are a filling at the end of a whole film are no unfinished copy", [x for x, _ in got[::2]] == [(0, n) for _, n in got[::2]] and read.state == "ok" and
+            [x for x, _ in got[1:-1:2]] == [(n - len(whole), n) for _, n in got[1:-1:2]] and health.missing_end(os.path.join(w, "after.mkv")) == (0, len(whole)), (got, read))
+    os.remove(os.path.join(w, "after.mkv"))
     times, hole = os.path.join(w, "times.txt"), os.path.join(w, "hole.mkv")                # eight seconds of the first track are not there
     with open(times, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("# timestamp format v2\n" + "".join(f"{i * 32 + (8000 if i >= 1500 else 0)}\n" for i in range(3800)))          # newer versions of FFmpeg make one frame more than 3750

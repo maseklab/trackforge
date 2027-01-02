@@ -11,14 +11,13 @@ import os
 import platform
 import re
 import socket
-import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, exchange, live, logs, settings, texts
+from . import config, db, exchange, live, logs, settings, texts
 
 SOCK = exchange.SOCK
 VERSION = "org.opencontainers.image.version"
@@ -32,7 +31,6 @@ ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.
                     "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"))
 CHECK = ["python", "-c", "import os, urllib.request as u; u.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('TRACKFORGE_PORT', '8484'), timeout=5)"]
 OK = "TF-SELFTEST-OK"
-BACKUPS = 3
 ON = os.environ.get("TRACKFORGE_CONTAINER") == "1" and not config.DESKTOP       # set by our image
 PUBLIC = os.environ.get("TRACKFORGE_IMAGE") or "ghcr.io/maseklab/trackforge"    # where to ask when Docker cannot be used
 DIR = os.path.join(config.DATA, "update")
@@ -345,27 +343,6 @@ def _fail(why):
 
 
 # --- the exchange --------------------------------------------------------------------------------------
-def backup():
-    """A copy of the database before another version opens it; the last three stay."""
-    src = os.path.join(config.DATA, "trackforge.db")
-    d = os.path.join(config.DATA, "backup")
-    if not os.path.exists(src):
-        return ""
-    os.makedirs(d, exist_ok=True)
-    out = os.path.join(d, f"trackforge-{config.VERSION}-{time.strftime('%Y%m%d-%H%M%S')}.db")
-    a, b = sqlite3.connect(src, timeout=30), sqlite3.connect(out + ".tmp")
-    try:
-        a.backup(b)
-    finally:
-        b.close()
-        a.close()
-    os.replace(out + ".tmp", out)
-    mine = sorted((e for e in os.scandir(d) if re.fullmatch(r"trackforge-.+-\d{8}-\d{6}\.db", e.name)), key=lambda e: e.stat().st_mtime)
-    for e in mine[:-BACKUPS]:
-        os.remove(e.path)
-    return out
-
-
 def _write(name, data):
     os.makedirs(DIR, exist_ok=True)
     p = os.path.join(DIR, name)
@@ -398,7 +375,7 @@ def swap():
         raise Problem("update_not_ready")                 # somebody downloaded another one meanwhile
     spec, networks = spec_of(me, _ready["ref"], image(me["Image"]), _ready["id"])
     sock = next((m["Source"] for m in me.get("Mounts") or [] if str(m.get("Destination")).endswith("/run/docker.sock")), "/var/run/docker.sock")
-    backup()
+    db.backup()
     for n in ("attempt.json", "update_result.json"):
         if os.path.exists(os.path.join(DIR, n)):
             os.remove(os.path.join(DIR, n))

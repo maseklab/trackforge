@@ -28,6 +28,14 @@
         if (!r.ok) return toast(t('toast_job_runs'), 'warn');
         toast(t('toast_saved')); this.close();
       },
+      async again() {
+        this.busy = true;
+        const r = await api('/api/jobs/action', { ids: [this.d.id], action: 'requeue' });
+        this.busy = false;
+        if (!r.ok) return TF.fail(r);
+        if (!r.data.changed) return toast(t('toast_not_requeued'), 'warn');
+        TF.poll(); this.close();
+      },
       async openLog() { const r = await api(`/api/logs/history?days=30&job=${this.d.id}`); this.log = r.ok ? r.data.rows : []; },
       words() { const id = this.d.words.film; this.S.job = 0; TF.openWindow('words', id); },
       film() { const id = this.d.film_id; this.S.job = 0; TF.go('library'); TF.openWindow('film', id); },
@@ -56,11 +64,11 @@
     <div v-if="d.reason" class="text-xs text-mute">{{ t('kept_because') }} {{ d.reason }}</div>
     <div v-if="d.out_path" class="text-[11px] font-mono text-mute break-all">{{ d.out_path }}</div><button v-if="d.out_path && (S.desktop || {}).here" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="show" data-job-show><tf-ico n="folder" c="w-3.5 h-3.5"></tf-ico>{{ t('desk_show') }}</button>
     <div v-if="d.outcome === 'fixed'" class="flex flex-wrap gap-1.5"><span class="hb-chip font-mono">{{ size(d.size_before) }} → {{ size(d.size_after) }}</span><span v-if="saved > 1048576" class="hb-chip hb-chip-ok font-mono">−{{ size(saved) }}</span><span class="hb-chip font-mono"><tf-ico n="clock" c="w-3 h-3"></tf-ico>{{ dur(d.seconds) }}</span></div></section>
-  <section v-else-if="d.reason" class="hb-well !border-bad p-4 space-y-2"><div class="hb-title text-bad-text">{{ d.reason }}</div><div v-if="d.detail" class="text-[11px] font-mono text-mute break-words whitespace-pre-wrap">{{ d.detail }}</div></section>
+  <section v-else-if="d.reason" class="hb-well !border-bad p-4 space-y-2"><div class="hb-title text-bad-text hb-cap">{{ d.reason }}</div><div v-if="d.detail" class="text-[11px] font-mono text-mute break-words whitespace-pre-wrap">{{ d.detail }}</div></section>
 
   <section><button v-if="!log" type="button" class="hb-btn hb-btn-sec hb-btn-s" @click="openLog"><tf-ico n="doc"></tf-ico>{{ t('job_log') }}</button>
     <div v-else class="hb-well p-2 font-mono text-[11px] max-h-64 overflow-auto"><div v-if="!log.length" class="text-mute p-2">{{ t('log_empty') }}</div><div v-for="(r, i) in log" :key="i" class="hb-log-row" :class="{ warn: 'text-warn-text', error: 'text-bad-text' }[r.level]"><span class="text-mute">{{ when(r.ts) }}</span><span></span><span class="hb-log-msg">{{ r.msg }}</span></div></div></section>
-  <div class="hb-modal-foot flex justify-end gap-2"><button v-if="changed" type="button" class="hb-btn" :class="S.arm === 'job' ? 'hb-btn-warn hb-pulse' : 'hb-btn-pri'" :disabled="busy || !fixes.length" @click="save"><tf-ico n="check"></tf-ico>{{ S.arm === 'job' ? t('q_overwrite') : t('save') }}</button><button type="button" class="hb-btn hb-btn-sec" @click="close">{{ t('close') }}</button></div>
+  <div class="hb-modal-foot flex justify-end gap-2"><button v-if="changed" type="button" class="hb-btn" :class="S.arm === 'job' ? 'hb-btn-warn hb-pulse' : 'hb-btn-pri'" :disabled="busy || !fixes.length" @click="save"><tf-ico n="check"></tf-ico>{{ S.arm === 'job' ? t('q_overwrite') : t('save') }}</button><button v-else-if="['ERROR', 'CANCELLED'].includes(d.status)" type="button" class="hb-btn hb-btn-pri" :disabled="busy" @click="again" data-job-again><tf-ico n="refresh"></tf-ico>{{ t('act_requeue') }}</button><button type="button" class="hb-btn hb-btn-sec" @click="close">{{ t('close') }}</button></div>
 </div></div>`,
   };
 })();

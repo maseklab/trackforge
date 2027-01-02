@@ -225,7 +225,10 @@ def cmd_ocr(args, ctx):
 
 def _pair(args, ctx):
     from .probe import auto_pick_reference_pair, get_duration, probe_tracks
+    from .recording import is_recording
     from .sync import added_pairs, track_of
+    if is_recording(ctx, args.good) or is_recording(ctx, args.bad):
+        raise ValueError("recording")                      # its clock is not the one of mkvmerge: first an MKV has to be made of it
     tg, tb = probe_tracks(ctx, args.good), probe_tracks(ctx, args.bad)
     if not tg["audio"] or not tb["audio"]:
         raise ValueError("no_audio_tracks")

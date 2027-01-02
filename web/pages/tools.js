@@ -80,6 +80,7 @@
       one() { return TOOLS.includes(this.S.sub) ? this.S.sub : ''; },
       place() { return this.k.place && this.k.place.path || ''; },
       film() { return /\.mkv$/i.test(this.place); },
+      found() { return this.film ? CARDS[1][1].filter(([id]) => this.n[id]) : []; },          // one film: what can be done with it is said before the cards
       CARDS: () => CARDS,
     },
     watch: { 'S.revs.library'() { if (!this.one) this.load(); }, one(v) { if (!v) this.load(); }, place() { if (!this.one) this.load(); } },
@@ -100,7 +101,8 @@
     },
     template: `
 <tf-tool v-if="one" :id="one" :key="one"></tf-tool>
-<div v-else class="space-y-6" data-tools><tf-where :n="all" @read="read"></tf-where>
+<div v-else class="space-y-6" data-tools><div class="space-y-3"><tf-where :n="all" @read="read"></tf-where>
+  <div v-if="found.length" class="hb-well !border-accent p-3 flex items-center gap-2 flex-wrap" data-tools-found><span class="text-sm font-bold text-ink mr-1">{{ t('tools_found') }}</span><button v-for="[id, icon] in found" :key="id" type="button" class="hb-chip hb-chip-accent cursor-pointer !h-8 !px-3" @click="open(id)" :data-found-tool="id"><tf-ico :n="icon" c="w-3.5 h-3.5"></tf-ico>{{ t('tool_' + id) }}</button></div></div>
   <section v-for="[g, rows] in CARDS" :key="g" class="space-y-2.5"><h2 class="hb-eyebrow !text-xs">{{ t('tgrp_' + g) }}</h2>
     <div class="grid grid-cols-[minmax(0,1fr)] sm:grid-cols-2 xl:grid-cols-3 gap-3"><button v-for="[id, icon] in rows" :key="id" type="button" class="hb-card p-4 flex items-start gap-3.5 text-left cursor-pointer hover:border-accent-line focus-visible:border-accent-line" @click="open(id)" :data-tool-card="id">
       <span class="w-11 h-11 shrink-0 rounded-xl bg-accent-tint text-accent-text border border-accent-line/40 flex items-center justify-center"><tf-ico :n="icon" c="w-6 h-6" :w="1.8"></tf-ico></span>
@@ -131,7 +133,7 @@
       free() { return this.rows.filter(r => this.can(r)); },
       pageAll() { return this.free.length > 0 && this.free.every(r => this.picked.has(r.id)); },
       many() { return this.sel.length || (this.n.todo || 0); },
-      readOnly() { const f = this.roots.find(x => this.place && (x.path === this.place || this.place.startsWith(x.path))); return !!f && !f.writable; },
+      readOnly() { const p = this.place, f = this.roots.find(x => p && (x.path === p || (p.startsWith(x.path) && (/[\\/]$/.test(x.path) || /[\\/]/.test(p[x.path.length]))))); return !!f && !f.writable; },
       query() { return new URLSearchParams({ place: this.place, state: this.state, q: this.k.q }).toString(); },
       langs() { return (this.S.settings.order || []).length ? this.S.settings.order : ['orig', ...(this.S.settings.langs || []).filter(x => x !== '*')]; },
       rates() { return this.o.codec === 'eac3' ? ['1024k', '768k', '640k', '448k', '384k', '256k'] : ['640k', '448k', '384k', '256k', '192k']; },

@@ -6,8 +6,10 @@ C  pausing a running job and going on
 D  the container stops: the job returns to the top without a counted attempt and is finished after the start
 E  a hard kill (power cut): the job goes on after the start, after the third time it is an error; other .part files stay
 F  a job that crashes, a result that exists already, a film that vanished or changed meanwhile
-G  the answer was lost after the film had been replaced; owner and rights of the replaced film; two jobs at once"""
+G  the answer was lost after the film had been replaced; owner and rights of the replaced film; two jobs at once
+H  one film in two jobs, a film that changed since its tracks were chosen, a header that is being written when everything is to end"""
 import hashlib
+import json
 import os
 import shutil
 import signal
@@ -15,7 +17,7 @@ import sqlite3
 import subprocess
 import time
 
-from webcheck import Checker, Server, args, ensure_gap_media, long_film
+from webcheck import Checker, Server, args, ensure_clean_media, ensure_gap_media, long_film, media_env, media_tool
 
 
 def sha(path):
@@ -299,6 +301,26 @@ def main():
         s.start()
         ok = s.until(lambda q: s.job(i)["status"] == "COMPLETED", 20)
         c.check("G3 power cut right after the film was replaced: the job is finished, the film is not repaired twice", ok and s.job(i)["outcome"] == "fixed" and s.job(i)["attempts"] == 0 and os.stat(b).st_mtime_ns == st.st_mtime_ns, s.job(i))
+        again = os.path.join(films, "Again.mkv")
+        shutil.copy(os.path.join(gap, "library.mkv"), again)
+        s.scan(again=True)
+        s.api("/api/settings", {"values": {"intake": False}})
+        i = s.api("/api/library/queue", {"films": [s.film("Again.mkv")["id"]], "in_place": True})[1]["jobs"][0]
+        s.stop()
+        st = os.stat(again)
+        con = sqlite3.connect(os.path.join(s.data, "trackforge.db"))
+        con.execute("UPDATE jobs SET status='RUNNING', placing=? WHERE id=?",
+                    (json.dumps({"part": f"{films}/_tf_tmp_bbbbbbbb.part", "out": again, "size": st.st_size, "was": [st.st_size, st.st_mtime_ns, st.st_ino]}), i))
+        con.commit()
+        con.close()
+        s.start()
+        s.ready()
+        j = s.job(i)
+        s.api("/api/settings", {"values": {"intake": True}})
+        s.idle()
+        c.check("G3b power cut right before the film was replaced, the sizes are the same by chance: the job is not taken for finished", j["status"] == "WAITING" and j["info"] == "interrupted"
+                and s.job(i)["outcome"] == "fixed" and os.stat(again).st_ino != st.st_ino, (j, s.job(i)["outcome"]))
+        os.remove(again)
         s.api("/api/settings", {"values": {"slots": 2}})
         shutil.copy(long, os.path.join(films, "Long 2.mkv"))
         s.scan(again=True)
@@ -307,10 +329,103 @@ def main():
         s.idle()
         c.check("G4 two jobs at once, both repaired", two and [s.job(i)["outcome"] for i in r] == ["fixed", "fixed"], [s.job(i)["outcome"] for i in r])
         c.check("G5 nothing left at the end", set(s.leftovers()) == set(foreign), s.leftovers())
+
+        # --- H: one film in two jobs, and a film that changed since its tracks were chosen
+        s.api("/api/settings", {"values": {"intake": False}})
+        twice = os.path.join(films, "Twice.mkv")
+        for n in ("Twice.mkv", "Other.mkv"):
+            shutil.copy(long, os.path.join(films, n))
+        s.scan(again=True)
+        d = s.pair(twice)[1]["id"]
+        s.measured([d])
+        s.api(f"/api/dubs/{d}", {"opts": {"in_place": True}})
+        one = s.api("/api/library/queue", {"films": [s.film("Twice.mkv")["id"]], "in_place": True})[1]["jobs"][0]
+        s.api("/api/dubs/action", {"ids": [d], "action": "queue"})
+        two = next(j["id"] for j in s.jobs() if j["dub_id"] == d)
+        three = s.api("/api/library/queue", {"films": [s.film("Other.mkv")["id"]]})[1]["jobs"][0]
+        s.api("/api/settings", {"values": {"intake": True}})
+        seen = []
+
+        def look(q):
+            st = {i: s.job(i) for i in (one, two, three)}
+            seen.append(({i for i, j in st.items() if j["status"] == "RUNNING"}, st[two]["info"]))
+            return not q["jobs"]["RUNNING"] and not q["jobs"]["WAITING"]
+        s.until(look, 240)
+        c.check("H1 two jobs that write one film never run at the same time, the second one says what it waits for; another film runs beside",
+                not [r for r, _i in seen if {one, two} <= r] and ({one, three}, "same_film") in seen, [x for i, x in enumerate(seen) if not i or x != seen[i - 1]])
+        c.check("H2 both are done: a repaired film has the same tracks, the job that chose them before goes on", [s.job(i)["outcome"] for i in (one, two, three)] == ["fixed"] * 3,
+                [(s.job(i)["outcome"], s.job(i)["reason"]) for i in (one, two, three)])
+        s.api("/api/settings", {"values": {"intake": False}})
+        now = tuple(s.api("/api/jobs/action", {"ids": [two], "action": "delete"})[1].values())
+        d = s.pair(twice)[1].get("id") or d
+        s.api("/api/dubs/action", {"ids": [d], "action": "read"})
+        s.measured([d])
+        s.api(f"/api/dubs/{d}", {"opts": {"in_place": True}})
+        s.api("/api/dubs/action", {"ids": [d], "action": "queue"})
+        two = next(j["id"] for j in s.jobs() if j["dub_id"] == d and j["status"] == "WAITING")
+        cut = os.path.join(a.work, "t26_cut.mkv")
+        subprocess.run([media_tool("mkvmerge"), "-q", "-o", cut, "--audio-tracks", "!1", twice], check=False, env=media_env())
+        os.replace(cut, twice)
+        was = sha(twice)
+        s.api("/api/settings", {"values": {"intake": True}})
+        s.idle()
+        c.check("H3 a track is gone since the tracks were chosen: an error, the film is not touched", s.job(two)["status"] == "ERROR" and "changed since it was read" in s.job(two)["reason"] and sha(twice) == was,
+                (s.job(two)["status"], s.job(two)["reason"], now))
         s.stop()
     finally:
         s.stop()
+    header(a, c)
     return c.done()
+
+
+def header(a, c):
+    """A header that is being written into a finished film when the job or the server is stopped (a disk that wakes up needs its time)."""
+    slow, real = os.path.join(a.work, "t26_slow"), shutil.which("mkvpropedit")
+    shutil.rmtree(slow, ignore_errors=True)
+    os.makedirs(slow)
+    with open(os.path.join(slow, "mkvpropedit"), "w", encoding="utf-8") as fh:
+        fh.write(f"#!/bin/sh\ncase \"$*\" in *.mkv*) touch {slow}/began; sleep 11;; esac\n{real} \"$@\"\nr=$?\ntouch {slow}/ended\nexit $r\n")
+    os.chmod(os.path.join(slow, "mkvpropedit"), 0o755)
+    keep = {k: os.environ.get(k) for k in ("PATH", "TRACKFORGE_TOOLS_DIR", "TRACKFORGE_NO_DOWNLOAD")}
+    os.environ.update(PATH=slow + os.pathsep + keep["PATH"], TRACKFORGE_TOOLS_DIR=os.path.join(slow, "none"), TRACKFORGE_NO_DOWNLOAD="1")
+    s = Server(a.work, "t26h")
+    film = os.path.join(s.media, "Filmy", "Junk.mkv")
+    os.makedirs(os.path.dirname(film))
+    junk = os.path.join(ensure_clean_media(a.work), "junk.mkv")
+    marks = lambda: tuple(os.path.exists(os.path.join(slow, x)) for x in ("began", "ended"))      # noqa: E731
+    try:
+        s.start()
+        s.ready()
+        for how in ("stop", "cancel"):
+            shutil.copy(junk, film)
+            for x in ("began", "ended"):
+                if os.path.exists(os.path.join(slow, x)):
+                    os.remove(os.path.join(slow, x))
+            s.scan(again=True)
+            i = s.api("/api/library/queue", {"films": [s.film("Junk.mkv")["id"]], "in_place": True, "fixes": ["clean"]})[1]["jobs"][0]
+            s.until(lambda q: marks()[0], 30)
+            time.sleep(0.5)
+            t0, was = time.time(), marks()
+            if how == "stop":
+                code = s.stop(wait=60)
+            else:
+                s.api("/api/jobs/action", {"ids": [i], "action": "cancel"})
+                s.until(lambda q: not q["jobs"]["RUNNING"], 60)
+                code = 0
+            took = time.time() - t0
+            title = json.loads(subprocess.run([media_tool("mkvmerge"), "-J", film], capture_output=True, env=media_env()).stdout)["container"]["properties"].get("title")
+            c.check(f"H4 {how} while a header is being written into the film: it is written to its end ({took:.0f} s), the film can be read", was == (True, False) and marks() == (True, True) and 8 < took < 30
+                    and code in (0, -15) and not title and not s.leftovers(), (was, marks(), took, code, title))
+            if how == "stop":
+                s.start()
+                s.ready()
+                s.idle(60)
+                j = s.job(i)
+                c.check("H5 after the start the job is done and no attempt was counted", j["status"] == "COMPLETED" and j["attempts"] == 0, [j[k] for k in ("status", "attempts", "outcome", "info")])
+    finally:
+        s.stop()
+        for k, v in keep.items():
+            os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
 
 
 if __name__ == "__main__":

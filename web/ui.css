@@ -50,6 +50,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 .hb-btn-armed { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; flex-shrink: 0; height: 2rem; padding: 0 .75rem; border-radius: .5rem; border: 1px solid rgb(var(--ui-bad-line)); background: rgb(var(--ui-bad)); color: rgb(var(--ui-on-accent)); font-size: .8125rem; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .hb-btn-armed.is-go { background: rgb(var(--ui-warn-line)); border-color: rgb(var(--ui-warn-text)); color: rgb(var(--ui-on-bright)); }
 .hb-touch > .hb-btn-sq { width: 2.75rem; height: 2.75rem; }
+@media (max-width: 639px) { header .hb-btn-sq { min-width: 2.5rem; height: 2.5rem; } }
 .hb-tb-sep { width: 1px; height: 1.25rem; background: rgb(var(--ui-line2)); flex-shrink: 0; }
 
 /* label of a square button: beside it, over its neighbours, without moving anything */
@@ -63,6 +64,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 .hb-seg > button:last-child { border-right: 0; }
 .hb-seg > button:hover { color: rgb(var(--ui-text)); }
 .hb-seg > button.is-on { background: rgb(var(--ui-accent-tint)); color: rgb(var(--ui-accent-text)); }
+[data-theme="contrast"] .hb-seg > button.is-on { background: rgb(var(--ui-accent)); color: rgb(var(--ui-on-accent)); }
 .hb-pill { display: inline-flex; align-items: center; gap: .35rem; height: 2rem; padding: 0 .75rem; border-radius: .5rem; border: 1px solid rgb(var(--ui-line2)); background: rgb(var(--ui-card)); color: rgb(var(--ui-soft)); font-size: .8125rem; font-weight: 700; white-space: nowrap; cursor: pointer; transition: filter .15s; }
 .hb-pill:hover:not(.is-on) { filter: brightness(1.2); }
 .hb-pill-accent { background: rgb(var(--ui-accent-tint) / .4); border-color: rgb(var(--ui-accent) / .7); color: rgb(var(--ui-accent-text)); }
@@ -73,6 +75,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 .hb-choice { display: block; text-align: left; border: 1px solid rgb(var(--ui-line2)); background: rgb(var(--ui-card) / .6); color: rgb(var(--ui-soft)); border-radius: .5rem; padding: .625rem .75rem; cursor: pointer; }
 .hb-choice:hover:not(:disabled):not(.is-on) { border-color: rgb(var(--ui-line3)); background: rgb(var(--ui-raise)); }
 .hb-choice.is-on { border-color: rgb(var(--ui-accent-line)); background: rgb(var(--ui-accent-hi) / .12); box-shadow: 0 0 0 1px rgb(var(--ui-accent-line) / .35); }
+[data-theme="contrast"] .hb-choice.is-on { background: rgb(var(--ui-raise2)); box-shadow: 0 0 0 2px rgb(var(--ui-accent-line)); }
 .hb-choice:disabled { opacity: .5; cursor: not-allowed; }
 
 /* the panel at the top of every page */
@@ -99,6 +102,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 .hb-chip-bad { background: rgb(var(--ui-bad-tint) / .35); border-color: rgb(var(--ui-bad)); color: rgb(var(--ui-bad-text)); }
 .hb-chip-run { background: rgb(var(--ui-accent)); border-color: rgb(var(--ui-accent-text)); color: rgb(var(--ui-on-accent)); animation: hbRun 2s ease-in-out infinite; }
 @keyframes hbRun { 50% { background: rgb(var(--ui-accent-tint)); } }
+@media (max-width: 639px) { button.hb-chip.cursor-pointer { height: 2.125rem !important; padding: 0 .65rem; } }
 .hb-chip-go { cursor: pointer; padding-right: .2rem; gap: .1rem; }
 .hb-chip-go:hover { filter: brightness(1.35); }
 .hb-tag { display: inline-flex; align-items: center; gap: .3rem; height: 1.25rem; padding: 0 .4rem; border-radius: .25rem; border: 1px solid rgb(var(--ui-line2)); background: rgb(var(--ui-well)); color: rgb(var(--ui-soft)); font-family: 'JetBrains Mono', Consolas, monospace; font-size: .6875rem; line-height: 1; white-space: nowrap; max-width: 100%; }
@@ -114,6 +118,7 @@ html, body { background: rgb(var(--ui-bg)); color: rgb(var(--ui-text)); font-fam
 
 /* text */
 .hb-eyebrow { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: rgb(var(--ui-mute)); }
+.hb-cap::first-letter { text-transform: uppercase; }
 .hb-title { font-size: .875rem; font-weight: 700; color: rgb(var(--ui-text)); line-height: 1.3; }
 .hb-help { color: rgb(var(--ui-mute)); font-size: .75rem; line-height: 1.5; }
 .hb-link { color: rgb(var(--ui-accent-text)); font-weight: 700; cursor: pointer; text-decoration: underline; text-decoration-color: rgb(var(--ui-accent) / .9); text-underline-offset: 2px; }

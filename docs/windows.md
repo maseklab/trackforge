@@ -60,8 +60,9 @@ While something is being made, the computer does not fall asleep. A job interrup
 ## Updates
 
 TrackForge updates itself. It downloads a new version in the background, verifies its checksum, tries it out and exchanges it when nothing is
-running and the window is closed, or at once with the button *Update now*. If the new version does not start, the previous one comes back. This
-can be switched off in *Settings → Application*.
+running and the window is closed, or at once with the button *Update now*. If the new version does not start, the previous one comes back, also
+when the computer was switched off in the middle of it. The settings and the queue are copied into `data\backup` before. Updates can be switched
+off in *Settings → Application*.
 
 ## Uninstalling
 

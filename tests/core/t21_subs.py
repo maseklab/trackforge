@@ -111,6 +111,10 @@ def main():
         if name == "ass" and what.startswith("convert"):       # on purpose different: dev.8 left the drawings in the text
             c.check(f"{tag}: no drawing is left as text" + (f" (dev.8 kept {len(got['old'][0][0]) - len(got['new'][0][0])} track of them)" if ref else ""),
                     "m 0 0 l" not in got["new"][4] and (not ref or "m 0 0 l" in got["old"][4]), got["new"][4][:300])
+        elif name == "dups" and what.startswith("convert"):    # … and it took a cover for a font
+            c.check(f"{tag}: the cover stays" + (", otherwise the same film as from dev.8" if ref else ""), got["new"][0][-1] and (not ref or not got["old"][0][-1]
+                    and got["old"][0][:-1] == got["new"][0][:-1] and len(got["new"][1]) == len(got["old"][1]) + 1 and not set(got["old"][1]) - set(got["new"][1])),
+                    f"{got['new'][0][-1]} {len(got['new'][1])}")
         elif ref:
             c.check(f"{tag}: the same film as from dev.8 ({len(got['new'][1])} packets)", got["old"][:2] == got["new"][:2],
                     f"{got['old'][0]}\n × {got['new'][0]}\n{got['new'][3][-500:]}")
@@ -147,6 +151,22 @@ def main():
             r = what(ctx, f)
         c.check(f"C5 {what.__name__}: the film is open in another program = it stays as it was", (r.status, r.reason, r.removed) == ("failed", "replace_failed", [])
                 and os.path.exists(f) and packets(f) == was and not [x for x in os.listdir(outd) if ".part" in x], str(r))
+    # what an independent review of 0.36.0-dev.8 found: the cover went away with the fonts, and other subtitles lost their Default flag
+    cover, film = os.path.join(outd, "cover.jpg"), os.path.join(outd, "covered.mkv")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", cover], check=True)
+    subprocess.run(["mkvmerge", "-q", "-o", film, m("ass"), "--attachment-mime-type", "image/jpeg", "--attach-file", cover], check=False)
+    files = [x["file_name"] for x in info(film)["attachments"]]
+    r = subs_fix.ass_to_srt(ctx, film)
+    c.check(f"C6 ASS to SRT takes the fonts away, the cover stays ({files})", r.status == "changed" and len(files) == 2 and [x["file_name"] for x in info(film)["attachments"]] == ["cover.jpg"],
+            f"{r.status} {info(film)['attachments']}")
+    flags = {}
+    for clear in (False, True):
+        shutil.copyfile(m("pgs"), f)
+        r = subs_fix.add_forced(ctx, f, clear_default=clear)
+        flags[clear] = r.status, [t["properties"]["default_track"] for t in subs_of(f)]
+    was = [t["properties"]["default_track"] for t in subs_of(m("pgs"))]
+    c.check("C7 a forced track is added and the other subtitles keep their Default flag, unless it is to be cleared", flags[False][0] == flags[True][0] == "changed"
+            and len(flags[False][1]) == len(was) + 1 and flags[False][1].count(True) == was.count(True) > 0 and not any(flags[True][1]), f"{was} {flags}")
     r = subs_fix.drop_empty(ctx, os.path.join(d, "media_version.txt"))
     c.check("C4 not a film: a reason, no exception", (r.status, r.reason) == ("failed", "probe_failed"), str(r))
     return c.done()

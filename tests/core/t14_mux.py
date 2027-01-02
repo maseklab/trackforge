@@ -17,9 +17,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from tfcheck import Checker, Var, args, denied, ensure_mux_media, load_suite, make_app, ref_mux_legacy, REPO
+from tfcheck import Checker, Var, args, cli, denied, ensure_mux_media, load_suite, make_app, ref_mux_legacy, REPO
 
-from trackforge_core import fallback, mux
+from trackforge_core import fallback, gap, mux, probe, recording
 from trackforge_core.context import Cancelled, Ctx
 
 NO_VALUE = {"--no-audio", "--no-subtitles", "--no-video", "--no-chapters", "--no-attachments"}
@@ -231,7 +231,6 @@ def main():
         both("move earlier, no trim", lambda app, s, o: pair(app, s, g, b, o, 1.0, -5.5, 0.0))
         both("stretched (PAL), subtitles", lambda app, s, o: pair(app, s, g, b, o, PAL, -0.8, 1.6))
         both("FLAC = never trimmed", lambda app, s, o: pair(app, s, g, m("dub_flac.mkv"), o, 1.0, 0.4, 0.0))
-        both("chapters of the dub", lambda app, s, o: pair(app, s, g, b, o, 1.0, 0.5, 0.0, chap=(False, True)))
         both("no subtitles", lambda app, s, o: pair(app, s, g, b, o, PAL, 0.5, 1.6, subs=False))
         both("preview, moved", lambda app, s, o: pair(app, s, g, b, o, 1.0, 0.5, 0.0, plan=big_plan(d)))
         both("preview, stretched", lambda app, s, o: pair(app, s, g, b, o, PAL, 0.5, 1.6, plan=big_plan(d)))
@@ -296,6 +295,13 @@ def main():
     if ref:
         c.check(f"B2 (dev.5 was wrong: {got['dev.5']:.3f} s)", not near(got["dev.5"], 6 / PAL, 0.03))
 
+    for tag, tempo, delay, want in (("moved later", 1.0, 0.5, [0.5, 20.5]), ("moved earlier", 1.0, -1.256, [0.0, 18.744]), ("stretched (PAL)", PAL, 0.5, [0.5, 20 / PAL + 0.5])):
+        out = os.path.join(outd, f"chapters_{delay}_{tempo:.2f}.mkv")
+        pair(new, new_s, m("good.mkv"), m("dub.mkv"), out, tempo, delay, 1.6 if tempo != 1 else 0.0, chap=(False, True))
+        txt = subprocess.run(["mkvextract", out, "chapters", "-s", "-"], capture_output=True, text=True, encoding="utf-8").stdout
+        got = [int(h) * 3600 + int(k) * 60 + float(s) for h, k, s in re.findall(r"CHAPTER\d+=(\d+):(\d+):([\d.]+)", txt)]
+        c.check(f"B2b chapters of the dub go with it, {tag}", len(got) == 2 and all(abs(x - y) < 0.003 for x, y in zip(got, want)) and "Dub" in txt, (got, want))
+
     broken = Var(sys.executable)       # a program that fails at once with FFmpeg's arguments
     for tag, what, src in (("ASS → SRT", "convert_ass_to_srt_in_mkv", "ass.mkv"),
                            ("empty subtitles", "clean_single_mkv_subtitles", "good.mkv")):
@@ -312,9 +318,9 @@ def main():
     f = copy("ass.mkv")
     new.convert_ass_to_srt_in_mkv(f)
     tr = [t["properties"] for t in info(f)["tracks"]]
-    c.check("B4 ASS → SRT keeps the flags hearing impaired and commentary, fonts and attachments go as before",
+    c.check("B4 ASS → SRT keeps the flags hearing impaired and commentary, and the cover (it used to go with the fonts)",
             [t["codec_id"] for t in tr[2:]] == ["S_TEXT/UTF8"] * 2 and tr[2].get("flag_hearing_impaired") is True
-            and tr[3].get("flag_commentary") is True and not info(f).get("attachments"), str(tr[2:]))
+            and tr[3].get("flag_commentary") is True and [x["file_name"] for x in info(f)["attachments"]] == ["cover.jpg"], str(tr[2:]))
     f = copy("good.mkv")
     before = packets(f)
     new.clean_single_mkv_subtitles(f)
@@ -386,6 +392,12 @@ def main():
         err = e
     c.check("C5 fallback fails: the file stays as it was, nothing left behind", err is not None and os.path.getsize(f) == size
             and not [x for x in os.listdir(outd) if x.startswith("_")], repr(err))
+    subprocess.run(["mkvpropedit", "-q", f, "--edit", "track:v1", "--set", "flag-default=1", "--edit", "track:a1", "--set", "flag-default=1"], check=True)
+    size = os.path.getsize(f)
+    fallback.add_tracks(Ctx(), f, [fallback.Spec(new.get_tracks(f)["audio"][0])], os.path.join(cdir, "ac3.mkv"), clear_default=True)
+    flags = [(t["type"], t["properties"]["default_track"]) for t in info(os.path.join(cdir, "ac3.mkv"))["tracks"]]
+    os.remove(os.path.join(cdir, "ac3.mkv"))
+    c.check("C5b with the Default flags cleared the picture keeps its own", flags[0] == ("video", True) and flags[1] == ("audio", False) and len(flags) == 3, str(flags))
     c.check("C6 trimming: how far the dub reaches, never with FLAC", abs(mux.overhang(40, 46, 0.96, -0.8) - 7.1167) < 1e-3
             and mux.can_trim([{"codec": "ac3"}]) and not mux.can_trim([{"codec": "ac3"}, {"codec": "FLAC"}])
             and mux.timecode(3723.4567) == "01:02:03.457")
@@ -401,6 +413,78 @@ def main():
             err.append(e.code)
     c.check("C7 the film is open in another program: an error, the film stays as it was, nothing left behind", err == ["replace_failed"] * 2
             and os.path.exists(out) and os.path.exists(f) and (packets(out), packets(f), sorted(os.listdir(cdir)), sorted(os.listdir(outd))) == there, f"{err} {os.listdir(cdir)}")
+
+    def pitch(path, idx):
+        r = subprocess.run(["ffmpeg", "-v", "error", "-ss", "2", "-t", "2", "-i", path, "-map", f"0:{idx}", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], capture_output=True)
+        x = np.frombuffer(r.stdout, "<i2").astype(float)
+        return round(float(np.argmax(np.abs(np.fft.rfft(x * np.hanning(len(x)))))) * 8000 / len(x), -1) if len(x) else None
+    # a recording: FFprobe has the tracks as they come in the data, mkvmerge sorts them or does not know all of them
+    tone = lambda *f: [x for k in f for x in ("-f", "lavfi", "-i", f"sine={k}:r=48000:d=12")]                              # noqa: E731
+    rec, lost = os.path.join(outd, "recording.mpg"), os.path.join(outd, "recording.m2ts")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=12", *tone(300, 700, 1100, 1500), *(x for k in range(5) for x in ("-map", str(k))),
+                    "-c:v", "mpeg2video", "-c:a", "ac3", "-c:a:1", "mp2", "-f", "vob", rec], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", rec, "-map", "0", "-c", "copy", "-f", "mpegts", "-mpegts_m2ts_mode", "1", lost], check=True)
+    got, said = [], []
+    for path in (rec, lost):
+        seen = Ctx(on_event=said.append)
+        t = probe.probe_tracks(seen, path)
+        order = [x["id"] for x in info(path)["tracks"] if x["type"] == "audio"]
+        for a in t["audio"]:
+            o = os.path.join(cdir, "rec.mkv")
+            mux.run(Ctx(), mux.Job(good=m("good.mkv"), dub=path, out=o, video_ids=tg["mkv_v"], items=[mux.Item(0, "audio", tg["audio"][0]), mux.Item(1, "audio", a)], delay_ms=0))
+            got.append((os.path.basename(path), a["idx"], a["mkv_id"], pitch(path, a["idx"]), pitch(o, 2), len(probe.probe_tracks(Ctx(), o)["audio"]) == 2))
+            os.remove(o)
+        got.append((order, [a["mkv_id"] for a in t["audio"]]))
+    c.check("C8 a recording, where the tools count the tracks differently: the chosen track is the one that gets into the film", len([x for x in got if len(x) > 2]) >= 6 and
+            all(x[3] == x[4] and x[5] for x in got if len(x) > 2) and {x[3] for x in got if len(x) > 2 and x[0] == "recording.mpg"} == {300, 700, 1100, 1500}, got)
+    c.check("C8b … a track mkvmerge cannot read is not offered, the log says which one", [e["codec"] for e in said if e["code"] == "probe.unread"] in (["mp2"], []) and
+            len(probe.probe_tracks(Ctx(), lost)["audio"]) + len([e for e in said if e["code"] == "probe.unread"]) == 4, [e for e in said if e["code"] == "probe.unread"])
+    mix = [{"index": 1, "codec_name": "ac3"}, {"index": 2, "codec_name": "dts"}]
+    c.check("C8c a Matroska file goes by the order, as always", probe.same_tracks(mix, [{"id": 4, "codec": "DTS", "properties": {"number": 9}}]) == {1: {"id": 4, "codec": "DTS", "properties": {"number": 9}}, 2: {}} and
+            probe.same_tracks([dict(x, id="0x1") for x in mix], []) == {1: {}, 2: {}})
+    where, text = os.path.join(outd, "recordings"), os.path.join(outd, "note.ts")
+    with open(text, "w") as fh:
+        fh.write("no recording " * 50)
+    made, seen = recording.as_mkv(Ctx(), rec, where), []
+    kinds = [recording.is_recording(Ctx(), x) for x in (rec, lost, m("dub.mkv"), text, made, os.path.join(outd, "nothing.ts"))]
+    first = [(s.mkv_id, s.first_ms) for s in gap.starts(Ctx(), made)]
+    c.check("C9 a recording as a Matroska file: every sound, from zero", kinds == [True, True, False, False, False, False] and [n for n, _ in first] == [1, 2, 3, 4] and all(0 <= t <= 40 for _, t in first) and
+            min(s.first_ms for s in gap.starts(Ctx(), rec)) > 400 and [pitch(made, n) for n in range(1, 5)] == [pitch(rec, s["idx"]) for s in sorted(probe.probe_tracks(Ctx(), rec)["audio"], key=lambda s: s["mkv_id"])],
+            (kinds, first, [pitch(made, n) for n in range(1, 5)]))
+    plain, cut = os.path.join(outd, "plain.mp4"), os.path.join(outd, "cut.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=12", *tone(300), "-c:v", "mpeg4", "-g", "100", "-c:a", "aac", plain], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "1.37", "-i", plain, "-c", "copy", cut], check=True)
+    kinds = [recording.needs_mkv(Ctx(), x) for x in (plain, cut, rec, m("dub.mkv"), text)]
+    c.check("C9c an MP4 with a piece cut off only on paper needs it as well, an ordinary one does not", kinds == [False, True, True, False, False], kinds)
+    when = os.stat(made).st_mtime_ns
+    again = recording.as_mkv(Ctx(on_event=seen.append), rec, where)
+    os.utime(rec, (time.time() + 9, time.time() + 9))
+    other = recording.place(rec, where)
+    full, shutil.disk_usage = shutil.disk_usage, lambda p: SimpleNamespace(free=1000)
+    codes = []
+    try:
+        recording.as_mkv(Ctx(), rec, where)
+    except recording.RecordingError as e:
+        codes.append(e.code)
+    finally:
+        shutil.disk_usage = full
+    t0 = time.time()
+    try:
+        recording.as_mkv(Ctx(cancel=lambda: time.time() - t0 > 0.05), rec, where)
+    except Cancelled:
+        codes.append("cancelled")
+    left = [f for _d, _s, fs in os.walk(where) for f in fs]
+    c.check("C9b it is used again until the recording changes; no room or a cancel: nothing is left behind", again == made and os.stat(made).st_mtime_ns == when and not seen and other != made and
+            codes == ["no_space", "cancelled"] and left == ["recording.mkv"], (codes, left, seen))
+    got, o = "written", os.path.join(outd, "from_recording.mkv")
+    try:
+        pair(new, new_s, m("good.mkv"), rec, o, 1.0, 0.5, 0.0)
+    except Exception as e:
+        got = str(e)
+    by_hand = manual(new, new_s, m("good.mkv"), rec, o, 0, 25, 25)
+    rc, said, _err = cli("solve", m("good.mkv"), rec)
+    c.check("C10 the desktop window and the command line refuse a recording before measuring, the window says what to do", "MKVToolNix" in got and not by_hand and not os.path.exists(o) and
+            rc != 0 and said and "recording" in json.dumps(said["error"]), (got, by_hand, rc, said))
     subprocess.Popen = _Popen
     return c.done()
 

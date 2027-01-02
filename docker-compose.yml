@@ -3,6 +3,7 @@ services:
     image: ghcr.io/maseklab/trackforge:latest   # development versions: :dev
     container_name: trackforge
     restart: unless-stopped
+    stop_grace_period: 1m                       # a header that is just being written into a film is finished before the container stops
     network_mode: host                          # web on port 8484; TrackForge then sees real addresses (home network without a password)
     # ports:                                    # without host network: remove network_mode above and use this
     #   - "8484:8484"

@@ -68,9 +68,19 @@ def main():
     c.check("A2 languages", read.knows("cze") and read.knows("und") and read.knows("") and not read.knows("rus") and not read.knows("jpn"))
     fixed = {("PIný ideálů.", "cze"): "Plný ideálů.", ("oženil se s ltalkou", "cze"): "oženil se s Italkou", ("lhát, lze, lva, lněný, lndie", "cze"): "lhát, lze, lva, lněný, Indie", ("Co to děIáš?", "cze"): "Co to děláš?",
              ("v 6:O0 ráno", "cze"): "v 6:00 ráno", ("l thought l'm", "eng"): "I thought I'm", ("Iťs", "eng"): "It's", ("Iť's", "eng"): "It's", ("„Oznámení\"", "cze"): "„Oznámení“", ("McIntyre", "eng"): "McIntyre",
-             ("l'homme", "fre"): "l'homme", ("AIfred BIake", "eng"): "Alfred Blake", ("Buď zticha, lžeš.", "cze"): "Buď zticha, lžeš.", ("KlNO", "cze"): "KINO", ("s l'talkou", "cze"): "s Italkou"}
+             ("l'homme", "fre"): "l'homme", ("AIfred BIake", "eng"): "Alfred Blake", ("Buď zticha, lžeš.", "cze"): "Buď zticha, lžeš.", ("KlNO", "cze"): "KINO", ("s l'talkou", "cze"): "s Italkou",
+             ("Add 2 l of water.", "eng"): "Add 2 l of water.", ("He weighs 180 lbs.", "eng"): "He weighs 180 lbs.", ("Acme ltd. and l", "eng"): "Acme ltd. and I", ("lgbt práva", "cze"): "lgbt práva", ("AIl right", "eng"): "All right",
+             ("Jeho kráľ, ľEurope", "cze"): "Jeho kráľ, l'Europe", ("lf lt's", "eng"): "If It's"}
     got = {k: words.polish(*k) for k in fixed}
     c.check("A3 certain mistakes are put right, right words stay", got == fixed, {k: v for k, v in got.items() if v != fixed[k]})
+    some = {w: words.hooks(w, [0.95 if k != w.index("tte") else 0.7 for k in range(len(w))], lang) for lang, rows in (
+        ("cze", "Charlotte Juliette Brigitte Annette Corvette baguette latte roulette omelette Vratte pustte Zaplatte odlette nechytte Rozsvitte"), ("slo", "Vrátte silhouette")) for w in rows.split()}
+    c.check("A3b a lost hook is put back in imperatives only, and what is not certain stays in doubt", [x for x, _s in some.values()] == "Charlotte Juliette Brigitte Annette Corvette baguette latte roulette omelette Vraťte "
+            "pusťte Zaplaťte odleťte nechyťte Rozsviťte Vráťte silhouette".split() and all((min(s) >= words.SURE) == ("ť" in x) for x, s in some.values()), {k: v[0] for k, v in some.items()})
+    dim = [read.Line("Ahoj", [0.99] * 4, 0.9, 0, False, None), read.Line("", [], 0.95, 0, False, None, 2)]
+    half, none = read.Cue(1.0, 2.0, dim), read.Cue(3.0, 4.0, dim[1:])
+    whole = read.Text(cues=read.merged([half, none, read.Cue(4.0, 5.0, dim[1:])]))
+    c.check("A3c ink without a letter: the caption stays and is shown to a person, also when nothing of it was read", len(whole.cues) == 3 and whole.unsure() == [0, 1, 2] and [x.text() for x in whole.cues] == ["Ahoj", "", ""])
     sure = [1.0] * 3
     f = words.Film([("Měl jsem. Měl tam Karel", [1.0] * 23)])
     c.check("A4 a doubtful word is helped by those the film knows", f.help("MěI", [1, 1, 0.3])[0] == "Měl" and f.help("MěI", sure)[0] == "MěI" and f.help("Karol", [1, 1, 1, 0.3, 1])[0] == "Karol")

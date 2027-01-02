@@ -40,6 +40,7 @@ try:
     from trackforge_core import measure as tfc_measure
     from trackforge_core import mux as tfc_mux
     from trackforge_core import probe as tfc_probe
+    from trackforge_core import recording as tfc_recording
     from trackforge_core import repair as tfc_repair
     from trackforge_core import roles as tfc_roles
     from trackforge_core import subs as tfc_subs
@@ -65,7 +66,7 @@ except ImportError as _core_err:
 
 APP_NAME = "TrackForge"
 # Verze: jediný zdroj pravdy je soubor VERSION v kořeni repozitáře (jako u HB Clusteru, povyšuje scripts/bump_version.py).
-FALLBACK_VERSION = "0.36.0-dev.8"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
+FALLBACK_VERSION = "0.36.0-dev.9"  # záloha, když soubor VERSION chybí – udržuje scripts/bump_version.py, ručně neměnit
 
 
 def _load_app_version():
@@ -4444,6 +4445,8 @@ class TrackForgeApp:
             self.log("   -> Skládám MKV (mkvmerge, ostatní stopy beze změny)…")
         elif c == "probe.mkvmerge_warning":
             self.log(f"⚠️ Varování mkvmerge -J: {ev['message']}")
+        elif c == "probe.unread":
+            self.log(f"⚠️ Stopu [{ev['idx']}] {ev['lang'].upper()} {ev['codec']} z nahrávky {os.path.basename(ev['path'])} mkvmerge neumí přečíst, do filmu se dát nedá.")
 
     def compute_optical_offset(self, start_time, duration, file_good, file_bad):
         """Posun podle střihů obrazu (jádro) – pro pomocníka Chirurga."""
@@ -4460,10 +4463,18 @@ class TrackForgeApp:
         except tfc_mux.MuxError as e:
             raise Exception(tfc_texts.mux_error_text(e.code, e.detail, "cs")) from e
 
+    def check_recording(self, *files):
+        """Nahrávka (TS, M2TS, MPG) má vlastní hodiny: mkvmerge by změřený posun použil jinam. Web si z ní nejdřív sám udělá MKV."""
+        for f in files:
+            if tfc_recording.is_recording(self.core_ctx(), f):
+                raise Exception(f"Soubor {os.path.basename(f)} je nahrávka (TS, M2TS nebo MPG). Její časy nezačínají od nuly, dabing by tedy skončil jinde, "
+                                "než se změřilo. Nejdřív z ní v MKVToolNix udělejte MKV (obraz ani zvuk se tím nezmění) a vyberte to.")
+
     def analyze_and_mux_pair(self, file_good, file_bad, file_out, idx_g_ref, idx_b_ref, num_points, mode_str,
                              sel_good_aud, keep_g_chap, sel_bad_aud, keep_b_chap, all_subs, v_mkv_ids,
                              interactive=True, auto_stretch=True, auto_trim=True, plan=None):
         self.check_not_source(file_out, file_good, file_bad)
+        self.check_recording(file_good, file_bad)
         temp_dir = tempfile.mkdtemp(dir=self.temp_dir_var.get() if os.path.exists(self.temp_dir_var.get()) else None)
         try:
             src_tags = self.mkv_read_tags(file_good)  # globální tagy kvalitního zdroje, čtené PŘED muxem
@@ -4916,6 +4927,7 @@ class TrackForgeApp:
     def manual_mux(self, file_out, delay_ms, fps_src, fps_tgt, sel_good_aud, sel_bad_aud, all_subs, keep_g_chap, keep_b_chap):
         """Chirurg: složení podle ručně zadaného posunu a snímkování (jádro) a post-processing."""
         self.check_not_source(file_out, self.m_file_good, self.m_file_bad)
+        self.check_recording(self.m_file_good, self.m_file_bad)
         src_tags = self.mkv_read_tags(self.m_file_good)
         dur_g = self.get_duration(self.m_file_good)
         tempo = fps_tgt / fps_src

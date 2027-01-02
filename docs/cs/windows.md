@@ -60,7 +60,8 @@ Dokud se něco zpracovává, počítač neusne. Po vypnutí uprostřed práce ú
 ## Aktualizace
 
 TrackForge se aktualizuje sám. Novou verzi stáhne na pozadí, ověří její otisk, zkusí ji spustit a vymění, až nic neběží a okno je zavřené, nebo
-hned tlačítkem *Aktualizovat teď*. Kdyby se nová verze nespustila, vrátí se předchozí. Vypnout to jde v *Nastavení → Aplikace*.
+hned tlačítkem *Aktualizovat teď*. Kdyby se nová verze nespustila, vrátí se předchozí, i když se počítač uprostřed
+vypnul. Nastavení a fronta se předtím zkopírují do `data\backup`. Vypnout to jde v *Nastavení → Aplikace*.
 
 ## Odinstalace
 

@@ -6,12 +6,9 @@
   TF.parts['tf-pick'] = {
     props: { kind: { default: 'video' }, side: { default: 'good' }, title: String, hint: String, value: { default: '' } },
     emits: ['pick'],
-    data: () => ({ d: { path: '', shown: '', dirs: [], files: [], parent: null }, q: '', loading: true, slow: false, newest: false, asking: false }),
+    data: () => ({ d: { path: '', shown: '', crumbs: [], dirs: [], files: [], parent: null }, q: '', loading: true, slow: false, newest: false, asking: false }),
     computed: {
-      crumbs() {
-        const parts = this.d.shown ? this.d.shown.split('/') : [], base = this.d.path.slice(0, this.d.path.length - this.d.shown.length);
-        return parts.map((name, i) => ({ name, path: base + parts.slice(0, i + 1).join('/') }));
-      },
+      crumbs() { return this.d.crumbs || []; },
       rows() {
         const words = this.q.toLowerCase().split(/\s+/).filter(Boolean), ok = x => words.every(w => x.name.toLowerCase().includes(w));
         const order = a => (this.newest ? [...a].sort((x, y) => (y.mtime || 0) - (x.mtime || 0)) : a);
@@ -68,6 +65,7 @@
   TF.parts['tf-pick-win'] = {
     props: { kind: String, side: String, title: String, hint: String, yes: String },
     emits: ['done', 'close'],
+    mixins: [TF.layer],
     data: () => ({ v: '' }),
     computed: { short() { return this.v.split(/[\\/]/).pop(); } },
     template: `<div class="hb-modal-ov !z-[56]" role="dialog" aria-modal="true" @click.self="$emit('close')"><div class="hb-card hb-modal hb-modal-m space-y-3" data-pick-win>

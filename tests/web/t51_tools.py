@@ -188,6 +188,8 @@ def pages(c, s, film, shots):
         pg.wait_for_selector("[data-tool-todo]")
         look(pg, "pc_cards_film")
         todo = pg.evaluate("[...document.querySelectorAll('[data-tool-todo]')].map(e => e.closest('[data-tool-card]').dataset.toolCard)")
+        first = pg.evaluate("[...document.querySelectorAll('[data-found-tool]')].map(e => e.dataset.foundTool)")
+        c.check("J5b one film: what can be done with it is said above the cards", bool(first) and first == [x for x in todo if x not in ("files", "sync")], (first, todo))
         pg.locator("[data-tool-card=tracks]").click()
         pg.wait_for_selector("[data-dub-add]")
         pg.wait_for_timeout(500)

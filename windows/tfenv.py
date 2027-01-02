@@ -183,15 +183,48 @@ def _move(a, b, tries=40):
 
 
 def exchange():
-    """app → app.old, app.new → app. Nothing of the program may be running. An error leaves the old program in its place."""
-    shutil.rmtree(path_of("app.old"), ignore_errors=True)
-    _move(path_of("app"), path_of("app.old"))
+    """app → app.old, app.new → app. Nothing of the program may be running. An error leaves the old program in its place, and the version
+    that could not be put there does not wait for the next try: it is downloaded again after a day (update.AGAIN)."""
     try:
-        _move(path_of("app.new"), path_of("app"))
+        shutil.rmtree(path_of("app.old"), ignore_errors=True)
+        _move(path_of("app"), path_of("app.old"))
+        try:
+            _move(path_of("app.new"), path_of("app"))
+        except OSError:
+            _move(path_of("app.old"), path_of("app"))
+            raise
     except OSError:
-        _move(path_of("app.old"), path_of("app"))
+        try:
+            os.remove(path_of("app.new/ready.json"))               # first: a folder that cannot be removed whole does not count any more
+        except OSError:
+            pass
+        shutil.rmtree(path_of("app.new"), ignore_errors=True)
         raise
     root_files()
+
+
+def _trial():
+    return os.path.join(home(), "trial.json")
+
+
+def trial_begins(old, new):
+    """Written before the exchange: the computer may be switched off while the new version starts for the first time."""
+    write_json(_trial(), {"from": old, "to": new, "at": time.time()})
+
+
+def trial_ends():
+    try:
+        os.remove(_trial())
+    except OSError:
+        pass
+
+
+def trial_left():
+    """(old, new) of a version that was put in its place and has not started yet, None = there is none."""
+    t = read_json(_trial())
+    if isinstance(t, dict) and t.get("to") and t["to"] == version(path_of("app")) and os.path.isdir(path_of("app.old")):
+        return t.get("from") or "", t["to"]
+    return None
 
 
 def go_back():
@@ -205,7 +238,7 @@ def go_back():
 
 def root_files():
     """Files next to the folder app (TrackForge.exe, the uninstaller, README) as the program has them. A running .exe can be renamed,
-    not overwritten."""
+    not overwritten; the new one is written whole before the old one gives way."""
     src = path_of("app/windows/root")
     for n in os.listdir(src) if os.path.isdir(src) else ():
         a, b = os.path.join(src, n), path_of(n)
@@ -216,11 +249,18 @@ def root_files():
                 with open(b, "rb") as fh:
                     if fh.read() == new:
                         continue
-                shutil.rmtree(b + ".old", ignore_errors=True)
+            with open(b + ".new", "wb") as fh:
+                fh.write(new)
+            had = os.path.exists(b)
+            if had:
                 if os.path.exists(b + ".old"):
                     os.remove(b + ".old")
                 os.rename(b, b + ".old")
-            with open(b, "wb") as fh:
-                fh.write(new)
+            try:
+                os.rename(b + ".new", b)
+            except OSError:
+                if had:
+                    os.rename(b + ".old", b)
+                raise
         except OSError:
             continue                                           # the old one stays, it works as well

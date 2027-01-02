@@ -1,12 +1,13 @@
 """Repairs of a finished film other than its DTS cores and the start of its sound: an AC-3 for a language without one, tracks that
-go away (a commentary, audio description), subtitles, junk in the header, order and names. They work on an unfinished copy; at the
-end the whole copy is compared with the film, packet by packet: the picture and every track that was meant to stay must be there
-unchanged. Only a header is changed directly in the film, and only when the user wants the film itself to be repaired."""
+go away (a commentary, audio description), subtitles, junk in the header, order and names. The first step that changes something makes
+an unfinished copy and the others work on it; at the end the whole copy is compared with the film, packet by packet: the picture and
+every track that was meant to stay must be there unchanged. Only a header is changed directly in the film, and only when the user
+wants the film itself to be repaired (a film with another name on the disk gets a copy of its own first, mux.own_file)."""
 import os
 import shutil
 from dataclasses import asdict, dataclass, field, replace
 
-from . import clean, fallback, finish
+from . import clean, finish
 from .context import ToolError
 from .dts.first_frame import same_first_frame
 from .dts.merge import _attachments, _chapters, _same_chapters
@@ -18,7 +19,6 @@ from .probe import get_duration, mkvmerge_info, normalize_lang, probe_tracks, sa
 
 SHIFT_TOL = 0.0011            # s; the whole track moved by more than the rounding of mkvmerge
 SHORT = ("truehd", "mlp")     # more than a thousand packets a second: one hash of the whole track, times only at both ends
-CHUNK = 8 * 1024 * 1024
 
 
 @dataclass
@@ -168,30 +168,6 @@ def compare(ctx, film, copy, gone=(), lost_subs=0, pictures=0, names=False, atta
 # ---------------------------------------------------------------------------------------------------
 # The repairs
 # ---------------------------------------------------------------------------------------------------
-def copy_file(ctx, src, dst):
-    """A plain copy with progress; nothing is left behind when it is stopped."""
-    if os.path.exists(dst) and os.path.samefile(src, dst):    # opening it for writing would empty the film
-        raise OSError(f"a film cannot be copied over itself: {src}")
-    size, done = os.path.getsize(src), 0
-    ctx.emit("work.copy", path=src)
-    try:
-        with open(src, "rb") as a, open(dst, "wb") as b:
-            while True:
-                ctx.check()
-                x = a.read(CHUNK)
-                if not x:
-                    break
-                b.write(x)
-                done += len(x)
-                ctx.progress(min(0.99, done / max(1, size)))
-    except BaseException:
-        try:
-            os.remove(dst)
-        except OSError:
-            pass
-        raise
-
-
 def drop_audio(ctx, film, copy, idx, started=False, gone=()):
     """Removes audio tracks (FFprobe indexes in the film). started: copy already exists and lacks only the tracks in gone."""
     was = [a["idx"] for a in probe_tracks(ctx, film, estimate=False)["audio"]]
@@ -206,36 +182,27 @@ def drop_audio(ctx, film, copy, idx, started=False, gone=()):
         finish.make_copy(ctx, film, copy, drop_audio=ids)
 
 
-def header_only(kinds, found):
-    """Can the repair be done by writing into the header alone? found: look.look of the film."""
+def header_only(kinds, found, info=None):
+    """Can the repair be done by writing into the header alone? found: look.look of the film, info: probe.mkvmerge_info of it as it is now."""
+    if info and "clean" in kinds and all(clean.picture_tracks(info)):
+        return False                                      # a cover stored as video cannot be taken out of the header
     return not set(kinds) - {"clean", "style", "mark"} and not (found.get("clean") or {}).get("pictures") and not (found.get("style") or {}).get("order")
 
 
 def run(ctx, film, copy, opt, dropped=(), gone=(), started=False, changed_subs=0):
     """opt: finish.Finish with the wanted steps. copy == film: only for header_only repairs. started: copy already holds the film (its
     cores, dubs, start of sound or tracks were repaired; gone = tracks of the film that are not the same in it any more, changed_subs =
-    how many subtitle tracks have got more captions). Returns Upkeep."""
+    how many subtitle tracks have got more captions), otherwise there is no copy until something changes. Returns Upkeep."""
     r = Upkeep()
     dur, direct = get_duration(ctx, film), copy == film
+    if direct:
+        opt = replace(opt, order=None)                    # look.style did not object to the order; another one would mean the whole film written anew, unchecked
     if dropped:
         r.done.append({"step": "drop", "status": "changed", "tracks": list(dropped)})
-    r.changed = started
     with ctx.span(0.0, 0.6):
-        if not started and not direct:
-            specs = finish.specs_of(ctx, film, opt)
-            with ctx.span(0.0, 0.6):
-                if specs:                                 # the first step that writes the film makes the copy
-                    fallback.add_tracks(ctx, film, specs, copy)
-                    r.done.append({"step": "fallback", "status": "changed", "added": [{"lang": s.track["lang_raw"], "source": s.track.get("codec", ""), "codec": s.codec,
-                                                                                       "rate": s.bitrate} for s in specs]})
-                    r.changed = True
-                else:
-                    copy_file(ctx, film, copy)
-            opt = replace(opt, fallback="", ac3=None)
-        with ctx.span(0.0 if started or direct else 0.6, 1.0):
-            f = finish.run(ctx, copy, opt, expected_duration=dur)
+        f = finish.run(ctx, copy, opt, expected_duration=dur, source=None if started or direct else film)
     r.done += f.done
-    r.changed = r.changed or f.changed
+    r.changed = started or f.changed
     r.problem, r.detail, r.warnings = f.problem, f.detail, f.warnings
     if r.problem in ("no_video", "no_audio") and (direct or clean.check(ctx, film).problem == r.problem):
         r.problem = r.detail = ""                         # the film was like that before

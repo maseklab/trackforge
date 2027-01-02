@@ -10,11 +10,12 @@ C  folders: library and folder with dubs, names, twice, foreign paths; a repair 
 G  quick work: a film or a folder anywhere on the computer, without adding it to the library; what was moved leaves the list
 D  settings: another port, a restart, a port taken by another program; a crash of the server; the end
 E  update: a newer version is found, checked, tried out and exchanged; a wrong checksum, a version that does not pass the trial and
-   one that does not start: the old one goes on
+   one that does not start: the old one goes on; an exchange that was interrupted or failed
 F  its pages in a browser (only with Playwright)"""
 import functools
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
 import shutil
@@ -376,6 +377,11 @@ def main():
         c.check("B3 a second start only shows the running one and ends", q.returncode == 0 and s.running()["pid"] == first)
         c.check("B4 it answers only to this computer", s.desk()[1]["lan"] is False and (WIN or f"127.0.0.1:{r['port']}" in subprocess.run(["sh", "-c", "ss -ltn 2>/dev/null || cat /dev/null"], capture_output=True, text=True).stdout or not shutil.which("ss")))
 
+        foreign = s.api("/api/desktop/folders", {"path": s.dir}, headers={"Host": f"evil.example:{r['port']}", "Sec-Fetch-Site": "same-origin"})
+        seen = [s.api("/api/state", headers={"Host": h})[1]["desktop"]["here"] for h in (f"localhost:{r['port']}", f"127.0.0.1:{r['port']}", "evil.example")]
+        c.check("B5 a page from the internet whose name leads to this computer connects no folder of the disk", foreign[0] == 403 and foreign[1].get("detail") == "only_here" and s.desk()[1]["folders"] == []
+                and seen == [True, True, False], (foreign, seen))
+
         # --- C
         lib, src = os.path.join(s.dir, "disk", "Filmy"), os.path.join(s.dir, "stahování", "Filmy")
         for d in (os.path.join(lib, "A"), src):
@@ -489,6 +495,8 @@ def main():
         u = s.until(lambda u: bool(u["last"]))
         c.check("E5 exchanged: the new version, the same folders and films", r and s.api("/api/health")[1]["version"] == "0.99.0-dev.2" and u and u["last"]["ok"] and len(s.desk()[1]["folders"]) == 1
                 and s.api("/api/state")[1]["library"]["states"]["all"] >= 1, (r, u, s.log()[-800:]))
+        kept = os.listdir(os.path.join(s.home, "data", "backup"))
+        c.check("E5b the database was copied before the other version opened it", len(kept) == 1 and kept[0].startswith(f"trackforge-{m['version']}-"), kept)
         # passes the trial, but the server itself ends at once
         repack(zp, feed, "0.99.0-dev.3", lambda n, b: b.replace(b"def main():\n", b"def main():\n    raise SystemExit(7)\n", 1) if n == "trackforge_web/desktop.py" else b)
         s.desk("", {"values": {"auto_update": True}})
@@ -506,6 +514,48 @@ def main():
         s.gone()
         left = sorted(n for n in os.listdir(s.root) if n.startswith("app"))
         c.check("E8 one environment, no rubbish", len([n for n in os.listdir(s.home) if n.startswith("env-")]) == 1 and "app.bad" not in left and "app" in left, left)
+
+        # the exchange was interrupted: 0.99.0-dev.3, which does not start, is already in its place
+        app, old, new = (os.path.join(s.root, n) for n in ("app", "app.old", "app.new"))
+        shutil.rmtree(old, ignore_errors=True)
+        os.rename(app, old)
+        os.rename(new, app)
+        with open(os.path.join(s.home, "trial.json"), "w", encoding="utf-8") as fh:
+            json.dump({"from": "0.99.0-dev.2", "to": "0.99.0-dev.3"}, fh)
+        r = s.start("--background")
+        c.check("E9 switched off while a new version was starting for the first time: the previous one still comes back", r and s.api("/api/health")[1]["version"] == "0.99.0-dev.2"
+                and not os.path.exists(os.path.join(s.home, "trial.json")) and not os.path.exists(old), (r, os.listdir(s.root), s.log()[-700:]))
+        s.desk("/do", {"action": "quit"})
+        s.gone()
+        # app.old is a file nobody removes: the program cannot be moved there
+        shutil.copytree(app, new)
+        with open(os.path.join(new, "VERSION"), "w", encoding="utf-8") as fh:
+            fh.write("0.99.0-dev.4")
+        with open(os.path.join(new, "ready.json"), "w", encoding="utf-8") as fh:
+            json.dump({"version": "0.99.0-dev.4"}, fh)
+        with open(old, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        r = s.start("--background")
+        u = s.until(lambda u: u["last"] and u["last"]["to"] == "0.99.0-dev.4")
+        c.check("E10 an exchange that fails: the old version runs on and the new one is not tried over and over", r and s.api("/api/health")[1]["version"] == "0.99.0-dev.2" and u and not u["last"]["ok"]
+                and not os.path.exists(new), (r, u, os.listdir(s.root)))
+        s.desk("/do", {"action": "quit"})
+        s.gone()
+        os.remove(old)
+        spec = importlib.util.spec_from_file_location("tfenv_app", os.path.join(app, "windows", "tfenv.py"))
+        env = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(env)
+        n = "README.txt"
+        with open(os.path.join(app, "windows", "root", n), "rb") as fh:
+            right = fh.read()
+        with open(os.path.join(s.root, n), "wb") as fh:
+            fh.write(b"old")
+        os.makedirs(os.path.join(s.root, n + ".new", "x"))
+        env.root_files()
+        held = open(os.path.join(s.root, n), "rb").read() == b"old"
+        shutil.rmtree(os.path.join(s.root, n + ".new"))
+        env.root_files()
+        c.check("E11 a file next to the program that cannot be written does not disappear", held and open(os.path.join(s.root, n), "rb").read() == right, held)
     finally:
         try:
             s.desk("/do", {"action": "quit"})

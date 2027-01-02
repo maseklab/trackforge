@@ -12,9 +12,9 @@ import subprocess
 
 from tfcheck import Checker, args, ensure_clean_media, ensure_subs_media, media_env, media_tool
 
-from trackforge_core import Ctx, finish, look, plan, upkeep
+from trackforge_core import Ctx, finish, look, plan, tags, upkeep
 from trackforge_core.mux import MuxError
-from trackforge_core.probe import probe_tracks
+from trackforge_core.probe import mkvmerge_info, probe_tracks
 
 
 def sha(p):
@@ -149,6 +149,12 @@ def main():
             not upkeep.header_only(["clean", "ac3"], {}) and not upkeep.header_only(["clean"], look.look(ctx, os.path.join(clean_d, "picture.mkv"))))
     r = upkeep.run(ctx, junk, junk, F(clean=True))
     c.check("D2 cleaned in place without writing the film anew", r.changed and not r.problem and os.stat(junk).st_ino == ino and [packets(junk, i) for i in range(5)] == pk and "clean" not in look.look(ctx, junk), r.to_dict())
+    shutil.copy(film, junk)
+    ino, was = os.stat(junk).st_ino, [t["lang_raw"] for t in probe_tracks(ctx, junk)["audio"]]
+    r = upkeep.run(ctx, junk, junk, F(order=[was[1], was[0]], clear_default=True))
+    c.check("D4 another order of the tracks is never written straight into the film", os.stat(junk).st_ino == ino and [t["lang_raw"] for t in probe_tracks(ctx, junk)["audio"]] == was and not r.problem, r.to_dict())
+    c.check("D5 a cover stored as video that the list does not know yet: not the header only", upkeep.header_only(["clean"], {}) and
+            not upkeep.header_only(["clean"], {}, mkvmerge_info(ctx, os.path.join(clean_d, "picture.mkv"))) and upkeep.header_only(["clean"], {}, mkvmerge_info(ctx, junk)))
     c.check("D3 no unfinished files", [x for x in os.listdir(w) if x.endswith(".part") and x != os.path.basename(copy)] == [])
 
     # --- E
@@ -169,6 +175,27 @@ def main():
     c.check("E4 the choice, order and names of one episode for another", keys(z, "audio") == keys(q, "audio") and keys(z, "subs") == keys(q, "subs") and {e["key"] for e in z if e["include"]} == {e["key"] for e in q if e["include"]}
             and next(e for e in z if e["key"] == p[1]["key"])["name"] == "Mine",
             [e["key"] for e in z])
+    srt, txt, said = os.path.join(w, "film.cs.srt"), os.path.join(w, "film.cs.vtt"), []
+    for f in (srt, txt):
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write(("WEBVTT\n\n" if f == txt else "1\n") + "00:00:01,000 --> 00:00:03,000\nAhoj\n".replace(",", "." if f == txt else ","))
+    with open(os.path.join(w, "two.srt"), "w", encoding="utf-8") as fh:
+        fh.write("1\n00:00:01,000 --> 00:00:03,000\nAhoj\n\n2\n00:00:05,000 --> 00:00:07,000\nNashle\n")
+    chosen = [plan.external(ctx, f, n) for n, f in enumerate((srt, txt), 1)]
+    with open(txt, "w", encoding="utf-8") as fh:
+        fh.write("WEBVTT\n\n")
+    os.remove(srt)
+    shutil.copy(os.path.join(w, "two.srt"), os.path.join(w, "other.srt"))
+    chosen.append(plan.external(ctx, os.path.join(w, "other.srt"), 3))
+    chosen[2]["external"]["fit"] = {"status": "verified", "tempo": 1.0, "parts": [{"first": 0, "last": 6, "delay": 1.5}], "lines": 7}
+    for e in chosen:
+        try:
+            said.append(plan.items(ctx, [*p, e], film, None, w))
+        except MuxError as err:
+            said.append(err.code)
+    c.check("E5 a separate file that was chosen and is gone, or has nothing in it: an error, never a film without it", said == ["file_gone", "file_empty", "file_changed"], said)
+    o = plan.origins([e for e in [*p, chosen[0]] if e["src"] != 1], tags.VERIFIED), plan.origins([e for e in p if e["src"] != 1], tags.VERIFIED)
+    c.check("E6 the tags of a film without separate subtitles do not speak of them", o[0][1].changed and not o[1][1].changed, o)
     return c.done()
 
 

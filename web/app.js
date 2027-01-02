@@ -40,6 +40,8 @@
       frozenAll() { return this.S.frozen > 0 && this.S.frozen >= (this.S.jobs.RUNNING || 0); },
     },
     watch: {
+      'S.tab'() { this.more = false; },
+      'S.sub'() { this.more = false; },
       // the Windows application: a film or a folder opened from Explorer – the tools with it
       opened: { immediate: true, handler(o) {
         const key = 'tf-opened'; let last = 0;
@@ -88,7 +90,13 @@
   TF.S.tab = from ? from.tab : 'dubs';
   TF.S.sub = from ? from.sub || '' : '';
   history.replaceState({ tab: TF.S.tab, sub: TF.S.sub }, '', '/');
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (TF.S.words) TF.closeWindow('words'); else if (TF.S.job) TF.closeWindow('job'); else if (TF.S.film) TF.closeWindow('film'); } });
+  // the first Escape empties a field with a search; the guide of the first start stays open, it comes only once
+  document.addEventListener('keydown', e => {
+    const at = document.activeElement;
+    if (e.key !== 'Escape' || at && at.type === 'search' && at.value) return;
+    if (TF.escape()) return;
+    if (TF.S.words) TF.closeWindow('words'); else if (TF.S.job) TF.closeWindow('job'); else if (TF.S.film) TF.closeWindow('film');
+  });
   app.mount('#app');
   TF.poll();
 })();

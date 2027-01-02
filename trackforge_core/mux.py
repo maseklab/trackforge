@@ -23,6 +23,7 @@ STRETCH_CODEC, STRETCH_BITRATE = "ac3", "640k"
 LIMIT_MS = 500                # a gap at the start of an audio track up to here is an ordinary delay (gap.py)
 TRIM_FROM = 2.0               # seconds the dub may reach past the picture without a word
 TEXT_SUBS = (".srt", ".ass", ".ssa")
+CHUNK = 8 * 1024 * 1024
 REPLACE_TRIES, REPLACE_WAIT = 10, 0.5      # another program (Plex, antivirus) often lets go of the film in a moment
 
 # The audio is decoded on the timeline of the MKV: silence is put in front of a track that starts later, what lies before
@@ -31,8 +32,14 @@ TIMELINE_INPUT = ("-copyts",)
 TIMELINE_FILTER = "aresample=async=1:first_pts=0"
 
 
+def from_start(path):
+    """Options of FFmpeg for going through a whole file that is only compared with others: in the times of a Matroska file, anything else from its beginning – a
+    recording may begin at any hour (trackforge_core.recording)."""
+    return ["-copyts"] if path.lower().endswith((".mkv", ".mka", ".webm")) else ["-copyts", "-start_at_zero"]
+
+
 class MuxError(Exception):
-    """code: output_is_source, no_output, stretch_failed, no_video, audio_gap (a track still begins late), gap_failed,
+    """code: output_is_source, no_output, stretch_failed, no_video, audio_gap (a track still begins late), empty_track, gap_failed,
     replace_failed (ReplaceError)"""
 
     def __init__(self, code, detail=""):
@@ -202,6 +209,65 @@ def _forget(path):
         pass
 
 
+def copy_file(ctx, src, dst):
+    """A plain copy with progress; nothing is left behind when it is stopped."""
+    if os.path.exists(dst) and os.path.samefile(src, dst):    # opening it for writing would empty the film
+        raise OSError(f"a film cannot be copied over itself: {src}")
+    size, done = os.path.getsize(src), 0
+    ctx.emit("work.copy", path=src)
+    try:
+        with open(src, "rb") as a, open(dst, "wb") as b:
+            while True:
+                ctx.check()
+                x = a.read(CHUNK)
+                if not x:
+                    break
+                b.write(x)
+                done += len(x)
+                ctx.progress(min(0.99, done / max(1, size)))
+    except BaseException:
+        _forget(dst)
+        raise
+
+
+def keep_rights(src, new):
+    """The new file belongs to whom src belongs and has its rights. Where that is not allowed (a network drive, another user) the
+    file stays as it was made."""
+    st = os.stat(src)
+    try:
+        if hasattr(os, "chown") and (os.stat(new).st_uid, os.stat(new).st_gid) != (st.st_uid, st.st_gid):
+            os.chown(new, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    try:
+        if (os.stat(new).st_mode ^ st.st_mode) & 0o777:   # not without a reason: on a Synology chmod drops the inherited ACL
+            os.chmod(new, st.st_mode & 0o777)
+    except OSError:
+        pass
+
+
+def own_file(ctx, path, out=None):
+    """The file whose header may be changed. out: another file, the film is copied there first. Otherwise path itself – but when the
+    same file has another name on the disk as well (a hard link, typically a torrent that is still being seeded), the change would
+    go into both, so the film gets a copy of its own first and the other name keeps what it had."""
+    if out and os.path.normcase(os.path.abspath(out)) != os.path.normcase(os.path.abspath(path)):
+        copy_file(ctx, path, out)
+        return out
+    try:
+        alone = os.stat(path).st_nlink < 2
+    except OSError:
+        alone = True
+    if not alone:
+        new = part_path(os.path.dirname(os.path.abspath(path)), "own")
+        try:
+            copy_file(ctx, path, new)
+            keep_rights(path, new)
+            replace_file(new, path)
+        finally:
+            _forget(new)
+    return path
+
+
 def late_tracks(ctx, path):
     from . import gap
     return gap.late(ctx, path)
@@ -213,13 +279,26 @@ def temp_folder(ctx, prefix):
 
 def timeline_audio(ctx, src, idx, out, codec, bitrate, channels=None, extra_filter=""):
     """Encodes one audio track so that its first sample is time 0 of the MKV: the new track fits without any delay."""
-    cmd = [ctx.tools.ffmpeg, "-y", "-v", "error", *TIMELINE_INPUT, "-i", src, "-map", f"0:{idx}",
-           "-filter:a", TIMELINE_FILTER + (f",{extra_filter}" if extra_filter else ""), "-c:a", codec]
-    if channels:
-        cmd += ["-ac", str(channels)]
-    ctx.run(cmd + ["-b:a", bitrate, out])
-    if not os.path.exists(out) or os.path.getsize(out) < 1024:
-        raise MuxError("stretch_failed" if extra_filter else "no_output", f"track {idx}")
+    timeline_tracks(ctx, src, [(idx, out, codec, bitrate, channels, extra_filter)])
+
+
+def timeline_tracks(ctx, src, rows, duration=0.0):
+    """The same for more tracks of one file, which is read only once. rows: [(idx, out, codec, bitrate, channels, extra_filter)];
+    duration of the file (s): for the progress."""
+    cmd, seen = [ctx.tools.ffmpeg, "-y", "-v", "error"], rows[0][1] + ".progress"
+    if duration > 0:
+        cmd += ["-progress", seen]
+    cmd += [*TIMELINE_INPUT, "-i", src]
+    for idx, out, codec, bitrate, channels, extra in rows:
+        cmd += ["-map", f"0:{idx}", "-filter:a", TIMELINE_FILTER + (f",{extra}" if extra else ""), "-c:a", codec]
+        cmd += (["-ac", str(channels)] if channels else []) + ["-b:a", bitrate, out]
+    try:
+        ctx.run(cmd, tick=ctx.watch_ffmpeg(seen, duration) if duration > 0 else None)
+    finally:
+        _forget(seen)
+    for idx, out, _c, _b, _ch, extra in rows:
+        if not os.path.exists(out) or os.path.getsize(out) < 1024:
+            raise MuxError("stretch_failed" if extra else "no_output", f"track {idx}")
 
 
 def _source_args(items, src, kind, sync):
@@ -264,8 +343,8 @@ def build_command(mkvmerge, job, out, stretched=None):
     direct = [(n, i) for n, i in enumerate(items) if i.src == DUB and not i.path and n not in stretched]
     if job.dub and (direct or job.chapters_dub or job.dub_always):
         cmd.append("--no-video")
-        if not job.chapters_dub:
-            cmd.append("--no-chapters")
+        # the chapters go with the dub: moved and stretched like its subtitles
+        cmd += ["--chapter-sync", f"{job.delay_ms}{scale}"] if job.chapters_dub else ["--no-chapters"]
         only = [i for _, i in direct]
         cmd += _source_args(only, DUB, "audio", job.delay_ms) + _source_args(only, DUB, "subs", f"{job.delay_ms}{scale}")
         cmd.append(job.dub)
@@ -385,7 +464,11 @@ def run(ctx, job, made_of=None):
         made = pieces()               # with --split mkvmerge numbers the files (…-001.mkv)
         if not made or os.path.getsize(os.path.join(folder, made[0])) < MIN_OUTPUT:
             raise MuxError("no_output", job.out)
-        left = late_tracks(ctx, os.path.join(folder, made[0]))
+        from .gap import GapError
+        try:
+            left = late_tracks(ctx, os.path.join(folder, made[0]))
+        except GapError as e:                 # the tools do not see the same tracks: nothing came into one of them
+            raise MuxError("empty_track", e.detail) from e
         if len(left) > kept:
             raise MuxError("audio_gap", ", ".join(f"[{s.idx}] {s.lang} {s.first_ms / 1000:.1f} s" for s in left))
         replace_file(os.path.join(folder, made[0]), job.out)

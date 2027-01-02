@@ -1,6 +1,7 @@
 """What is done with a film after it was put together, and the same repairs for a film that is finished already: a fallback AC-3,
 forced captions, ASS to SRT, empty and duplicate subtitles, cleaning, conventions, the check of the result. Everything works in
-place on the given file, so the caller gives it an unfinished copy, never a source."""
+place on the given file, so the caller gives it an unfinished copy, never a source – or the name of a copy that does not exist yet
+and the film it is to be made from: the first step that changes something makes it, so the film is not written twice."""
 import os
 from dataclasses import asdict, dataclass, field
 
@@ -92,63 +93,75 @@ def chosen_specs(tracks, info, way):
     return out
 
 
-def specs_of(ctx, path, opt):
-    """The new AC-3 tracks of a film by the options."""
-    if not opt.ac3 and not opt.fallback:
-        return []
-    tracks, info = probe_tracks(ctx, path), mkvmerge_info(ctx, path)
+def _specs(tracks, info, opt):
     return chosen_specs(tracks, info, opt.ac3) if opt.ac3 else fallback_specs(tracks, info, opt.fallback, opt.fallback_name)
 
 
-def _fallback(ctx, path, opt):
-    specs = specs_of(ctx, path, opt)
-    if not specs:
-        return {"status": "nothing"}
-    fallbacks.add_tracks(ctx, path, specs, path, clear_default=opt.clear_default and not opt.locked)
-    return {"status": "changed", "added": [{"lang": s.track["lang_raw"], "source": s.track.get("codec", ""), "codec": s.codec, "rate": s.bitrate} for s in specs]}
+def _brief(s):
+    return {"lang": s.track["lang_raw"], "source": s.track.get("codec", ""), "codec": s.codec, "rate": s.bitrate}
+
+
+def ahead(ctx, job, opt, tmp):
+    """The new AC-3 tracks of a film that is still to be put together become tracks of its job (mux.Job), so the film is written once and
+    not again for them. Tracks chosen by a person are left to run(), their numbers are those of a finished film. Returns what was added,
+    for run(added=…)."""
+    if not (opt.ac3 or opt.fallback) or (opt.ac3 or {}).get("tracks") is not None:
+        return []
+    return [_brief(s) for s in fallbacks.ahead(ctx, job, lambda tracks, info: _specs(tracks, info, opt), tmp)]
+
+
+def _fallback(ctx, film, out, opt, added=()):
+    """added: what the film got when it was put together (ahead). Whatever is missing is added now."""
+    specs = _specs(probe_tracks(ctx, film), mkvmerge_info(ctx, film), opt)
+    if specs:
+        fallbacks.add_tracks(ctx, film, specs, out)
+    new = [*added, *(_brief(s) for s in specs)]
+    return {"status": "changed", "added": new} if new else {"status": "nothing"}
 
 
 def _subs(r):
     return {"status": r.status, "reason": r.reason, "detail": r.detail, "removed": len(r.removed), "added": len(r.added)}
 
 
-def _forced(ctx, path, opt):
+def _forced(ctx, film, out, opt):
     """Forced captions of one language, or of several one after another. "*": of every language that has no forced track of any kind."""
-    langs = [opt.forced] if isinstance(opt.forced, str) else list(opt.forced)
+    first, langs = film, [opt.forced] if isinstance(opt.forced, str) else list(opt.forced)
     if "*" in langs:
-        subs = probe_tracks(ctx, path, estimate=False)["subs"]
+        subs = probe_tracks(ctx, film, estimate=False)["subs"]
         own = {s["lang_raw"] for s in subs if s["forced"]}
         langs = list(dict.fromkeys(s["lang_raw"] for s in subs if s["codec"] == "hdmv_pgs_subtitle" and s["lang_raw"] not in own))
     got = []
     for n, lang in enumerate(langs):
         with ctx.span(n / len(langs), (n + 1) / len(langs)):
-            got.append((lang, subs_fix.add_forced(ctx, path, lang, clear_default=opt.clear_default and not opt.locked)))
+            got.append((lang, subs_fix.add_forced(ctx, film, lang, clear_default=opt.clear_default and not opt.locked, out=out)))
+        film = out if got[-1][1].status == "changed" else film
     made = [(lang, r) for lang, r in got if r.status == "changed"]
     bad = next((r for _, r in got if r.status == "failed"), None)
     if bad:
         return _subs(bad)
-    return {**_subs(made[0][1] if made else got[0][1] if got else subs_fix.Result(path, "forced")), "added": sum(len(r.added) for _, r in made), "langs": [lang for lang, _ in made]}
+    return {**_subs(made[0][1] if made else got[0][1] if got else subs_fix.Result(first, "forced")), "added": sum(len(r.added) for _, r in made), "langs": [lang for lang, _ in made]}
 
 
-def _text(ctx, path, opt):
+def _text(ctx, film, out, opt):
     """Picture subtitles read and added as text. Those nothing could be read from are said, they do not stop anything."""
     if opt.texts:
         got = [ocr.load(p) for p in opt.texts]
     else:
-        subs = probe_tracks(ctx, path, estimate=False)["subs"]
+        subs = probe_tracks(ctx, film, estimate=False)["subs"]
         tracks = ocr.wanted(subs, None if "*" in opt.text else opt.text)
         if not tracks:
             return {"status": "nothing"}
         with ctx.span(0.0, 0.7):
-            got = ocr.read_tracks(ctx, path, tracks, others=subs)
-    r = ocr.add(ctx, path, got)
+            got = ocr.read_tracks(ctx, film, tracks, others=subs)
+    r = ocr.add(ctx, film, got, out)
     if r.status == "changed" and opt.text_to:                 # so that it can be put right later
         ocr.save_all(opt.text_to, got)
     return {**_subs(r), "added": r.added, "unread": [{"lang": x.lang, "why": x.status} for x in got if x.status in ("strange", "failed")]}
 
 
-def _clean(ctx, path, opt, global_tags):
-    r = cleaning.clean(ctx, path, title=opt.clear_title, tags=opt.clean_tags, attachments=opt.clean_attachments, default_flags=opt.clear_default and not opt.locked, global_tags=global_tags)
+def _clean(ctx, film, out, opt, global_tags):
+    r = cleaning.clean(ctx, film, title=opt.clear_title, tags=opt.clean_tags, attachments=opt.clean_attachments, default_flags=opt.clear_default and not opt.locked,
+                       global_tags=global_tags, out=out)
     if not r.readable:
         return {"status": "failed", "reason": "probe_failed"}
     if r.error:
@@ -157,51 +170,56 @@ def _clean(ctx, path, opt, global_tags):
             "attachments": r.attachments, "pictures": len(r.pictures), "defaults": r.defaults}
 
 
-def _mark(ctx, path, opt):
-    n = cleaning.mark(ctx, path, opt.mark)
+def _mark(ctx, film, out, opt):
+    n = cleaning.mark(ctx, film, opt.mark, out)
     return {"status": "changed" if n else "unchanged", "marked": n}
 
 
-def _style(ctx, path, opt):
+def _style(ctx, film, out, opt):
     if opt.locked:
         s = cleaning.Style(clear_title=opt.clear_title)
     else:
         s = cleaning.Style(order=opt.order, names=opt.names, clear_title=opt.clear_title, clear_default=opt.clear_default)
-    r = cleaning.apply_style(ctx, path, s)
+    r = cleaning.apply_style(ctx, film, s, out)
     if not r.readable:
         return {"status": "failed", "reason": "probe_failed"}
     return {"status": "changed" if r.reordered or r.names or r.defaults else "unchanged", "reordered": bool(r.reordered), "names": r.names, "defaults": r.defaults}
 
 
-def run(ctx, path, opt, expected_duration=None, expect_audio=True, source_tags=None, origins=None):
+def run(ctx, path, opt, expected_duration=None, expect_audio=True, source_tags=None, origins=None, source=None, added=()):
     """Runs the chosen steps in the order of the desktop app. source_tags (tags.read of the good film) and origins (tags.Origin of the
-    sound and the subtitles): the global tags of the result are made from them; without origins the tags are only cleaned."""
+    sound and the subtitles): the global tags of the result are made from them; without origins the tags are only cleaned.
+    source: the film path is to be made from. The first step that changes something writes path; when none does, there is no path.
+    added: the result of ahead()."""
     r = Finished()
+
+    def film():
+        return path if source is None or os.path.exists(path) else source
     steps = [(k, fn) for k, on, fn in (
-        ("fallback", bool(opt.fallback or opt.ac3), lambda: _fallback(ctx, path, opt)),
-        ("forced", bool(opt.forced), lambda: _forced(ctx, path, opt)),
-        ("text", bool(opt.text or opt.texts), lambda: _text(ctx, path, opt)),
-        ("ass", opt.ass, lambda: _subs(subs_fix.ass_to_srt(ctx, path, remove_fonts=opt.remove_fonts))),
-        ("empty", opt.empty, lambda: _subs(subs_fix.drop_empty(ctx, path))),
-        ("dedup", opt.dedup, lambda: _subs(subs_fix.dedup(ctx, path))),
-        ("mark", bool(opt.mark), lambda: _mark(ctx, path, opt)),
+        ("fallback", bool(opt.fallback or opt.ac3), lambda: _fallback(ctx, film(), path, opt, added)),
+        ("forced", bool(opt.forced), lambda: _forced(ctx, film(), path, opt)),
+        ("text", bool(opt.text or opt.texts), lambda: _text(ctx, film(), path, opt)),
+        ("ass", opt.ass, lambda: _subs(subs_fix.ass_to_srt(ctx, film(), remove_fonts=opt.remove_fonts, out=path))),
+        ("empty", opt.empty, lambda: _subs(subs_fix.drop_empty(ctx, film(), path))),
+        ("dedup", opt.dedup, lambda: _subs(subs_fix.dedup(ctx, film(), path))),
+        ("mark", bool(opt.mark), lambda: _mark(ctx, film(), path, opt)),
     ) if on]
     wanted = tags.result_tags(source_tags, *origins, filtered=opt.clean) if origins else None
     if origins and wanted is None:
         r.warnings.append({"code": "tags_unreadable"})
     if opt.clean:
-        steps.append(("clean", lambda: _clean(ctx, path, opt, wanted)))
+        steps.append(("clean", lambda: _clean(ctx, film(), path, opt, wanted)))
     elif wanted is not None:
         steps.append(("tags", lambda: {"status": "changed" if tags.write_global(ctx, path, wanted) else "failed"}))
     if opt.style:
-        steps.append(("style", lambda: _style(ctx, path, opt)))
+        steps.append(("style", lambda: _style(ctx, film(), path, opt)))
     for n, (k, fn) in enumerate(steps):
         ctx.check()
         ctx.emit("finish.step", step=k)
         with ctx.span(n / len(steps), (n + 1) / len(steps)):
             r.done.append({"step": k, **fn()})
         ctx.progress((n + 1) / len(steps))
-    if opt.check:
+    if opt.check and film() == path:
         c = cleaning.check(ctx, path, expected_duration=expected_duration, expect_audio=expect_audio)
         if not c.ok:
             r.problem, r.detail = c.problem, c.detail

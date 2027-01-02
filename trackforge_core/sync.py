@@ -1,6 +1,8 @@
 """Finding tempo and delay of a dub against the good file and deciding whether the result may be used.
 
 The flow of the desktop app since 0.1.0-dev.1 (analyze_and_mux_pair up to the decision):
+  start    – (only with SolveOptions.start, since 0.36.0-dev.9) a few short pieces say where the dub is (start.py); when that holds over
+             the whole film, nothing else has to be read,
   phase 0  – when the length ratio points to another frame rate (and the videos do not have the same one), standard
              conversions are tested with the dub stretched beforehand and verified over the whole film; a conversion
              found but not confirmed stays the suggestion when the radar does not verify anything either (8.5 point 4),
@@ -18,10 +20,11 @@ from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
-from .added import DRIFTS, JUMPS, judge, replaced, shape
+from . import start, stray
+from .added import DRIFTS, GOOD_FILM, JUMPS, judge, replaced, shape
 from .context import Cancelled
 from .measure import Model, Signal, Track, measure_point, optical_offset, radar_window
-from .verify import RULE_ANCHORS, Rule, Verification, reference_check, verify
+from .verify import RULE_ANCHORS, Rule, Verification, added_checks, reference_check, verify
 
 FPS_23976 = 24000.0 / 1001.0
 
@@ -37,6 +40,7 @@ STANDARD_TEMPOS = [
 ]
 
 MODES = ("classic", "envelope", "optical")
+NEAR_PICTURE = 0.15             # s: so near to the place the picture says most of the sound of the reference pair has to lie, otherwise it says nothing about the dub
 
 STATUS_VERIFIED = "verified"
 STATUS_UNVERIFIED = "unverified"
@@ -52,6 +56,9 @@ class SolveOptions:
     prescan: bool = True
     rescue_points: int = 15
     rule: Rule = RULE_ANCHORS
+    start: bool = False             # a few short pieces first (start.py), the radar only when they are not enough
+    radar: bool = True              # False = never the radar after them: the caller looks at both films from the beginning to the end anyway
+    edges: bool = False             # the beginning, the end and long stretches without a clear place are looked at as well (stray.py)
 
     def __post_init__(self):
         if self.mode not in MODES:
@@ -74,7 +81,7 @@ class SyncSolution:
     tempo: float = None
     delay: float = None
     drift: float = None
-    source: str = None              # "prescan" | "radar"
+    source: str = None              # "start" | "prescan" | "radar"
     candidate: str = None           # code from STANDARD_TEMPOS or "nonstandard"
     method: str = None              # prescan: resample | atempo
     verification: Verification = None
@@ -330,6 +337,11 @@ def solve_sync(ctx, good, bad, dur_g, dur_b, options=None, fps=None, added=None)
             return (pt.pct, t_c * (1.0 - t) + t * (d0 + pt.offset))
         return [conv(pt) for pt in pts], [conv(pt) for pt in pts if abs(pt.offset - centre) <= ref.tol]
 
+    if opt.start and not is_optical:
+        sol = _start(ctx, good, bad, dur_g, dur_b, opt, fps, _verify, _graph)
+        if sol is not None:
+            return _finish(ctx, sol, good, bad, dur_g, dur_b, added, opt)
+
     # Phase 0: standard frame-rate conversions, only when the length ratio points to another FPS
     ratio = dur_b / max(1.0, dur_g)
     prescan_candidates = [(n, tp) for n, tp in STANDARD_TEMPOS if abs(1.0 - tp) > 0.005 and abs(ratio - tp) < 0.02]
@@ -357,7 +369,7 @@ def solve_sync(ctx, good, bad, dur_g, dur_b, options=None, fps=None, added=None)
                 sol = SyncSolution(status=STATUS_VERIFIED, tempo=ps_tempo, delay=delay_sec, drift=drift, source="prescan",
                                    candidate=ps_name, method=ps_method, verification=ver, radar=radar,
                                    durations=_durations())
-                return _finish(ctx, sol, good, bad, dur_g, dur_b, added)
+                return _finish(ctx, sol, good, bad, dur_g, dur_b, added, opt)
             # Found, but not confirmed over the whole film. The radar follows; when it does not verify anything
             # either, this conversion is the better suggestion for a human (8.5 point 4: the radar without stretching
             # compares pieces that drift apart by 4 % and returns nonsense)
@@ -376,7 +388,35 @@ def solve_sync(ctx, good, bad, dur_g, dur_b, options=None, fps=None, added=None)
         if ref_r is None or ref_p.ok >= ref_r.ok:
             ctx.emit("prescan.fallback", candidate=prescan_fallback.candidate, radar_status=sol.status)
             sol = prescan_fallback
-    return _finish(ctx, sol, good, bad, dur_g, dur_b, added)
+    return _finish(ctx, sol, good, bad, dur_g, dur_b, added, opt)
+
+
+def _start(ctx, good, bad, dur_g, dur_b, opt, fps, _verify, _graph):
+    """The short way: a few pieces of the film are found in the dub, and what they say is verified over the whole film. None = they say nothing, or it
+    does not hold, and the radar is to be asked."""
+    dur = min(dur_g, dur_b)
+    durations = {"good": dur_g, "bad": dur_b, "min": dur}
+    ctx.emit("start.look")
+    found = start.find(ctx, good, bad, dur_g, dur_b, fps, STANDARD_TEMPOS, good.lang == bad.lang != "und")
+    if found is None:
+        ctx.emit("start.none")
+        return None if opt.radar else SyncSolution(status=STATUS_REFUSED_PARTS, source="start", durations=durations, message={"valid": 0, "points": len(start.PLACES)})
+    tempo, delay, places = found
+    code = next(c for c, t in STANDARD_TEMPOS if t == tempo)
+    ctx.emit("start.found", candidate=code, tempo=tempo, delay=delay, places=places)
+    ver = _verify(tempo, delay, label=code)
+    ref = ver.reference
+    if not ver.passed and opt.radar:
+        ctx.emit("start.rejected", reason=ref.reason)
+        return None
+    refined = anchors_refinement(ver)
+    g_all, g_valid = _graph(ver, tempo, delay, 40.0)
+    delay += refined or 0.0
+    drift = 0.0 if abs(1.0 - tempo) < 0.0005 else abs(dur * (1.0 / tempo) - dur)
+    ctx.emit("solve.chosen", candidate=code, tempo=tempo, delay=delay)
+    return SyncSolution(status=STATUS_VERIFIED if ver.passed else STATUS_UNVERIFIED, tempo=tempo, delay=delay, drift=drift, source="start", candidate=code, verification=ver,
+                        radar={"all": g_all, "valid": g_valid, "win_sec": 40.0, "points": len(ref.points), "kind": "start", "cut_suspect": None, "tempo": tempo, "delay": delay},
+                        durations=durations, message=None if ver.passed else {"reason": ref.reason, "refined": refined is not None})
 
 
 def _radar_solution(ctx, good, bad, dur_g, dur_b, opt, same_fps, _verify):
@@ -495,7 +535,7 @@ def _radar_solution(ctx, good, bad, dur_g, dur_b, opt, same_fps, _verify):
                         verification=verification, radar=radar, durations=durations, message=message)
 
 
-def _finish(ctx, sol, good, bad, dur_g, dur_b, added):
+def _finish(ctx, sol, good, bad, dur_g, dur_b, added, opt):
     """Rounding as the desktop app (tempo without drift = 1.0, delay under 15 ms = 0) and checks of the added tracks:
     the sync was measured on the reference pair, an added track has to agree too (seen in a series: English with
     English exact, the Czech track in the same file shifted and cut – 8.5 point 3)."""
@@ -505,8 +545,13 @@ def _finish(ctx, sol, good, bad, dur_g, dur_b, added):
         sol.tempo = 1.0
     if abs(sol.delay) < 0.015:
         sol.delay = 0.0
+    if opt.edges and sol.status == STATUS_VERIFIED and sol.verification.reference.rule.startswith("anchors"):
+        ref = sol.verification.reference
+        if stray.mark(ctx, Model(sol.tempo, sol.delay), reference_check(good, bad, opt.mode == "envelope", opt.rule), ref, dur_g, dur_b):
+            sol.status, sol.message, sol.verification.passed = STATUS_UNVERIFIED, {"reason": ref.reason}, False
+            return sol
     if added and sol.status == STATUS_VERIFIED:
-        _check_added(ctx, sol, good, bad, dur_g, dur_b, [a for a in added if (a[0].path, a[0].idx) != (bad.path, bad.idx)])
+        _check_added(ctx, sol, good, bad, dur_g, dur_b, [a for a in added if (a[0].path, a[0].idx) != (bad.path, bad.idx)], edges=opt.edges)
     elif added and sol.status == STATUS_UNVERIFIED:
         _ask_picture(ctx, sol, good, bad, dur_g, dur_b, added)
     if sol.radar:
@@ -514,12 +559,17 @@ def _finish(ctx, sol, good, bad, dur_g, dur_b, added):
     return sol
 
 
-def _check_added(ctx, sol, good, bad, dur_g, dur_b, added, own=True):
+def _check_added(ctx, sol, good, bad, dur_g, dur_b, added, own=True, edges=False):
     """Checks the added tracks with the found sync; a track that does not fit makes the whole result unverified."""
     failed = []
     for trk, same_good in added:
         res, checks = judge(ctx, good, bad, trk, same_good, Model(sol.tempo, sol.delay), dur_g, dur_b, own=own, refine=sol.relation == "picture")
         replaced(checks, res)
+        if edges and res.ok:
+            direct = added_checks(good, trk, same_good)[0]
+            seen = next((c for c in reversed(checks) if c.role == "added" and c.passed), None)
+            if seen and stray.mark(ctx, Model(sol.tempo, sol.delay + res.extra), direct, seen, dur_g, dur_b):
+                res.ok, res.verdict, res.where, res.base = False, JUMPS, GOOD_FILM, direct
         ctx.emit("added.result", **res.to_dict())
         sol.added.append(res)
         sol.verification.checks += checks
@@ -530,6 +580,13 @@ def _check_added(ctx, sol, good, bad, dur_g, dur_b, added, own=True):
     sol.verification.passed = not failed
     sol.status = STATUS_UNVERIFIED if failed else STATUS_VERIFIED
     sol.message = {"reason": "added", "checks": failed} if failed else None
+
+
+def _beside(ref, median):
+    """Does the sound of the reference pair at least lie near the place the picture says? Recordings have their sound beside their own picture, and then the dub, which
+    agrees with the other sound of its file, would be beside the film as well."""
+    o = np.array([p.offset for p in ref.points if p.offset is not None and p.counted])
+    return len(o) >= 3 and float(np.mean(np.abs(o - median) <= NEAR_PICTURE)) >= 0.6
 
 
 def _ask_picture(ctx, sol, good, bad, dur_g, dur_b, added):
@@ -547,4 +604,4 @@ def _ask_picture(ctx, sol, good, bad, dur_g, dur_b, added):
     if abs(sol.delay) < 0.015:
         sol.delay = 0.0
     sol.relation = "picture"
-    _check_added(ctx, sol, good, bad, dur_g, dur_b, added, own=shape(ref) not in (DRIFTS, JUMPS))
+    _check_added(ctx, sol, good, bad, dur_g, dur_b, added, own=shape(ref) not in (DRIFTS, JUMPS) and _beside(ref, pic.median))

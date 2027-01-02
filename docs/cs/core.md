@@ -106,6 +106,13 @@ proměnnou `TRACKFORGE_TOOLS_DIR`. Bez internetu stačí zkopírovat archiv `tf-
 `is_default`, `is_ad`, `is_comm`), `subs[]` (`idx`, `mkv_id`, `lang_raw`, `title_raw`, `codec`, `forced`,
 `is_default`, `is_sdh`, `is_comm`, `frames`), `mkv_v` (ID skutečných videostop podle mkvmerge, bez obrázků obalu).
 
+**Nahrávky** (proudy MPEG: `.ts`, `.m2ts`, `.mpg`). FFmpeg a mkvmerge v nich vidí stopy v jiném pořadí, párují se proto podle čísla proudu;
+stopa, kterou mkvmerge neumí přečíst, se vynechá. Jejich časy nezačínají od nuly: FFmpeg je nechá, mkvmerge ne, a posun změřený jedním je
+pro druhý špatně. Příkazy `solve`, `verify` a `map` proto nahrávku odmítnou se zprávou `recording`. V Pythonu ji pozná
+`recording.is_recording(ctx, path)`, `recording.needs_mkv(ctx, path)` navíc i MP4, ze kterého se bez převodu vystřihl kus (to odstřižené je
+schované před nulou), a `recording.as_mkv(ctx, path, folder)` takový soubor bez převodu přepíše do MKV a vrátí jeho cestu (stejnou
+nahrávku jen jednou; `RecordingError.code`: `no_space`, `unreadable`).
+
 ### `roles`
 
 `files[]`: `path`, `duration`, `note` (`fewer_than_two_audio_tracks` nebo `null`) a `tracks[]` s `idx`, `mkv_id`,
@@ -151,7 +158,7 @@ Model synchronizace je `t_dobrý = delay + t_dabing / tempo` (sekundy; kladný p
 | `refused_cut` | skok v posunu (jiný sestřih); `message`: `offset_before`, `offset_after`, `around_pct` |
 | `refused_parts` | málo souhlasných měření; `message`: `valid`, `points` |
 
-Dále `tempo`, `delay`, `drift`, `source` (`prescan` = standardní převod snímkování, `radar`), `candidate`
+Dále `tempo`, `delay`, `drift`, `source` (`start` = pár krátkých míst, `prescan` = standardní převod snímkování, `radar`), `candidate`
 (`1:1`, `25>23.976`, `24>23.976`, `25>24`, `23.976>25`, `24>25`, `23.976>24`, `nonstandard`), `method`,
 `verification`, `radar` (`all`, `valid`, `win_sec`, `points`, `kind`, `cut_suspect`), `durations`, `pair` (`good`,
 `bad`, `lang`, `lang_bad`), `rule`, `fps` (`good`, `bad` nebo `null`) a `added[]` (`idx`, `lang`, `same_lang_good`).
@@ -190,7 +197,7 @@ co se ví o každé přidávané stopě:
 
 `pair` a `fps` jako u `solve` a `tracks[]`, jedna položka na každou přidávanou stopu: `track`, `lang`, `status` (`verified`, `unverified`,
 `not_found`), `message` (`reason`: `little` = z dabingu je míň než polovina filmu, `few_places`, `scatter` = místa jedné části se
-neshodují, `hole` = dlouhý úsek bez jednoznačného místa (`from`, `to`), `unsure` = `places[]`, které musí poslechnout člověk, `picture` =
+neshodují, `hole` = dlouhý úsek bez jednoznačného místa (`from`, `to`), `unsure` = `places[]`, které musí poslechnout člověk, i tam, kde několik jednoznačných míst za sebou leží vedle své části, `picture` =
 srovnané jen podle obrazu, `voices` říká, jestli spolu aspoň mluví hlasy obou jazyků), `via` (`direct`, `dub_file`, `picture`), `text`
 a `reason_text` podle `--lang` a `map`:
 
@@ -204,7 +211,8 @@ a `reason_text` podle `--lang` a `map`:
 
 **Místa střihu** se hledají i v obraze (`trackforge_core.align.cuts`): obraz posune místo na přesný snímek, doplní krátkou scénu, kterou zvuk
 přehlédl, vynechá část, která jen podobně zní, ale ukazuje něco jiného, a najde, kde film v záznamu s reklamami kolem opravdu začíná a končí.
-U části, které obraz potvrdil oba konce, už na `gain` nezáleží.
+Od 0.36.0-dev.9 pozná i reklamu na místě chybějící scény a něco jiného před dabingem nebo za ním, když je v něm jen prostředek filmu. U části,
+které obraz potvrdil oba konce, už na `gain` nezáleží.
 
 **Podle obrazu** (od 0.36.0-dev.8). Když zvuk neříká dost (`not_found`, `little`, `few_places`, `scatter`, `hole`) nebo mu obraz odporuje,
 porovná se obraz obou souborů od začátku do konce (`align.sight`, `align.seen`): nejdřív klíčové snímky kvalitního filmu s celým dabingem –
@@ -214,7 +222,18 @@ půl minuty. Nevadí výřez 4:3 ze širokého obrazu ani výřez, který po obr
 se pak změří zvuk (`align.along`): tisíce slabých míst dohromady ukážou, co žádné jednotlivé neukáže, i to, kde je zvuk dřív nebo později než
 jeho vlastní obraz. Jako `verified` projde jen dabing, který zvuk potvrdil v každém úseku filmu. `--no-picture` to celé vynechá.
 
-Události (`events[]`, pole `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
+**Rychlý začátek** (od 0.36.0-dev.9, jen se `SolveOptions(start=True)`, v příkazové řádce tedy ne): čtyřicet sekund filmu na nejvýš deseti místech se
+hledá v dabingu do minuty a půl od svého místa, ve všech pásmech dohromady (`trackforge_core.start`). Když tři místa řeknou totéž, výsledek se ověří po celé
+délce filmu jako každý jiný; když ne, nebo když neplatí, měří se dál jako bez něj. Většina běžných dabingů je hotová po přečtení čtvrtiny. `radar=False`:
+radar se potom neptá (volající stejně přečte oba filmy celé).
+
+**Začátek a konec** (od 0.36.0-dev.9, jen se `SolveOptions(edges=True)`, v příkazové řádce tedy ne): místo, které nic neříká, není nic zvláštního, lidé
+tam mluví. Neříká ale nic ani tam, kde je dabing úplně jinde, a první a poslední tři procenta filmu se neměří vůbec. Začátek, konec a úseky delší než
+čtyři minuty bez jediného jednoznačného místa se proto poslechnou ještě jednou po půlminutách, které se hledají do minuty a půl od svého místa
+(`trackforge_core.stray`). Když se sousední kusy jednoznačně najdou jinde, všechny o stejný posun, kontrola neprojde: `reason` je `jump` a `limits.stray`
+řekne kde: [{`from`, `to` (s filmu), `by` (s)}].
+
+Události (`events[]`, pole `code`): `start.look`, `start.found`, `start.none`, `start.rejected`, `stray.look`, `stray.found`, `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
 `prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (u přidávaných stop
 s popiskem `added`, `corrected` s přičteným posunem, `repaired`), `added.result`, `picture.start`, `repair.start`, `repair.read`,
 `repair.curve`, `repair.check`, `repair.result`, `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`,
@@ -268,7 +287,8 @@ změří `solve` nebo `map`.
 | `short`, `size` | kolik bajtů na konci souboru chybí a kolik jich má mít |
 | `thin[]` | zvukové stopy, ve kterých někde chybí `s` sekund zvuku, podle údajů z mkvmerge; kde to je, řekne `read` |
 | `holes[]` | místa, kde není obraz ani žádný zvuk: `a`, `b` (s) |
-| `track_holes[]` | místa, kde chybí jen jedna zvuková stopa: `idx`, `lang`, `codec`, `a`, `b` |
+| `track_holes[]` | místa, kde chybí jen jedna zvuková stopa: `idx`, `lang`, `codec`, `a`, `b`; `end` = stopa tam končí, i když film pokračuje |
+| `early[]` | zvukové stopy, které skončí dřív než závěrečné titulky, což bývá v pořádku: `idx`, `lang`, `codec`, `a` (kde), `s` (kolik sekund před koncem) |
 | `errors[]` | vadná místa: `what` (`sound`, `picture`, `file`), `codec`, `idx`, `lang`, `t` až `to` (s), `n` hlášení; nejvýš 12, `more_errors` = kolik dalších |
 | `late[]`, `pictures` | stopy, které začínají pozdě (opraví je `gap fix`), obaly uložené jako obrazová stopa |
 | `texts[]` | totéž jako věty v `--lang` |
@@ -388,15 +408,16 @@ a zvuk). Na nic se neptá: jestli se ořízne konec (`overhang`, `can_trim`) a j
 V příkazové řádce zatím není.
 
 ```python
-from trackforge_core import fallback, mux
+from trackforge_core import fallback, finish, mux
 job = mux.Job(good="dobry.mkv", dub="dabing.mkv", out="film.mkv", video_ids=stopy_dobry["mkv_v"],
               tempo=sol.tempo, delay_ms=round(sol.delay * 1000), stretch=sol.drift >= 0.2,
               items=[mux.Item(mux.GOOD, "audio", stopy_dobry["audio"][0]),
                      mux.Item(mux.DUB, "audio", stopy_dabing["audio"][0], mux.Flags(default=False, name="Čeština")),
                      mux.Item(2, "subs", {"lang_raw": "cze"}, path="film.srt", delay_ms=0)])
 sol.apply(job.items)      # vlastní posuny a opravené stopy dabingu (od 0.35.0-dev.9; opravuje repair.repair_added)
+pridane = finish.ahead(ctx, job, finish.Finish(fallback="ac3_640"), tmp)    # nové stopy AC-3 se stanou stopami úlohy (od 0.36.0-dev.9)
 mux.run(ctx, job)
-fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film.mkv")   # t: z fallback.candidates
+fallback.add_tracks(ctx, "jiny.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "jiny.mkv")   # hotový film; t: z fallback.candidates
 ```
 
 - Zdroje se jen čtou. Výstup, který je zároveň vstupem, se odmítne (`output_is_source`).
@@ -404,10 +425,13 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
   a starší výsledek zůstane.
 - Převedený zvuk (natažený dabing, záložní stopa) začíná v nule časové osy MKV: stopa, která začíná později, dostane
   ticho, co leží před nulou, se odřízne. Nová stopa proto nepotřebuje vlastní posun.
+- Od 0.36.0-dev.9 se film zapisuje jen jednou: `finish.ahead` vyrobí nové stopy AC-3 ze souborů, ze kterých se film skládá, a dá je do úlohy, každou
+  hned za její zdroj a s jeho posunem. Víc stop z jednoho souboru se převádí na jedno přečtení.
 - Hotový soubor se dostane na své místo jedním krokem (`mux.replace_file`, od 0.35.1). Starší soubor se nikdy nemaže předem; když ho nejde
   nahradit (má ho otevřený jiný program), po zhruba 5 s přijde `mux.ReplaceError` (`code` `replace_failed`, je to `MuxError` i `OSError`)
   a zůstane, jak byl. `gap fix` a úpravy titulků to hlásí jako `reason` `replace_failed`.
-- Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`, `replace_failed`; selhání nástroje vyvolá
+- Chyby: `mux.MuxError` s kódem `output_is_source`, `no_output`, `stretch_failed`, `no_video`, `replace_failed`; u samostatného souboru
+  `file_gone`, `file_empty`, `file_changed` (od 0.36.0-dev.9: nic se nevynechá potichu); selhání nástroje vyvolá
   `ToolError`. Události: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
 
 ### Ze dvou filmů jeden (od 0.36.0-dev.2)
@@ -496,7 +520,11 @@ kopii, která jde do filmu. Samotné soubory se nikdy nemění.
 ### Úklid, zvyklosti a tagy (od 0.35.0-dev.6)
 
 `trackforge_core.clean` pracuje s jedním hotovým souborem a mění ho na místě; remux (odebrání nebo přeřazení stop) vzniká
-vedle něj a na místo se přesune až hotový. Nic se nepřevádí. V příkazové řádce zatím není.
+vedle něj a na místo se přesune až hotový. Nic se nepřevádí. V příkazové řádce zatím není. S `out=` soubor zůstane, jak je, a výsledek jde tam – ale
+jen když je co dělat (od 0.36.0-dev.9, stejně funkce `subs_fix` a `ocr.add`).
+
+**Film, který má na disku ještě jiné jméno** (pevný odkaz, typicky seedovaný torrent), je jeden soubor: změna hlavičky by se projevila v obou jménech.
+Od 0.36.0-dev.9 proto takový film před změnou hlavičky dostane vlastní kopii (`mux.own_file`) a druhé jméno zůstane, jak bylo.
 
 | Funkce | Co dělá | Vrací |
 |---|---|---|
@@ -506,7 +534,8 @@ vedle něj a na místo se přesune až hotový. Nic se nepřevádí. V příkazo
 | `drop_tracks(ctx, path, video, audio, subs, out)` | odebere stopy (ID z mkvmerge), do `out` nebo na místě | cestu, `None` = není co odebrat |
 
 **Všechny opravy jednoho filmu** dělá `finish.run(ctx, path, Finish(…))` na rozepsané kopii, `upkeep.run(ctx, film, kopie, Finish(…), dropped)`
-u hotového filmu – kopii vytvoří, a než ji vrátí, porovná ji s filmem paket po paketu. Co se má udělat, jsou pole `Finish`: `ac3` = záložní stopy se
+u hotového filmu – kopii vytvoří až první krok, který něco mění, rovnou z filmu (`finish.run(…, source=film)`; když není co dělat, nezapíše se nic),
+a než se vrátí, porovná se s filmem paket po paketu. Co se má udělat, jsou pole `Finish`: `ac3` = záložní stopy se
 vším všudy (`codec`, `rate`, `rate2` pro stereo, `channels` nejvýš, `name`, `tracks` = vybrané stopy, nebo `None` = jazyky bez AC-3), `mark` =
 opravit označení zvukových stop (`comment`, `ad`, `main`), `forced` = jazyky, ze kterých se vytáhnou vynucené titulky (`["*"]` = všechny), `text`, `ass`,
 `empty`, `dedup`, `clean` s `clear_title`, `clean_tags`, `clean_attachments`, `clear_default`, `style`.
@@ -543,9 +572,13 @@ a na konci), stejná místa se změří ještě okny po 60 s a počítá se jedn
 
 | Pravidlo | Projde, když |
 |---|---|
-| `anchors` (referenční dvojice) | aspoň 5 různých jednoznačných míst a víc, než vyplní společná hudba dvou dílů (viz níže), z nich 75 % do ±40 ms od jejich mediánu, v každé třetině filmu, medián do 0,5 s, žádný skok nad 150 ms (od 60 ms se hlásí), žádný drift nad 40 ms po filmu (špatné tempo); medián zpřesní posun |
+| `anchors` (referenční dvojice) | aspoň 5 různých jednoznačných míst a víc, než vyplní společná hudba dvou dílů (viz níže), z nich 75 % do ±40 ms od jejich mediánu, v každé třetině filmu, medián do 0,5 s, žádný skok nad 120 ms (od 45 ms se hlásí), žádný drift nad 40 ms po filmu (špatné tempo); medián zpřesní posun |
 | `anchors_added` (přidávaná stopa) | totéž s aspoň 3 místy ve 2 třetinách a mediánem do 80 ms (synchronizace už je známá) |
 | `legacy` | 8 oken po 40 s, 80 / 120 ms, aspoň 75 % změřených bodů (jako do 0.35.0-dev.2) |
+
+**Skok, nebo drift?** (od 0.36.0-dev.9) Místa se vysvětlí jedním skokem, úsekem uprostřed filmu, který leží jinde, nebo přímkou, a řekne se to, co je
+vysvětlí nejlíp: malý skok už se nebere za špatné tempo. S `AUTO` (`trackforge_core.dub`) se ověřený dabing, jehož posun se někde změní aspoň o 60 ms, změří
+po celém filmu, aby se srovnal i ten malý skok.
 
 **Jiný díl stejného seriálu** má stejnou znělku, stejné předěly i stejnou hudbu na konci, často ve stejném čase. Od 0.36.0-dev.4 taková
 místa referenční dvojici nestačí: okna, která slyší tentýž okamžik, se počítají jednou a musí jich být víc, než se vejde do 5 minut (nejvýš
@@ -571,7 +604,9 @@ další cesty:
 3. **Rozhodčí je obraz.** Když se referenční stopy obou souborů neshodují, porovná se obraz na 8 místech po 6 s (když to nestačí, na
    dalších 8): bez černých pruhů, náhledy 32×18 v šedi se srovnaným jasem a kontrastem. Aspoň 4 jednoznačná místa v obou půlkách
    filmu se musí shodnout na snímek přesně. Obraz říká jen to, jak k sobě sedí soubory; dabing se vždy měří ještě zvukem
-   a přičte se mu i malý posun, který proti kvalitnímu filmu má (od 15 ms).
+   a přičte se mu i malý posun, který proti kvalitnímu filmu má (od 15 ms). Přes originál ze souboru s dabingem se k dobrému filmu
+   dojde, jen když je originál tam, kde říká obraz: aspoň 3 jednoznačná místa, 60 % z nich do 150 ms (od 0.36.0-dev.9). Soubor,
+   jehož zvuk je 0,3 s vedle vlastního obrazu, nic nedokazuje.
 
 **Oprava bez převodu.** Dabing, který plave nebo skáče, jde opravit, když je v AC-3 nebo E-AC-3 bez Atmosu a nemění se mu tempo. Obě stopy
 se jednou dekódují od začátku do konce a posun se změří v úsecích po 16 s každé 4 s. V tichých místech se pak vynechají celé rámce

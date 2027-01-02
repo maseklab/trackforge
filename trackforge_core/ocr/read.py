@@ -53,7 +53,9 @@ class Cue:
         return min((0.0 if x.missed else min(x.sure, default=0.0) for x in self.lines), default=0.0)
 
     def text(self, tags=True):
-        return joined([(x.text, x.italic) for x in self.lines], self.top, tags)
+        """Without the lines nothing could be read in; such a caption is never sure. "" = nothing of it was read."""
+        rows = [(x.text, x.italic) for x in self.lines if x.text]
+        return joined(rows, self.top, tags) if rows else ""
 
 
 @dataclass
@@ -158,8 +160,8 @@ def read(path, lang="", network=None, tick=None, check=None):
             found[n].append(Line(text, sure, at, left, italic, pic, miss))
     for c, some_lines in zip(shown, found):
         for top in (True, False):
-            part = [x for x in some_lines if (x.at < TOP) == top and x.text]
-            if part:
+            part = [x for x in some_lines if (x.at < TOP) == top]
+            if part:                                      # also when only ink without a letter is in it: a person is shown its picture
                 out.cues.append(Cue(c.start, c.end, part, top, c.forced, c.number))
     out.cues = merged(out.cues)
     every = [s for c in out.cues for x in c.lines for s in x.sure]
@@ -172,7 +174,7 @@ def merged(cues):
     out = []
     for c in cues:
         last = next((o for o in reversed(out[-2:]) if o.top == c.top), None)
-        if last and -0.001 <= c.start - last.end < GAP and last.text() == c.text():
+        if last and -0.001 <= c.start - last.end < GAP and last.text() == c.text() != "":
             last.end = c.end
         else:
             out.append(c)

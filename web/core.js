@@ -28,7 +28,7 @@
       if (b >= 1073741824 * 0.95) return `${(b / 1073741824).toLocaleString(loc(), { maximumFractionDigits: b > 1e11 ? 0 : 1 })} GB`;
       return `${Math.round(b / 1048576).toLocaleString(loc())} MB`;
     },
-    ms(ms) { return ms >= 1000 ? `${(ms / 1000).toLocaleString(loc(), { maximumFractionDigits: ms >= 10000 ? 0 : 1 })} s` : `${Math.round(ms)} ms`; },
+    ms(ms) { const a = Math.abs(ms); return a >= 1000 ? `${(ms / 1000).toLocaleString(loc(), { maximumFractionDigits: a >= 10000 ? 0 : 1 })} s` : `${Math.round(ms)} ms`; },
     len(sec) { const m = Math.round((sec || 0) / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : `${m} min`; },
     dur(sec) {
       sec = Math.max(0, Math.round(sec || 0));
@@ -110,12 +110,31 @@
     S.tab = tab;
     S.sub = sub || (tab === 'settings' ? (S.narrow ? '' : 'general') : '');
     S.advPeek = false; S.help = {}; S.arm = '';
-    history[replace ? 'replaceState' : 'pushState']({ tab: S.tab, sub: S.sub }, '', '/');
+    history[replace || over() ? 'replaceState' : 'pushState']({ tab: S.tab, sub: S.sub }, '', '/');
     window.scrollTo({ top: 0 });
   };
-  TF.openWindow = (what, id) => { S[what] = id; history.pushState({ tab: S.tab, sub: S.sub, win: what }, '', '/'); };
+  const over = () => (history.state || {}).layer;          // the step of a window that is just being closed is used again
+  TF.openWindow = (what, id) => { S[what] = id; history[over() ? 'replaceState' : 'pushState']({ tab: S.tab, sub: S.sub, win: what }, '', '/'); };
   TF.closeWindow = what => { if (history.state && history.state.win === what) history.back(); else S[what] = 0; };
+  // a window of a page itself (add a dub, choose a file…): Back and Escape close it, as they close the windows above
+  const layers = [];
+  TF.escape = () => { const l = layers[layers.length - 1]; if (l) l.close(); return !!l; };
+  TF.layer = {
+    mounted() {
+      const l = { close: () => this.$emit('close') };
+      layers.push(l); history.pushState({ tab: S.tab, sub: S.sub, layer: layers.length }, '', '/');
+      this.layerOff = () => {
+        const i = layers.indexOf(l);
+        if (i < 0) return;                                  // Back has closed it
+        layers.splice(i, 1);
+        setTimeout(() => { if (over() === i + 1 && layers.length === i) history.back(); }, 0);
+      };
+    },
+    beforeUnmount() { this.layerOff(); },
+  };
   window.addEventListener('popstate', e => {
+    const n = (e.state || {}).layer || 0;
+    if (layers.length > n) { while (layers.length > n) layers.pop().close(); if (e.state) return; }          // without a state it is a link with #: on to its page
     S.film = 0; S.job = 0; S.words = 0;
     const st = e.state || TF.fromHash();
     if (st) { S.tab = st.tab; S.sub = st.sub || ''; }

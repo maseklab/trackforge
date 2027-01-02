@@ -25,7 +25,7 @@ WINDOWS = 10                                 # of every film
 SPARE = 4 * COARSE                           # around a window, so that its edges are treated as in the whole film
 LONG = int(WIN * 1.06)                       # a window for a faster dub needs a longer piece of the film
 ENOUGH, LEAST = 0.4, 4                       # share and number of windows that have to agree
-AHEAD = 3                                    # windows more than in any other file: then it is sure
+AHEAD, HALF = 3, 0.5                         # windows more than in any other file and share of all windows: then it is sure
 WHOLE = 60                                   # pairs at most that are compared as a whole
 
 
@@ -131,7 +131,7 @@ def pair_up(table):
         used.setdefault(k, []).append(mine)
         others = [x.hits for n, x in enumerate(table[i]) if n != k and x is not None] + [
             row[k].hits for n, row in enumerate(table) if n != i and row[k] is not None and row[k].places and row[k].places[0][1] < mine[1] and mine[0] < row[k].places[-1][1]]
-        out.append((i, k, m.hits - max(others, default=0) >= AHEAD))
+        out.append((i, k, m.hits - max(others, default=0) >= AHEAD and m.hits >= HALF * m.of))
     return sorted(out)
 
 

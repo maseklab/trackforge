@@ -63,11 +63,16 @@ def main():
         code, r, _h = s.api("/api/dubs/series", {"good": os.path.join(lib, "Show", "Season 01"), "dub": os.path.join(src, "Show CZ")})
         g, _films = series_of(s, "Season 01")
         c.check("A1 the names say nothing: the ears begin by themselves", code == 200 and r["paired"] == 0 and g and g["want"] == "pair", [code, r, g])
+        n = s.state()["dubs"]
+        g0, now = series_of(s, "Season 01")
+        c.check("A1b … and until they are done there is nothing to check", not g0["want"] or all(f["state"] == "pairing" for f in now.values()) and n["check"] == 0 and n["measuring"] == len(now), (n, {k: f["state"] for k, f in now.items()}))
         seen = s.until(lambda _s: (series_of(s, "Season 01")[0] or {}).get("work"), 60)
         g, films = wait_series(s, "Season 01")
         got = {n[-6:-4]: f["dub_name"] for n, f in films.items()}
         c.check("A2 every episode found its file", seen is not None and got == {"01": "bbb.mkv", "02": "bbb.mkv", "03": "aaa.mkv", "04": "", "05": "ccc.mkv"}, got)
         c.check("A3 the file nobody wanted stays, the episode without a dub too", g and [x["name"] for x in g["spare"]] == ["ddd.mkv"] and g["lone"] == 1 and films["Show.S01E04.mkv"]["state"] == "lone", g)
+        n = s.state()["dubs"]
+        c.check("A3b the number at the page is the same as in its filters", n["check"] == sum(f["state"] in ("lone", "new", "check", "error") for f in films.values()) and n["check"] >= 1, n)
         state = {n[-6:-4]: f["state"] for n, f in films.items()}
         c.check("A4 and is measured at once: ready", all(state.get(x) == "ready" for x in ("01", "02", "03", "05")), {n: (f["state"], f["text"], f["error"]) for n, f in films.items()})
         second = s.dub(films["Show.S01E02.mkv"]["id"])

@@ -2,10 +2,12 @@
 
 The server writes the job as one line of JSON to the standard input and keeps it open. A line "cancel" or the end of the input
 (the server is gone) stops the job. What happens goes to the standard output as lines of JSON:
-  {"t": "progress", "v": 0..1}, {"t": "step", "code", "data"}, {"t": "part", "path"}, {"t": "place", …}, {"t": "result", …}
+  {"t": "progress", "v": 0..1}, {"t": "step", "code", "data"}, {"t": "part", "path"}, {"t": "place", …}, {"t": "result", …},
+  {"t": "whole", "on"}: a header is being written inside of a finished film, now the process must not be killed
 
-The film is never written into. The repairs make a new file next to it; only when everything was checked the new file gets its
-name, or takes the place of the film when the user asked for it."""
+The repairs make a new file next to the film; only when everything was checked the new file gets its name, or takes the place of the
+film when the user asked for it. Only then a repair that needs nothing but the header is written right into the film (and a film
+with another name on the disk, a hard link, gets a copy of its own before that)."""
 import json
 import os
 import shutil
@@ -13,7 +15,7 @@ import sys
 import threading
 import time
 
-from trackforge_core import Cancelled, Ctx, ToolError, Tools, alike, captions, context, health, ocr, quality
+from trackforge_core import Cancelled, Ctx, ToolError, Tools, alike, captions, context, health, ocr, quality, recording
 from trackforge_core import dub as core_dub
 from trackforge_core import plan as core_plan
 from trackforge_core import look as core_look
@@ -24,8 +26,8 @@ from trackforge_core.context import part_path
 from trackforge_core.dts import merge_file
 from trackforge_core.gap import fix_file
 from trackforge_core.finish import Finish
-from trackforge_core.mux import MuxError, ReplaceError, replace_file
-from trackforge_core.probe import ffprobe_json, get_duration, probe_tracks
+from trackforge_core.mux import MuxError, ReplaceError, keep_rights, replace_file
+from trackforge_core.probe import ffprobe_json, get_duration, mkvmerge_info, probe_tracks
 
 # the core refused the repair, but the film is not to blame: it changed meanwhile (still being copied) or could not be read.
 # Such a job is tried again; "left as it is" would hide the film
@@ -58,10 +60,10 @@ def _progress():
     return fn
 
 
-STEPS = {"dts.merge.phase", "gap.start", "gap.fill", "gap.merge", "gap.check", "prescan.start", "radar.point", "candidate", "verify.result", "picture.start", "repair.start",
+STEPS = {"dts.merge.phase", "gap.start", "gap.fill", "gap.merge", "gap.check", "start.look", "start.found", "stray.look", "prescan.start", "radar.point", "candidate", "verify.result", "picture.start", "repair.start",
          "repair.read", "repair.check", "mux.stretch", "mux.merge", "plan.take", "fallback.encode", "fallback.merge", "finish.step", "work.copy", "upkeep.check",
          "whole.listen", "whole.find", "whole.look", "whole.see", "compose.start", "compose.pitch", "retime.start", "make.check", "maps.check", "captions.index", "captions.read",
-         "captions.listen", "captions.fit", "alike.film", "alike.dub", "alike.whole", "quality", "ocr.take", "ocr.read", "ocr.add"}
+         "captions.listen", "captions.fit", "alike.film", "alike.dub", "alike.whole", "quality", "ocr.take", "ocr.read", "ocr.add", "probe.unread", "recording.copy"}
 
 
 def _event(ev):
@@ -77,20 +79,13 @@ def _slim_dts(r):
     return {k: d[k] for k in ("status", "reason", "detail", "saved", "pairs", "skipped", "proposals", "applied", "default_moved", "seconds")}
 
 
-def _same_owner(film, new):
-    """The new file belongs to whom the film belongs and has its rights. Where that is not allowed (a network drive, another
-    user) the file stays as it was made."""
-    st = os.stat(film)
+def _stamp(path):
+    """What a file is now, to see after an outage whether another one has taken its place."""
     try:
-        if hasattr(os, "chown") and (os.stat(new).st_uid, os.stat(new).st_gid) != (st.st_uid, st.st_gid):
-            os.chown(new, st.st_uid, st.st_gid)
+        st = os.stat(path)
+        return [st.st_size, st.st_mtime_ns, st.st_ino]
     except OSError:
-        pass
-    try:
-        if (os.stat(new).st_mode ^ st.st_mode) & 0o777:   # not without a reason: on a Synology chmod drops the inherited ACL
-            os.chmod(new, st.st_mode & 0o777)
-    except OSError:
-        pass
+        return None
 
 
 def _owner_of_folder(folder, new):
@@ -104,6 +99,7 @@ def _owner_of_folder(folder, new):
 
 
 MORE = ("ac3", "subs", "text", "clean", "style")
+WRITES = {"ac3": 1, "subs": 2, "text": 1, "clean": 1, "style": 1}      # how many times such a step may write the whole film
 
 
 def work(job, ctx):
@@ -141,14 +137,16 @@ def work(job, ctx):
             found["style"] = core_look.style(found["tracks"], core_plan.Conventions(order=opt.order)) if "style" in more else None
             if not opt.clean_attachments and found.get("clean"):
                 found["clean"]["pictures"] = 0            # they stay, so the film has not to be written anew
-            if upkeep.header_only(more, found):
+            if upkeep.header_only(more, found, mkvmerge_info(ctx, film)):
+                if st.st_nlink > 1 and shutil.disk_usage(folder).free < st.st_size * 1.02:
+                    return error("no_space", folder)      # it gets a copy of its own, mux.own_file
                 r = upkeep.run(ctx, film, film, opt)      # only the header: no reason to write tens of gigabytes anew
                 res["more"] = r.to_dict()
                 if r.problem:
                     return error("check:" + r.problem, r.detail)
                 return {**res, "outcome": "fixed" if r.changed else "nothing", "out_path": film if r.changed else "", "size_after": os.path.getsize(film)}
         if "more" in parts:
-            twice = bool(set(more) & {"subs", "text", "style"}) or len(parts) > 1 or bool(drop and more)     # a step on the copy needs the place once more
+            twice = sum(WRITES.get(k, 0) for k in more) + bool(drop) + len(parts) > 2      # the second step that writes the copy anew needs the place once more
             if shutil.disk_usage(folder).free < st.st_size * (2.05 if twice else 1.05):
                 return error("no_space", folder)
         elif "sync" in parts and shutil.disk_usage(folder).free < st.st_size * (2.05 if len(parts) > 1 else 1.05):
@@ -232,9 +230,9 @@ def work(job, ctx):
         if not in_place and os.path.exists(out):
             return error("output_exists", out)
         ctx.check()
-        _same_owner(film, cur)
+        keep_rights(film, cur)
         size = os.path.getsize(cur)
-        say("place", part=cur, out=out, size=size)
+        say("place", part=cur, out=out, size=size, was=_stamp(out))
         replace_file(cur, out)                            # in one step, or the film stays as it was
         res.update(outcome="fixed", out_path=out, size_after=size)
         return res
@@ -296,9 +294,26 @@ def own(job, ctx):
     return {"at": time.time(), "tag": said, **r}
 
 
+def _ready(job, ctx):
+    """The pair of a job. A recording is worked with as a Matroska file (recording.py), which is made again when it is gone."""
+    for side, path in (job.get("recordings") or {}).items():
+        if not os.path.isfile(job["pair"][side]):
+            with ctx.span(0.0, 0.2):
+                job["pair"][side] = recording.as_mkv(ctx, path, job["recordings_in"])
+    return core_dub.Pair(**job["pair"])
+
+
 def read(job, ctx):
-    """Tracks, durations and frame rates of the two films."""
-    p = core_dub.Pair.read(ctx, job["path"], job.get("dub") or None)
+    """Tracks, durations and frame rates of the two films. recordings: {"good" | "dub": the file itself}, when a Matroska file was made of it (recording.py)."""
+    films = {"good": job["path"], "dub": job.get("dub") or None}
+    of = {side: p for side, p in films.items() if p and recording.needs_mkv(ctx, p)}
+    mine = {os.path.dirname(recording.place(p, job["recordings_in"])) for p in of.values()}
+    for old in os.listdir(job["recordings_in"]) if os.path.isdir(job["recordings_in"]) else ():
+        if os.path.join(job["recordings_in"], old) not in mine:         # of a file that was chosen before
+            shutil.rmtree(os.path.join(job["recordings_in"], old), ignore_errors=True)
+    for side, p in of.items():
+        films[side] = recording.as_mkv(ctx, p, job["recordings_in"])
+    p = core_dub.Pair.read(ctx, films["good"], films["dub"])
     for path, tracks in ((p.good, p.tracks_good), (p.dub, p.tracks_dub)):
         if not path:
             continue
@@ -309,7 +324,7 @@ def read(job, ctx):
             t["profile"] = kind.get(t["idx"], "") if kind.get(t["idx"], "").lower() != "unknown" else ""
     d = p.to_dict()
     d["size"], d["size_dub"] = os.path.getsize(p.good), os.path.getsize(p.dub) if p.dub else 0
-    return d
+    return {**d, "recordings": of} if of else d
 
 
 def worth(ctx, pair, tracks):
@@ -342,7 +357,7 @@ def study(job, ctx):
     if kind == "pair":
         allowed = None if job.get("allowed") is None else {(a, b) for a, b in job["allowed"]}
         return alike.match_files(ctx, job["films"], job["dubs"], job["temp"], job["langs"], None if allowed is None else lambda a, b: (a, b) in allowed, job.get("whole", True))
-    pair = core_dub.Pair(**job["pair"])
+    pair = _ready(job, ctx)
     if kind in ("measure", "whole"):
         shutil.rmtree(job["folder"], ignore_errors=True)
         with ctx.span(0.0, 0.95):
@@ -368,9 +383,20 @@ def study(job, ctx):
     return out
 
 
+def _another(ctx, path, size, tracks, duration):
+    """Is it still the film whose tracks were chosen? A file of the same size is; of another one the tracks are read again, because only its header may have changed."""
+    if not size or os.path.getsize(path) == size:
+        return False
+    sign = lambda tr: [[t["idx"], t.get("codec"), t.get("channels")] for k in ("audio", "subs") for t in tr.get(k) or []]  # noqa: E731
+    return sign(probe_tracks(ctx, path)) != sign(tracks) or abs(get_duration(ctx, path) - duration) > 0.5
+
+
 def make(job, ctx):
     """One film from two (or from one, with other tracks)."""
-    pair = core_dub.Pair(**job["pair"]) if not job.get("gone") else None
+    try:
+        pair = _ready(job, ctx) if not job.get("gone") else None
+    except recording.RecordingError as e:
+        return {"outcome": "error", "reason": "no_space" if e.code == "no_space" else "recording_" + e.code, "detail": e.detail}
     res = {"outcome": "error", "reason": "", "detail": "", "dub": None, "out_path": "", "size_before": 0, "size_after": 0}
     if pair is None:
         return {**res, "reason": "pair_gone"}
@@ -386,6 +412,10 @@ def make(job, ctx):
         return {**res, "reason": "no_folder", "detail": folder}
     if not os.access(folder, os.W_OK):
         return {**res, "reason": "read_only", "detail": folder}
+    sizes = job.get("sizes") or [0, 0]
+    for path, size, tracks, dur in ((pair.good, sizes[0], pair.tracks_good, pair.duration_good), (pair.dub, sizes[1], pair.tracks_dub, pair.duration_dub)):
+        if path and os.path.exists(path) and _another(ctx, path, size, tracks, dur):
+            return {**res, "reason": "pair_changed", "detail": path}
     need = int(st.st_size * 1.02)                         # every step that writes the film anew needs the place once more
     if shutil.disk_usage(folder).free < need:
         return {**res, "reason": "no_space", "detail": folder}
@@ -403,11 +433,11 @@ def make(job, ctx):
             return {**res, "reason": "output_exists", "detail": out}
         ctx.check()
         if in_place:
-            _same_owner(pair.good, mine)
+            keep_rights(pair.good, mine)
         else:
             _owner_of_folder(folder, mine)
         size = os.path.getsize(mine)
-        say("place", part=mine, out=out, size=size)
+        say("place", part=mine, out=out, size=size, was=_stamp(out))
         replace_file(mine, out)
         res.update(outcome="fixed", out_path=out, size_after=size)
         return res
@@ -432,12 +462,15 @@ def main():
     threading.Thread(target=_listen, args=(stop,), daemon=True).start()
     os.makedirs(job["temp"], exist_ok=True)
     ctx = Ctx(tools=Tools(**job["tools"]), cancel=stop.is_set, progress=_progress(), on_event=_event, temp_dir=job["temp"])
+    ctx.on_whole = lambda on: say("whole", on=on)
     context.part_hook = lambda path: say("part", path=path)
     kind = job.get("kind", "fix")
     try:
         res = work(job, ctx) if kind == "fix" else make(job, ctx) if kind == "dub" else {"outcome": "ok", "data": study(job, ctx)}
     except Cancelled:
         res = {"outcome": "cancelled"}
+    except recording.RecordingError as e:
+        res = {"outcome": "error", "reason": "recording_" + e.code, "detail": ""}
     except Exception as e:                                # the server needs an answer, not a traceback in the log of the container
         res = {"outcome": "error", "reason": "os_error", "detail": f"{type(e).__name__}: {e}"[:500]}
     finally:

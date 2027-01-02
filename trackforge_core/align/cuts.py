@@ -22,6 +22,7 @@ PIECE = 2.5                                  # s of picture at one place
 INWARD = (0.0, 3.0, 8.0, 18.0, 38.0, 78.0, 158.0, 300.0)      # s from the edge of the film where the pictures are compared
 AROUND = 8                                   # so many pictures in a row say which part of the picture is seen
 ALIKE = 0.9                                  # the same picture with the same bars is more alike than this where something moves
+SOME, BESIDE = 0.15, 0.9                     # s the dub goes on beside the film when it begins or ends in the middle of it, and what is looked through there
 STRANGE = 0.5                                # s the dub goes on before the film begins or after it ends: something else may be there
 OTHER = 1.5                                  # s of something else in the dub that are left out together with the scene it stands for
 FULL = 240.0                                 # s of a stretch that is looked through for short scenes with a delay of their own (path) …
@@ -127,6 +128,24 @@ def _difference(tx, x, ty, y):
     return d
 
 
+def _bound(d):
+    """How different a picture may be to belong to a part whose pictures are as different as d where they surely fit"""
+    return min((FITS + DIFFERS) / 2, max(0.12, 0.05 + 2.5 * float(np.median(d))))
+
+
+def _hole(u, v, least):
+    """(where the first part ends, where the second one begins) when there are at least so many pictures between them that belong to neither; u, v: how
+    different the pictures are with the delay of the first and of the second part. None = there is nothing like that."""
+    n = 10
+    if len(u) < 2 * n + least or float(np.median(u[:n])) > FITS or float(np.median(v[-n:])) > FITS:
+        return None
+    i = int(np.argmax(np.concatenate([[0.0], np.cumsum(_bound(u[:n]) - np.minimum(u, CAP))])))
+    j = len(v) - int(np.argmax(np.concatenate([[0.0], np.cumsum((_bound(v[-n:]) - np.minimum(v, CAP))[::-1])])))
+    if j - i < least or i < n // 2 or len(v) - j < n // 2 or float(np.median(np.minimum(u, v)[i:j])) <= FITS:
+        return None
+    return i, j
+
+
 def turn(eyes, tempo, before, after, lo, hi):
     """Where the picture of the dub goes over from the delay `before` to `after`, looked for between lo and hi (s of the film: the end of the first part).
     {"at": the likeliest place, "from", "to": it may be anywhere between them – the scene goes on there without a move, or (strange) the dub shows something
@@ -164,8 +183,12 @@ def turn(eyes, tempo, before, after, lo, hi):
     _q, k, t, u, v, shift, total = best
     near = np.flatnonzero(total <= total[k] + TIGHT)
     i, j, n = int(near[0]), int(near[-1]), 10
+    hole = _hole(u, v, int(OTHER / max(0.01, float(np.median(np.diff(t))))))
+    if hole:                                         # nothing of the first part any more and nothing of the second one yet
+        i, j = hole
+        k = min(max(k, i), j)
     left, right = (float(np.median(x)) if len(x) >= 4 else 9.0 for x in (u[max(0, i - n):i], v[j:j + n]))
-    strange = j - i >= 4 and float(np.median(np.minimum(u, v)[i:j])) > FITS
+    strange = bool(hole) or j - i >= 4 and float(np.median(np.minimum(u, v)[i:j])) > FITS
     film = np.append(t, t[-1] + float(np.median(np.diff(t))))
     film = film / tempo + before + shift if lost else film
     further = [i <= 3 or left > FITS, j >= len(t) - 3 or right > FITS]
@@ -242,15 +265,80 @@ def path(eyes, tempo, before, after, a, b):
             o = float(np.mean(near[q <= q.min() + 0.02]))
             if q.min() > FITS or j - i < BRIEF * COARSE:
                 return None
-        out.append((a + i / COARSE, a + j / COARSE, a - c / tempo - o))
-    return out
+        out.append([a + i / COARSE, a + j / COARSE, a - c / tempo - o, o])
+    bound, least = own + max(0.06, 1.5 * own), int(OTHER / STEP)
+    for p, q in zip(out, out[1:]):                           # something else in the dub between them belongs to neither
+        k = (t + a >= p[0]) & (t + a < q[1])
+        u_, v_ = (np.nan_to_num(e.cost(x[3])[k], nan=CAP) for x in (p, q))
+        i = int(np.argmax(np.concatenate([[0.0], np.cumsum(bound - np.minimum(u_, CAP))])))
+        j = len(v_) - int(np.argmax(np.concatenate([[0.0], np.cumsum((bound - np.minimum(v_, CAP))[::-1])])))
+        if j - i >= least:
+            at = np.append(t[k], t[k][-1] + STEP) + a
+            p[1], q[0] = float(at[i]), float(at[j])
+            if len(out) == 2 or p[1] <= p[0] or q[0] >= q[1]:
+                return None                                  # no scene of its own: the place is looked for by all the pictures (turn)
+    return [(x, y, z) for x, y, z, _o in out]
 
 
 def strange_edges(m):
-    """(may the dub have something else where the film begins, … where it ends): it goes on there although the film does not."""
+    """(may the dub have something else where the film begins, … where it ends): one of them goes on there although the other one does not. Only where both begin
+    or end together nothing has to be looked at."""
     first, last = m.parts[0], m.parts[-1]
-    return (first.a <= 0.5 and (first.a - first.delay) * m.tempo > STRANGE,
-            m.film - last.b <= 1.0 and m.dub - (last.b - last.delay) * m.tempo > STRANGE)
+    return (first.a > STRANGE or (first.a - first.delay) * m.tempo > STRANGE,
+            m.film - last.b > 2 * STRANGE or m.dub - (last.b - last.delay) * m.tempo > STRANGE)
+
+
+def _unlike(eyes, m, p, a, b, sure=None):
+    """(times of the film between a and b, how different the picture of the dub is there when it has the delay of part p); None = cannot be read. sure: (from, to)
+    where it is the film for certain: the pictures of both files are put over each other there, otherwise one more would fit at the edge."""
+    x, y = eyes.see(0, a, b - a), eyes.see(1, (a - p.delay - eyes.shift - 0.3) * m.tempo, (b - a + 0.6) * m.tempo)
+    if x is None or y is None:
+        return None
+    some = (x[0] >= sure[0]) & (x[0] <= sure[1]) if sure else np.ones(len(x[0]), bool)
+    d = min((_difference((x[0] - p.delay - eyes.shift - s) * m.tempo, x[1], *y) for s in (0.0, -0.02, 0.02, -0.04, 0.04)),
+            key=lambda d: float(np.nanmean(d[some])) if np.any(~np.isnan(d[some])) else 9.0)
+    ok = ~np.isnan(d)
+    return (x[0][ok], d[ok]) if ok.sum() >= 20 else None
+
+
+def _edge(t, d, side):
+    """The first picture that is the same in both films (side: the last one and the picture after it), by the difference d of every picture."""
+    left, right = np.concatenate([[0.0], np.cumsum(d)]), np.concatenate([np.cumsum(d[::-1])[::-1], [0.0]])
+    each = (FITS + DIFFERS) / 2 * np.arange(len(t) + 1)
+    return int(np.argmin(left + each[::-1] if side else each + right))
+
+
+def _sharp_edges(m):
+    """(does the film begin inside of the dub, … does it end there): something else is next to it, so it can be seen where exactly"""
+    first, last = m.parts[0], m.parts[-1]
+    return (first.a > 0.02 and (first.a - first.delay) * m.tempo > SOME, m.film - last.b > 0.02 and m.dub - (last.b - last.delay) * m.tempo > SOME)
+
+
+def sharp(eyes, m):
+    """The beginning of the first part and the end of the last one put to the very picture, when what is next to them in the dub clearly is not the film. Changes the
+    map, returns by how much (s)."""
+    out = [0.0, 0.0]
+    for side, p in enumerate((m.parts[0], m.parts[-1])):
+        if not _sharp_edges(m)[side]:
+            continue
+        at = p.b if side else p.a
+        r = _unlike(eyes, m, p, max(0.0, at - BESIDE), min(m.film, at + BESIDE), (at - BESIDE, at - 0.2) if side else (at + 0.2, at + BESIDE))
+        if r is None:
+            continue
+        t, d = r
+        k = _edge(t, d, side)
+        inside, outside = (d[:k], d[k:]) if side else (d[k:], d[:k])
+        if min(len(inside), len(outside)) < 3 or float(np.median(inside)) > FITS or float(np.median(outside)) < DIFFERS:
+            continue
+        new = float(t[k])
+        if side and new <= p.a or not side and new >= p.b:
+            continue
+        out[side] = round(new - at, 3)
+        if side:
+            p.b = new
+        else:
+            p.a = new
+    return out
 
 
 def edges(eyes, m, level=None):
@@ -262,32 +350,24 @@ def edges(eyes, m, level=None):
         if not strange_edges(m)[side]:
             continue
 
-        def unlike(a, b):
-            """(times of the film, how different the picture of the dub is there); None = cannot be read"""
-            x, y = eyes.see(0, a, b - a), eyes.see(1, (a - p.delay - eyes.shift - 0.3) * m.tempo, (b - a + 0.6) * m.tempo)
-            if x is None or y is None:
-                return None
-            d = min((_difference((x[0] - p.delay - eyes.shift - s) * m.tempo, x[1], *y) for s in (0.0, -0.02, 0.02, -0.04, 0.04)),
-                    key=lambda d: float(np.nanmean(d)) if np.any(~np.isnan(d)) else 9.0)
-            ok = ~np.isnan(d)
-            return (x[0][ok], d[ok]) if ok.sum() >= 20 else None
-
         def place(t):
             """1 = the same picture, −1 = another one, 0 = cannot be said"""
-            r = unlike(t, t + PIECE)
+            r = _unlike(eyes, m, p, t, t + PIECE)               # noqa: B023
             q = float(np.median(r[1])) if r else 0.5
             return 1 if q <= FITS else -1 if q >= DIFFERS else 0
-        strange = same = None
+        strange = same = clearly = None
         for far in INWARD:
             t = p.b - far - PIECE if side else p.a + far
             if t < p.a or t + PIECE > p.b:
                 break
             v = place(t)
+            if far == 0:                                     # the change may be in the very first piece
+                strange, clearly = t, v < 0
+            elif v < 0:
+                strange, clearly = t, True
             if v > 0:
                 same = t
                 break
-            if v < 0:
-                strange = t
         if strange is None or same is None:
             continue
         while abs(same - strange) > 10.0:                    # nearer and nearer
@@ -296,13 +376,14 @@ def edges(eyes, m, level=None):
             if v == 0:
                 break
             strange, same = (strange, t) if v > 0 else (t, same)
-        r = unlike(min(strange, same), max(strange, same) + PIECE) if abs(same - strange) <= LONGEST else None
+        r = _unlike(eyes, m, p, min(strange, same), max(strange, same) + PIECE, (same, same + PIECE)) if abs(same - strange) <= LONGEST else None
         if r is None:
             continue
         t, d = r
-        left, right = np.concatenate([[0.0], np.cumsum(d)]), np.concatenate([np.cumsum(d[::-1])[::-1], [0.0]])
-        each = (FITS + DIFFERS) / 2 * np.arange(len(t) + 1)
-        k = int(np.argmin(left + each[::-1] if side else each + right))
+        k = _edge(t, d, side)
+        outside = d[k:] if side else d[:k]
+        if not clearly and (len(outside) < 5 or float(np.median(outside)) < DIFFERS):
+            continue
         at = float(t[min(k, len(t) - 1)])
         if level is not None:
             at = min(max(quiet_near(level, m, p.delay, at, at - eyes.shift), p.a), p.b)
@@ -388,9 +469,10 @@ def _between(eyes, m, p, q, r, level):
         return True, [p], []
     parts = [p] + [Part(x, y, d - eyes.shift) for x, y, d in rows[1:-1]] + [q]
     p.b, q.a = rows[0][1], rows[-1][0]
+    holes = [(x[1], max(x[1], y[0] - max(0.0, y[2] - x[2]))) for x, y in zip(rows, rows[1:])]
     for x in parts[1:-1]:
         eyes.ctx.emit("align.scene", begin=round(x.a, 2), end=round(x.b, 2), delay=round(x.delay, 3))
-    joins = [_place(eyes, m, x, y, _join(m, x, y, x.b, x.b, "picture"), level, deep=False)[2][0] for x, y in zip(parts, parts[1:])]
+    joins = [_place(eyes, m, x, y, _join(m, x, y, *h, "picture"), level, deep=False)[2][0] for x, y, h in zip(parts, parts[1:], holes)]
     for x in parts[1:-1]:
         x.curve = [[round(float(v), 2), 0.0, CLEAR] for v in np.arange(x.a + 1.0, x.b - 0.5, 2.0)]
         x.clear = x.points = len(x.curve)
@@ -403,7 +485,7 @@ def look(ctx, good, dub, m, level=None, boxes=None):
     are added. level: dB of the dub every 5 ms, for a pause near the place. boxes: as in Eyes, when they are known already (seen.find). Returns (how many
     joins it confirmed or moved, how many joins and parts it does not agree with: the map is wrong there, or the dub has another picture)."""
     wanted = [abs(q.delay - p.delay) >= 0.25 for p, q in zip(m.parts, m.parts[1:])]
-    if not any(wanted) and not any(strange_edges(m)):
+    if not any(wanted) and not any(strange_edges(m)) and not any(_sharp_edges(m)):
         return 0, 0
     eyes = Eyes(ctx, good, dub)
     eyes.boxes = boxes
@@ -445,4 +527,7 @@ def look(ctx, good, dub, m, level=None, boxes=None):
     gone = edges(eyes, m, level)
     if any(gone):
         ctx.emit("align.edges", begin=gone[0], end=gone[1])
+    moved = sharp(eyes, m)
+    if any(moved):
+        ctx.emit("align.sharp", begin=moved[0], end=moved[1])
     return done, doubt

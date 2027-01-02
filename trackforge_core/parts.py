@@ -9,7 +9,7 @@ import math
 import shutil
 
 from .align import FOUND, Join, Map, Part, along, find, seen
-from .align.cuts import look
+from .align.cuts import AROUND_IT, FULL, look
 from .align.files import hear
 from .captions import keep_voices
 from .measure import Model, Track, measure_anchor
@@ -22,12 +22,14 @@ SPREAD_SEEN = 0.060                          # s: the same when the places are p
 UNSURE_RANGE, UNSURE_LOUD = 1.0, 1.0         # s: the place of a join is known only this badly, and there is this much sound in it
 STEP = 0.12                                  # s: a smaller step nobody hears, so its place does not matter
 DOUBT = 45.0                                 # Part.gain of a short part under which it should be heard (true ones of 12 s and more have 34 to 90)
-BOTH = 4.0                                   # s: where the film has something more and the dub too, a short scene may have been overlooked
+BOTH = 4.0                                   # s: where the film has something more and the dub too, a short scene may have been overlooked …
+LOOKED = FULL - 2 * AROUND_IT[-1]            # … unless the pictures of all of it were looked through (s of the dub)
 COVERED = 0.5                                # share of the film that has to come from the dub
 POINTS = 300                                 # places of a track that are kept for the graph
 PLACES, PLACE = 24, 20.0                     # how many places of a map are measured again, and how long they are (s)
 SHIFT = 1.0                                  # s a part may be moved back over the one before it: it begins later then
 OFF = 0.060                                  # s: a part this far from its place is wrong
+SURE_BESIDE = 0.020                          # s: two places next to each other that agree so well about another place are right
 VERIFIED, UNVERIFIED, NOT_FOUND = "verified", "unverified", "not_found"
 
 
@@ -57,16 +59,32 @@ def _silent(m, a, b):
 def unsure(m):
     """Places to be heard by a person: [{"from", "to", "at"}] in s of the film. Joins whose place is not known, joins where a piece of the dub
     is left out although a scene is missing there, and short pieces the sound does not say enough about (at = the join before them) – unless the
-    picture showed where both ends of them are."""
+    picture showed where both ends of them are and that nothing of the film is between them."""
     out = {round(float(j.a), 1): (j.early, j.late) for p, q, j in zip(m.parts, m.parts[1:], m.joins)
            if j.by == "sound" and j.late - j.early > UNSURE_RANGE and j.loud > UNSURE_LOUD and max(abs(q.delay - p.delay), j.missing) >= STEP}
     for j in m.joins:
-        if j.by != "user" and j.missing >= BOTH and (j.d - j.c) / m.tempo >= BOTH:
+        more = (j.d - j.c) / m.tempo
+        if j.missing >= BOTH and more >= BOTH and not (j.by == "user" or j.by == "picture" and more <= LOOKED):
             out.setdefault(round(float(j.a), 1), (j.a, j.b))
     for k, p in enumerate(m.parts):
         if p.gain is not None and p.gain < DOUBT and any(j.by != "picture" for j in m.joins[max(0, k - 1):k + 1]):
             out.setdefault(round(float(m.joins[max(0, min(k, len(m.joins)) - 1)].a), 1), (p.a, p.b))
     return [{"from": round(float(a), 1), "to": round(float(b), 1), "at": at} for at, (a, b) in sorted(out.items())]
+
+
+def _beside(m, off):
+    """Stretches where several clear places in a row say another delay than the part has: [{"from", "to", "at"}]. They may be few in a long film, but it is wrong there."""
+    out = []
+    for p in m.parts:
+        row = []
+        for c in [c for c in p.curve if c[2] >= CLEAR] + [None]:
+            if c and abs(c[1]) > off and (not row or abs(c[1] - row[-1][1]) <= off):
+                row.append(c)
+                continue
+            if len(row) >= 3 or len(row) == 2 and abs(row[0][1] - row[1][1]) <= SURE_BESIDE:
+                out.append({"from": round(float(row[0][0]), 1), "to": round(float(row[-1][0]), 1), "at": round(float(row[0][0]), 1)})
+            row = []
+    return out
 
 
 def judge(m, spread=SPREAD):
@@ -82,6 +100,9 @@ def judge(m, spread=SPREAD):
     near = sum(abs(c[1]) <= spread for c in places) / len(places)
     if near < SPREAD_SHARE:
         return UNVERIFIED, {"reason": "scatter", "share": round(near, 2)}
+    beside = _beside(m, max(2 * spread, OFF))
+    if beside:
+        return UNVERIFIED, {"reason": "unsure", "places": beside}
     hole = holes(m)[:1]
     if hole and _silent(m, *hole[0]) > min(HOLE, 0.35 * m.film):
         return UNVERIFIED, {"reason": "hole", "from": round(hole[0][0]), "to": round(hole[0][1])}

@@ -14,7 +14,7 @@ import time
 from trackforge_core import ocr
 
 from . import config
-from .db import Film, read
+from .db import ACTIVE, Film, Job, read
 
 ROWS = 60                                    # captions sent to the page at once
 LONGEST = 2000                               # letters of one caption
@@ -104,11 +104,13 @@ def tidy():
     """Folders of films that are not in the library any more and of jobs that ended otherwise."""
     if not os.path.isdir(home()):
         return
+    there = os.listdir(home())                             # before the jobs are asked: one that starts now is among them
     with read() as s:
         known = {os.path.basename(folder(p)) for (p,) in s.query(Film.path).filter(Film.texts.isnot(None)).all()}
-    for name in os.listdir(home()):
+        known |= {os.path.basename(job_folder(i)) for (i,) in s.query(Job.id).filter(Job.status.in_(ACTIVE)).all()}
+    for name in there:
         d = os.path.join(home(), name)
-        if name not in known and (name.startswith("job_") or time.time() - os.path.getmtime(d) > 30 * 86400):
+        if name not in known and os.path.isdir(d) and (name.startswith("job_") or time.time() - os.path.getmtime(d) > 30 * 86400):
             shutil.rmtree(d, ignore_errors=True)
 
 

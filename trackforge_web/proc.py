@@ -30,6 +30,9 @@ def children(pid):
     return out[::-1]
 
 
+WHOLE = 600.0                             # s: how long a header may be written before the process is killed even so (the disk does not answer)
+
+
 def _signal(pids, sig):
     for p in pids:
         try:
@@ -47,6 +50,7 @@ class Proc:
         self.temp = temp
         self.err = b""
         self.paused = False
+        self.whole = False                # a header is being written inside of a finished film: the process must not be killed now
         self.view = view
         view.update(progress=0.0, step="", started=time.time(), paused=False, held=0.0)
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(config.ROOT), os.environ.get("PYTHONPATH", "")]), "PYTHONUTF8": "1"}
@@ -89,6 +93,8 @@ class Proc:
                 self.view["step"] = m
             elif t == "result":
                 self.result = m
+            elif t == "whole":
+                self.whole = bool(m["on"])
             else:
                 self.heard(t, m)
         self.proc.wait()
@@ -99,9 +105,21 @@ class Proc:
         self.why = self.why or why
         self.hold(False)
         self._write("cancel")
-        t = threading.Timer(20.0, self.kill)
-        t.daemon = True                                   # must not keep the server from ending
+        t = threading.Thread(target=self._end, args=(20.0,), daemon=True)      # must not keep the server from ending
         t.start()
+
+    def _end(self, wait):
+        try:
+            self.proc.wait(wait)
+        except subprocess.TimeoutExpired:
+            self.settle(WHOLE)
+            self.kill()
+
+    def settle(self, seconds):
+        """Waits until the process has ended or no header is being written any more."""
+        end = time.time() + seconds
+        while self.whole and self.proc.poll() is None and time.time() < end:
+            time.sleep(0.05)
 
     def kill(self):
         if self.proc.poll() is None:

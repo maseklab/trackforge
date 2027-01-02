@@ -47,6 +47,8 @@ def _run(fn):
 
 def _path(d, side):
     p = config.readable(d.dub if side == "dub" else d.good)
+    if p and side in (d.info.get("recordings") or {}):
+        p = d.info[side]                                  # its tracks are those of the Matroska file made of the recording
     if not p or not os.path.exists(p):
         raise NoSample("film_gone")
     return p

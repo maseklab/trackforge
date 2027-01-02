@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from .. import picture
+from ..mux import from_start
 
 WIDE, HIGH = 64, 36                          # what FFmpeg gives, bars included
 COLUMNS, ROWS = 32, 18                       # what is compared, without the bars
@@ -25,7 +26,7 @@ READ = {KEYS: ["-skip_frame", "nokey"], SOME: ["-skip_frame", "noref", "-skip_lo
 def watch(ctx, path, tmp, what=ALL, duration=0.0):
     """(times, pictures) of a whole film on the timeline of its container. The pictures stay in a file in tmp."""
     name = os.path.join(tmp, f"sight_{uuid.uuid4().hex[:6]}")
-    ctx.run([ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", name + ".seen", "-copyts", *READ[what], "-i", path,
+    ctx.run([ctx.tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", name + ".seen", *from_start(path), *READ[what], "-i", path,
              "-filter_complex", f"[0:V:0]scale={WIDE}:{HIGH}:flags=area,format=gray,split[a][b]", "-map", "[a]", "-fps_mode", "passthrough", "-f", "rawvideo", name + ".raw",
              "-map", "[b]", "-fps_mode", "passthrough", "-c:v", "rawvideo", "-f", "framecrc", name + ".txt"], tick=ctx.watch_ffmpeg(name + ".seen", duration))
     unit, times = 0.001, []
@@ -34,8 +35,9 @@ def watch(ctx, path, tmp, what=ALL, duration=0.0):
             if line.startswith("#tb"):
                 a, b = line.split(":")[1].strip().split("/")
                 unit = int(a) / int(b)
-            elif line[:1] != "#":
-                times.append(int(line.split(",")[2]) * unit)
+            elif line[:1] != "#":                     # a picture without a time lies behind the one before it: it is left out below
+                at = line.split(",")[2].strip()
+                times.append(int(at) * unit if at != "N/A" else times[-1] if times else 0.0)
     n = min(len(times), os.path.getsize(name + ".raw") // (WIDE * HIGH))
     t = np.array(times[:n])
     x = np.memmap(name + ".raw", np.uint8, "r", shape=(n, HIGH, WIDE)) if n else np.zeros((0, HIGH, WIDE), np.uint8)

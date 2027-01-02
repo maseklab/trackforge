@@ -107,6 +107,12 @@ or the variable `TRACKFORGE_TOOLS_DIR`. Without internet, copy the archive `tf-t
 `is_default`, `is_ad`, `is_comm`), `subs[]` (`idx`, `mkv_id`, `lang_raw`, `title_raw`, `codec`, `forced`,
 `is_default`, `is_sdh`, `is_comm`, `frames`), `mkv_v` (mkvmerge IDs of real video tracks, without cover pictures).
 
+**Recordings** (MPEG streams: `.ts`, `.m2ts`, `.mpg`). FFmpeg and mkvmerge list their tracks in another order, so they are paired by the
+number of the stream; a track mkvmerge cannot read is left out. Their clock does not begin at zero: FFmpeg keeps it, mkvmerge does not, and
+an offset measured by the one is wrong for the other. Therefore `solve`, `verify` and `map` refuse a recording with the message `recording`.
+In Python, `recording.is_recording(ctx, path)` recognises one, `recording.needs_mkv(ctx, path)` also an MP4 that was cut without encoding (what
+was cut off is hidden before zero), and `recording.as_mkv(ctx, path, folder)` writes such a file as an MKV without encoding and returns its path (the same recording only once; `RecordingError.code`: `no_space`, `unreadable`).
+
 ### `roles`
 
 `files[]`: `path`, `duration`, `note` (`fewer_than_two_audio_tracks` or `null`) and `tracks[]` with `idx`, `mkv_id`,
@@ -152,7 +158,7 @@ The sync model is `t_good = delay + t_dub / tempo` (seconds; a positive delay pl
 | `refused_cut` | a jump in the delay (different cut); `message`: `offset_before`, `offset_after`, `around_pct` |
 | `refused_parts` | too few consistent measurements; `message`: `valid`, `points` |
 
-Further `tempo`, `delay`, `drift`, `source` (`prescan` = a standard frame rate conversion, `radar`), `candidate`
+Further `tempo`, `delay`, `drift`, `source` (`start` = a few short pieces, `prescan` = a standard frame rate conversion, `radar`), `candidate`
 (`1:1`, `25>23.976`, `24>23.976`, `25>24`, `23.976>25`, `24>25`, `23.976>24`, `nonstandard`), `method`,
 `verification`, `radar` (`all`, `valid`, `win_sec`, `points`, `kind`, `cut_suspect`), `durations`, `pair` (`good`,
 `bad`, `lang`, `lang_bad`), `rule`, `fps` (`good`, `bad` or `null`) and `added[]` (`idx`, `lang`, `same_lang_good`).
@@ -191,7 +197,7 @@ about every added track:
 
 `pair`, `fps` as in `solve` and `tracks[]`, one for every added track: `track`, `lang`, `status` (`verified`, `unverified`,
 `not_found`), `message` (`reason`: `little` = less than half of the film comes from the dub, `few_places`, `scatter` = the places of a
-part do not agree, `hole` = a long stretch without a clear place (`from`, `to`), `unsure` = `places[]` to be heard by a person, `picture` =
+part do not agree, `hole` = a long stretch without a clear place (`from`, `to`), `unsure` = `places[]` to be heard by a person, also where several clear places in a row lie beside their part, `picture` =
 placed by the picture only, `voices` says whether at least the voices of both languages speak at the same time), `via` (`direct`,
 `dub_file`, `picture`), `text` and `reason_text` in `--lang` and `map`:
 
@@ -205,7 +211,8 @@ placed by the picture only, `voices` says whether at least the voices of both la
 
 **The joins** are looked at in the picture (`trackforge_core.align.cuts`): it moves a join to the exact picture, adds a short scene the sound
 missed, leaves out a part that only sounds alike but shows something else, and finds where the film really begins and ends in a recording
-with adverts around it. `gain` no longer matters for a part with both ends confirmed by the picture.
+with adverts around it. Since 0.36.0-dev.9 it also sees an advert in the place of a missing scene, and something else before or after the dub
+that has only the middle of the film. `gain` no longer matters for a part with both ends confirmed by the picture.
 
 **By the picture** (since 0.36.0-dev.8). When the sound does not say enough (`not_found`, `little`, `few_places`, `scatter`, `hole`) or the
 picture disagrees with it, the pictures of both files are compared from the beginning to the end (`align.sight`, `align.seen`): first the
@@ -216,7 +223,18 @@ wide picture, a part that wanders over it, other bars, a logo, noise and HDR aga
 the known parts (`align.along`): thousands of weak places added up show what no single one does, and where the sound is earlier or later
 than its own picture. Only a dub confirmed by its sound in every stretch of the film is `verified`. `--no-picture` leaves all of it out.
 
-Events (`events[]`, field `code`): `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
+**The quick start** (since 0.36.0-dev.9, only with `SolveOptions(start=True)`, so not in the command line): forty seconds of the film at up to ten places are
+looked for in the dub within a minute and a half of their place, with all bands together (`trackforge_core.start`). When three places say the same, the result is
+verified over the whole film like any other; when they do not, or it does not hold, the measurement goes on as without it. Most ordinary dubs are done after a
+quarter of the reading. `radar=False`: the radar is not asked afterwards (the caller reads both films as a whole anyway).
+
+**The beginning and the end** (since 0.36.0-dev.9, only with `SolveOptions(edges=True)`, so not in the command line): a place that says nothing is nothing
+unusual, people talk there. But it says nothing also where the dub lies somewhere else, and the first and the last three per cent of the film are not
+measured at all. So the beginning, the end and stretches of more than four minutes without a single clear place are listened to once more, in pieces of
+half a minute that are looked for within a minute and a half of their place (`trackforge_core.stray`). When neighbouring pieces are clearly found somewhere
+else, all by the same offset, the check does not pass: `reason` is `jump` and `limits.stray` says where: [{`from`, `to` (s of the film), `by` (s)}].
+
+Events (`events[]`, field `code`): `start.look`, `start.found`, `start.none`, `start.rejected`, `stray.look`, `stray.found`, `prescan.start`, `prescan.candidate`, `prescan.found`, `prescan.confirmed`,
 `prescan.rejected`, `prescan.none`, `prescan.same_fps`, `prescan.fallback`, `verify.result` (label `added` for
 added tracks, `corrected` with the offset added, `repaired`), `added.result`, `picture.start`, `repair.start`, `repair.read`,
 `repair.curve`, `repair.check`, `repair.result`, `radar.point`, `measure.error`, `radar.cut_suspect`, `radar.stable`, `radar.rescue`, `tempo.same_fps`,
@@ -270,7 +288,8 @@ what belongs together – the offset is measured by `solve` or `map`.
 | `short`, `size` | how many bytes are missing at the end of the file, and how many it should have |
 | `thin[]` | audio tracks in which `s` seconds of sound are missing somewhere, by what mkvmerge counted; `read` says where |
 | `holes[]` | places without a picture and without any sound: `a`, `b` (s) |
-| `track_holes[]` | places where only one audio track is missing: `idx`, `lang`, `codec`, `a`, `b` |
+| `track_holes[]` | places where only one audio track is missing: `idx`, `lang`, `codec`, `a`, `b`; `end` = the track ends there although the film goes on |
+| `early[]` | audio tracks that end before the closing titles do, which is usual: `idx`, `lang`, `codec`, `a` (where), `s` (seconds before the end) |
 | `errors[]` | broken places: `what` (`sound`, `picture`, `file`), `codec`, `idx`, `lang`, `t` to `to` (s), `n` messages; 12 at most, `more_errors` = how many others |
 | `late[]`, `pictures` | tracks that begin late (`gap fix` repairs them), covers stored as a video track |
 | `texts[]` | the same as sentences in `--lang` |
@@ -392,15 +411,16 @@ tracks of the dub (moved losslessly, or stretched to another tempo and encoded t
 may change is decided by the caller. Not in the command line yet.
 
 ```python
-from trackforge_core import fallback, mux
+from trackforge_core import fallback, finish, mux
 job = mux.Job(good="good.mkv", dub="dub.mkv", out="film.mkv", video_ids=tracks_good["mkv_v"],
               tempo=sol.tempo, delay_ms=round(sol.delay * 1000), stretch=sol.drift >= 0.2,
               items=[mux.Item(mux.GOOD, "audio", tracks_good["audio"][0]),
                      mux.Item(mux.DUB, "audio", tracks_dub["audio"][0], mux.Flags(default=False, name="Czech")),
                      mux.Item(2, "subs", {"lang_raw": "cze"}, path="film.srt", delay_ms=0)])
 sol.apply(job.items)      # own offsets and repaired tracks of the dub (since 0.35.0-dev.9; repair.repair_added makes them)
+added = finish.ahead(ctx, job, finish.Finish(fallback="ac3_640"), tmp)      # new AC-3 tracks become tracks of the job (since 0.36.0-dev.9)
 mux.run(ctx, job)
-fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film.mkv")   # t: from fallback.candidates
+fallback.add_tracks(ctx, "other.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "other.mkv")   # a finished film; t: from fallback.candidates
 ```
 
 - The sources are only read. An output that is one of the inputs is refused (`output_is_source`).
@@ -408,10 +428,13 @@ fallback.add_tracks(ctx, "film.mkv", [fallback.Spec(t, "ac3", "448k", 6)], "film
   or a cancellation nothing is left behind and an older result stays.
 - Encoded audio (stretched dub, fallback) starts at zero of the timeline of the MKV: a track that starts later gets
   silence, what lies before zero is cut. The new track therefore needs no delay of its own.
+- Since 0.36.0-dev.9 a film is written once: `finish.ahead` encodes the new AC-3 tracks from the files the film is made of and gives them to the job, each
+  right behind its source and with its delay. More of them from one file are encoded with one reading of it.
 - A finished file takes its place in one step (`mux.replace_file`, since 0.35.1). The older file is never deleted beforehand; when it cannot be
   replaced (another program has it open), `mux.ReplaceError` (`code` `replace_failed`, a `MuxError` and an `OSError`) is raised after about 5 s
   and it stays as it was. `gap fix` and the changes of subtitles report it as `reason` `replace_failed`.
-- Errors: `mux.MuxError` with `code` `output_is_source`, `no_output`, `stretch_failed`, `no_video`, `replace_failed`; a failed tool raises
+- Errors: `mux.MuxError` with `code` `output_is_source`, `no_output`, `stretch_failed`, `no_video`, `replace_failed`; of a separate file
+  `file_gone`, `file_empty`, `file_changed` (since 0.36.0-dev.9: nothing is left out in silence); a failed tool raises
   `ToolError`. Events: `mux.stretch`, `mux.merge`, `fallback.encode`, `fallback.merge`.
 
 ### Two films into one (since 0.36.0-dev.2)
@@ -501,7 +524,11 @@ pointed at, `captions.write` makes the copy that goes into the film. The files t
 ### Cleaning, conventions and tags (since 0.35.0-dev.6)
 
 `trackforge_core.clean` works on one finished file and changes it in place; a remux (removing or reordering tracks) is
-written next to it and moved into place when complete. Nothing is re-encoded. Not in the command line yet.
+written next to it and moved into place when complete. Nothing is re-encoded. Not in the command line yet. With `out=` the file stays as it is and the
+result goes there, but only when there is something to do (since 0.36.0-dev.9, the same for the functions of `subs_fix` and `ocr.add`).
+
+**A film with another name on the disk** (a hard link, typically a torrent that is still being seeded) is one file: a change of its header would go into both names.
+Since 0.36.0-dev.9 such a film gets a copy of its own before its header is changed (`mux.own_file`), and the other name keeps what it had.
 
 | Function | What it does | Returns |
 |---|---|---|
@@ -511,7 +538,8 @@ written next to it and moved into place when complete. Nothing is re-encoded. No
 | `drop_tracks(ctx, path, video, audio, subs, out)` | removes tracks (mkvmerge IDs), into `out` or in place | path, `None` = nothing to remove |
 
 **All repairs of one film** are done by `finish.run(ctx, path, Finish(…))` on an unfinished copy, or by `upkeep.run(ctx, film, copy, Finish(…), dropped)` for a
-finished film – it makes the copy and compares it with the film packet by packet before giving it back. What is to be done are the fields of `Finish`: `ac3` =
+finished film – the first step that changes something makes the copy straight from the film (`finish.run(…, source=film)`; when there is nothing to do, nothing is
+written), and it is compared with the film packet by packet before it is given back. What is to be done are the fields of `Finish`: `ac3` =
 fallback tracks with all their choices (`codec`, `rate`, `rate2` for stereo, `channels` at most, `name`, `tracks` = chosen ones, or `None` = languages without
 AC-3), `mark` = labels of audio tracks put right (`comment`, `ad`, `main`), `forced` = languages to take forced captions out of (`["*"]` = all), `text`, `ass`,
 `empty`, `dedup`, `clean` with `clear_title`, `clean_tags`, `clean_attachments`, `clear_default`, and `style`.
@@ -550,9 +578,13 @@ at the start and the end), the same places are measured again with 60 s windows 
 
 | Rule | Passes when |
 |---|---|
-| `anchors` (the reference pair) | at least 5 different clear places and more than the common music of two episodes can fill (see below), 75 % of them within ±40 ms of their median, in every third of the film, median within 0.5 s, no jump above 150 ms (60 ms and more is reported), no drift above 40 ms along the film (a wrong tempo); the median refines the delay |
+| `anchors` (the reference pair) | at least 5 different clear places and more than the common music of two episodes can fill (see below), 75 % of them within ±40 ms of their median, in every third of the film, median within 0.5 s, no jump above 120 ms (from 45 ms it is reported), no drift above 40 ms along the film (a wrong tempo); the median refines the delay |
 | `anchors_added` (an added track) | the same with at least 3 places in 2 thirds and the median within 80 ms (the sync is already known) |
 | `legacy` | 8 windows of 40 s, 80 / 120 ms, at least 75 % of the measured points (as up to 0.35.0-dev.2) |
+
+**A jump or a drift?** (since 0.36.0-dev.9) The places are explained by one step, by a stretch in the middle of the film that lies somewhere else, or by a
+straight line, and what explains them best is said: a small step is no longer taken for a wrong tempo. With `AUTO` (`trackforge_core.dub`) a verified dub
+whose offset changes by 60 ms or more anywhere is measured as a whole, so that the small step is put in order as well.
 
 **Another episode of the same series** has the same theme, the same jingles and the same music at the end, often at the same time. Since
 0.36.0-dev.4 such places are not enough for the reference pair: windows that hear the same moment count once, and there have to be more of
@@ -578,7 +610,9 @@ other ways:
 3. **The picture as the referee.** When the reference tracks of the two files do not agree, the pictures are compared at 8 places of
    6 s (8 more when it is not enough): black bars cut off, 32×18 grey pictures with equal brightness and contrast. At least 4
    clear places in both halves of the film must agree within a frame. The picture only says how the files fit together; the
-   dub is always measured by sound too, and also a small offset it has against the good film (from 15 ms) is added then.
+   dub is always measured by sound too, and also a small offset it has against the good film (from 15 ms) is added then. The
+   original in the file of the dub leads to the good film only when it is where the picture says: at least 3 clear places, 60 %
+   of them within 150 ms (since 0.36.0-dev.9). A file whose sound is 0.3 s beside its own picture proves nothing.
 
 **Repair without encoding.** A dub that drifts or jumps can be repaired when it is AC-3 or E-AC-3 without Atmos and its tempo does not
 change. Both tracks are decoded once from the beginning to the end and the offset is measured in pieces of 16 s every 4 s. Whole frames

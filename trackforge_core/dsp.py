@@ -195,12 +195,16 @@ def noise_envelope(x, sr=SR_MEASURE, step=ENV_STEP_FINE, nfft=256, band=(1500.0,
     return np.maximum(0, np.diff(f, prepend=f[0]))
 
 
+FEW = 4.0                     # moments that have to agree before a peak of the correlation means anything
+
+
 def xcorr_peak(sig_g, sig_b, rate, max_lag=1.5, exclude=0.3):
     """Cross-correlation of two equally long features with a robust quality. Returns (offset_s, psr, r):
     offset = how much later the content of sig_g is than in sig_b (positive = the dub has to be delayed more),
     with parabolic interpolation of the peak (better than one step of the feature);
     psr = (peak − median) / standard deviation of the correlation outside ±exclude around the peak – noise is
-    about 3–5, a reliable anchor 8 and more (whatever the length of the window or the kind of the signal);
+    about 3–5, a reliable anchor 8 and more (whatever the length of the window or the kind of the signal). In near silence
+    one click that meets another click says nothing, however high it stands: fewer than FEW moments behind a peak are noise;
     r = normalised correlation of the whole window. (None, 0.0, 0.0) = nothing to measure."""
     a = np.asarray(sig_g, dtype=np.float64)
     b = np.asarray(sig_b, dtype=np.float64)
@@ -227,6 +231,12 @@ def xcorr_peak(sig_g, sig_b, rate, max_lag=1.5, exclude=0.3):
         return None, 0.0, 0.0
     sd = float(np.std(out))
     psr = (peak - float(np.median(out))) / sd if sd > 0 else 99.0
+    at = int(lags[k])
+    x, y = (a[at:], b) if at >= 0 else (a, b[-at:])
+    m = min(len(x), len(y))
+    w = np.maximum(x[:m], 0.0) * np.maximum(y[:m], 0.0)    # what every moment gives to the peak
+    if float(w.sum()) ** 2 < FEW * float((w * w).sum()):
+        psr = min(psr, 5.0)
     d = 0.0
     if 0 < k < len(vals) - 1:
         y0, y1, y2 = float(vals[k - 1]), peak, float(vals[k + 1])

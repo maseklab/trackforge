@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field, replace
 
 from .context import Cancelled, ToolError, part_path
 from .mux import LIMIT_MS, MIN_OUTPUT, TIMELINE_FILTER, TIMELINE_INPUT, ReplaceError, replace_file, temp_folder
-from .probe import FAR, get_duration, mkvmerge_info, normalize_lang, safe_float
+from .probe import FAR, get_duration, mkvmerge_info, normalize_lang, safe_float, same_tracks
 
 SCAN_MS = 2000                # the scan of a library reports gaps from here
 FRAME = 1536                  # samples in a frame of AC-3 / E-AC-3
@@ -134,23 +134,25 @@ def ends(ctx, path, idx, duration):
 def starts(ctx, path, only=None):
     """Audio tracks of a file with the time of their first packet. only: FFprobe indexes. Reads just past the gaps."""
     streams = [s for s in _ffprobe(ctx, path, "-show_streams").get("streams", []) if s.get("codec_type") == "audio"]
-    ids = [t["id"] for t in mkvmerge_info(ctx, path).get("tracks", []) if t.get("type") == "audio"]
-    if len(ids) != len(streams):
-        raise GapError("track_map_failed", f"mkvmerge {len(ids)} audio, ffprobe {len(streams)}")
+    known = [t for t in mkvmerge_info(ctx, path).get("tracks", []) if t.get("type") == "audio"]
+    mate = same_tracks(streams, known)
+    if any(t == {} for t in mate.values()) or len(known) > len(streams) and not any("id" in s for s in streams):
+        raise GapError("track_map_failed", f"mkvmerge {len(known)} audio, ffprobe {len(streams)}")
+    streams = [s for s in streams if mate[s["index"]]]                         # a recording may have a track mkvmerge cannot read
     first = {s["index"]: first_packet(ctx, path, s["index"]) for s in streams if only is None or s["index"] in only}
     if any(s.get("codec_name") in ("eac3", "dts") and str(s.get("profile") or "unknown").lower() == "unknown" and ((first.get(s["index"]) or (0,))[0] or 0) > 1000
            for s in streams):                 # a late track: Atmos and DTS-HD are only seen further in the file
         far = {s["index"]: s for s in _ffprobe(ctx, path, *FAR, "-show_streams").get("streams", [])}
         streams = [far.get(s["index"], s) for s in streams]
     out = []
-    for s, mkv_id in zip(streams, ids):
+    for s in streams:
         if s["index"] not in first:
             continue
         tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
         disp = s.get("disposition") or {}
         rate = safe_float(s.get("bit_rate"), 0.0) or safe_float(tags.get("bps"), 0.0)
         at, size = first[s["index"]]
-        out.append(Start(path, s["index"], mkv_id, s.get("codec_name", ""), s.get("profile", "") or "", int(s.get("channels") or 2),
+        out.append(Start(path, s["index"], mate[s["index"]]["id"], s.get("codec_name", ""), s.get("profile", "") or "", int(s.get("channels") or 2),
                          int(safe_float(s.get("sample_rate"), 48000)), int(rate), normalize_lang(tags.get("language", "und")),
                          tags.get("title", ""), bool(disp.get("comment")), bool(disp.get("visual_impaired")), at, size,
                          s.get("channel_layout", "") or ""))
@@ -171,6 +173,8 @@ def _packets(ctx, path, indexes, tmp):
                 tb[int(n)] = int(a) / int(b)
             elif ln.strip() and not ln.startswith("#"):
                 f = [x.strip() for x in ln.split(",")]
+                if f[2] == "N/A":
+                    raise GapError("read_error", f"packet without a time ({indexes[int(f[0])]})")
                 res[indexes[int(f[0])]].append((round(int(f[2]) * tb[int(f[0])] * 1000), int(f[4]), f[5]))
     os.remove(out)
     return res
@@ -539,7 +543,7 @@ def fix_file(ctx, path, in_place=False, suffix=".bez_mezery", check_lost=True, e
             raise GapError("output_exists", out)
         tracks = starts(ctx, path)
         moved = {x.start.idx: x.shift_ms for x in find_lost(ctx, path, tracks)} if check_lost else {}
-        folder = os.path.dirname(os.path.abspath(path))
+        folder = os.path.dirname(os.path.abspath(out))
         if shutil.disk_usage(folder).free < st.st_size * 1.02 + 256 * 1024 * 1024:
             raise GapError("no_space", folder)
 

@@ -146,11 +146,18 @@ def text_blocks(path):
     text = read_text(path)
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if text.lstrip("\ufeff \n\r\t").startswith("WEBVTT"):
-        out = []
+        out, now = [], None                       # a block is a caption only from its times on: notes, styles and names of captions are not
         for x in lines:
             m = VTT_TIME.match(x)
-            out.append("{}:{}:{},{} --> {}:{}:{},{}".format(*(g or "0" for g in m.groups())) if m else x)
-        return [(a, b, "", [re.sub(r"</?(?:c|v|lang|ruby|rt)\b[^>]*>|<\d[\d:.]*>", "", x) for x in own]) for a, b, _rest, own in srt_blocks("\n".join(out))]
+            if m:
+                g = [v or "0" for v in m.groups()]
+                now = []
+                out.append((seconds(*g[:4]), seconds(*g[4:]), "", now))
+            elif not x.strip():
+                now = None
+            elif now is not None:
+                now.append(re.sub(r"</?(?:c|v|lang|ruby|rt)\b[^>]*>|<\d[\d:.]*>", "", x))
+        return out
     for form, scale in ((MICRODVD, 1 / FRAMES), (MPL2, 0.1), (TMPLAYER, 1.0)):
         got = [m.groups() for m in (form.match(x.strip()) for x in lines) if m]
         if len(got) < max(3, 0.5 * sum(bool(x.strip()) for x in lines)):

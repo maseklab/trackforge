@@ -241,12 +241,29 @@ def states(f):
     return {k: getattr(f, k) or "" for k in settings.KINDS}
 
 
+AT_ONCE = 500                                # films judged in one piece: the queue and the pages write in between
+
+
 def restate():
-    """After a change of Settings: what makes a film one to be repaired is another thing now. The films are not read."""
-    with write() as s:
-        for f in s.query(Film).yield_per(500):
-            judge(f, fresh=False)
-    live.bump("library")
+    """After a change of Settings: what makes a film one to be repaired is another thing now. The films are not read. A big library takes
+    seconds, so it goes on by itself."""
+    def run():
+        last = 0
+        while True:
+            with write() as s:
+                rows = s.query(Film).filter(Film.id > last).order_by(Film.id).limit(AT_ONCE).all()
+                for f in rows:
+                    judge(f, fresh=False)
+                last = rows[-1].id if rows else last
+            if len(rows) < AT_ONCE:
+                break
+        live.bump("library")
+    with read() as s:
+        many = s.query(func.count(Film.id)).scalar() or 0
+    if many <= 2 * AT_ONCE:
+        run()
+    else:
+        threading.Thread(target=run, name="restate", daemon=True).start()
 
 
 def within(path):
@@ -969,4 +986,4 @@ def detail(film_id):
         busy = _active(s)
         jobs = [{"id": j.id, "status": j.status, "outcome": j.outcome, "finished": j.finished} for j in
                 s.query(Job).filter(Job.film_id == f.id).order_by(Job.id.desc()).limit(10).all()]
-        return {**film_view(f, busy.get(f.id)), "path": f.path, "jobs": jobs, "tracks": tracks_view(f.look), "dubs": dubs_view(f), "texts": texts_view(f), "error_detail": error_text(f.error) if f.error else ""}
+        return {**film_view(f, busy.get(f.id)), "path": f.path, "jobs": jobs, "tracks": tracks_view(f.look), "dubs": dubs_view(f), "texts": texts_view(f), "error_detail": error_text(f.error) if f.error else "", "slow": f.error == "timeout"}

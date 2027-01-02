@@ -21,9 +21,9 @@ class ProbeError(RuntimeError):
 PICTURE_CODEC_MARKERS = ["MJPEG", "JPEG", "PNG", "BMP", "GIF", "WEBP", "TIFF"]
 
 LANG_MAP = {
-    "czech": "cze", "cesky": "cze", "ces": "cze", "cs": "cze", "cz": "cze", "cs-cz": "cze",
+    "czech": "cze", "cesky": "cze", "česky": "cze", "cestina": "cze", "čeština": "cze", "ces": "cze", "cs": "cze", "cz": "cze", "cs-cz": "cze",
     "english": "eng", "en": "eng", "en-us": "eng", "en-gb": "eng",
-    "slovak": "slo", "slovensky": "slo", "slk": "slo", "sk": "slo",
+    "slovak": "slo", "slovensky": "slo", "slovencina": "slo", "slovenčina": "slo", "slk": "slo", "sk": "slo",
     "french": "fre", "fra": "fre", "fr": "fre",
     "german": "ger", "deu": "ger", "de": "ger",
     "spanish": "spa", "es": "spa",
@@ -32,6 +32,11 @@ LANG_MAP = {
     "polish": "pol", "pl": "pol",
     "hungarian": "hun", "hu": "hun",
     "japanese": "jpn", "ja": "jpn",
+    # the codes of two letters (MKVToolNix writes languages also as pt-BR) and those MKV has another code of three letters for
+    "pt": "por", "nl": "dut", "nld": "dut", "sv": "swe", "da": "dan", "fi": "fin", "no": "nor", "nb": "nob", "nn": "nno", "is": "ice", "isl": "ice", "uk": "ukr", "ro": "rum", "ron": "rum",
+    "hr": "hrv", "sr": "srp", "sl": "slv", "bg": "bul", "mk": "mac", "mkd": "mac", "el": "gre", "ell": "gre", "tr": "tur", "he": "heb", "ar": "ara", "hi": "hin", "zh": "chi", "zho": "chi",
+    "ko": "kor", "et": "est", "lv": "lav", "lt": "lit", "vi": "vie", "th": "tha", "id": "ind", "ms": "may", "msa": "may", "fa": "per", "fas": "per", "ka": "geo", "kat": "geo", "hy": "arm",
+    "hye": "arm", "sq": "alb", "sqi": "alb", "ca": "cat", "eu": "baq", "eus": "baq", "gl": "glg", "cy": "wel", "cym": "wel", "ga": "gle", "lb": "ltz",
 }
 
 RE_AD_TITLE = re.compile(r'(?i)\b(ad|audio description|descriptive|nevidom)\b')
@@ -60,6 +65,7 @@ def safe_float(val, default=0.0):
 
 def normalize_lang(lang_str):
     s = str(lang_str).lower().strip()
+    s = s if s in LANG_MAP else re.split(r"[-_]", s)[0]      # sk-SK, zh-Hans: the language is in front
     if s in LANG_MAP:
         return LANG_MAP[s]
     if len(s) <= 3 and s:
@@ -187,6 +193,41 @@ def estimate_audio_bitrates(ctx, path, idxs, duration, cache=None, windows=4, le
 # ---------------------------------------------------------------------------------------------------
 # Tracks of a file (the desktop app's get_tracks)
 # ---------------------------------------------------------------------------------------------------
+_KINDS = (("ac3", ("eac3", "ac3")), ("dts", ("dts", "dca")), ("truehd", ("truehd", "mlp")), ("aac", ("aac",)), ("mpeg", ("mp1", "mp2", "mp3", "mpeg")),
+          ("pcm", ("pcm", "lpcm")), ("flac", ("flac",)), ("opus", ("opus",)), ("vorbis", ("vorbis",)), ("alac", ("alac",)))
+
+
+def _kind(codec):
+    """What both FFprobe ("pcm_bluray") and mkvmerge ("DTS-HD Master Audio") mean, "" = something else."""
+    x = re.sub(r"[^a-z0-9]", "", (codec or "").lower())
+    return next((k for k, names in _KINDS if x.startswith(names)), "")
+
+
+def _numbers(t):
+    """Numbers under which FFprobe may have a track of mkvmerge: the stream itself (in the files of a DVD with 0x100 more), or its part when several share one stream."""
+    p = t.get("properties") or {}
+    n, part = p.get("stream_id"), p.get("sub_stream_id")
+    return {part} if part is not None else {n, 0x100 | n} if n is not None else {p.get("number")}
+
+
+def same_tracks(streams, tracks):
+    """{index of FFprobe: track of mkvmerge} of one kind (sound or subtitles); {} = it is not known which one, None = mkvmerge cannot read it. Both go through a Matroska
+    file in the same order. Through a recording (MPEG) they do not – mkvmerge sorts some of the tracks and leaves out those it does not know –, there the number of the
+    stream decides."""
+    order = {s["index"]: tracks[n] if n < len(tracks) else {} for n, s in enumerate(streams)}
+    out, left = {}, list(tracks)
+    for s in streams:
+        try:
+            n, kind = int(str(s["id"]), 0), _kind(s.get("codec_name"))
+        except (KeyError, ValueError):
+            return order
+        t = next((t for t in left if n in _numbers(t) and (not kind or _kind(t.get("codec")) in ("", kind))), None)
+        if t is not None:
+            left.remove(t)
+        out[s["index"]] = t
+    return out if any(out.values()) else order
+
+
 def probe_tracks(ctx, path, br_cache=None, estimate=True):
     """Audio and subtitle tracks and real video tracks of a file, exactly as the desktop app reads them.
     estimate False: the bit rate of tracks without statistics stays 0 (nothing but headers is read).
@@ -212,8 +253,9 @@ def probe_tracks(ctx, path, br_cache=None, estimate=True):
         # Picture "video" tracks (cover art as V_MJPEG and the like) never go to the output
         mkv_v_real = [t['id'] for t in mkv_v_tracks if not is_picture_video_track(t)]
         mkv_v = mkv_v_real if mkv_v_real else [t['id'] for t in mkv_v_tracks]
+        mates = {**same_tracks([s for s in streams if s.get('codec_type') == 'audio'], mkv_a_tracks),
+                 **same_tracks([s for s in streams if s.get('codec_type') == 'subtitle'], mkv_s_tracks)}
         audio_tracks, sub_tracks = [], []
-        a_rel, s_rel = 0, 0
         v_ffprobe_id = None
 
         for s in streams:
@@ -227,6 +269,10 @@ def probe_tracks(ctx, path, br_cache=None, estimate=True):
             lang = normalize_lang(tags.get('language', 'und'))
             title = tags.get('title', '')
             codec = s.get('codec_name', '')
+            mkv_t = mates.get(idx, {})
+            if mkv_t is None:                     # it could not get into the film
+                ctx.emit("probe.unread", level="warn", path=path, idx=idx, codec=codec, lang=lang, kind=c_type)
+                continue
 
             if c_type == 'audio':
                 channels = s.get('channels', 2)
@@ -235,7 +281,6 @@ def probe_tracks(ctx, path, br_cache=None, estimate=True):
                     bit_rate = int(safe_float(tags.get('bps', 0), 0))
                 bit_rate_est = br_est.get(idx, 0) if bit_rate == 0 else 0
 
-                mkv_t = mkv_a_tracks[a_rel] if a_rel < len(mkv_a_tracks) else {}
                 mkv_id = mkv_t.get('id', idx)
                 mkv_props = mkv_t.get('properties', {})
 
@@ -249,10 +294,8 @@ def probe_tracks(ctx, path, br_cache=None, estimate=True):
                     "bit_rate_est": bit_rate_est,
                     "is_default": is_default, "is_ad": is_ad, "is_comm": is_comm
                 })
-                a_rel += 1
 
             elif c_type == 'subtitle':
-                mkv_t = mkv_s_tracks[s_rel] if s_rel < len(mkv_s_tracks) else {}
                 mkv_id = mkv_t.get('id', idx)
                 mkv_props = mkv_t.get('properties', {})
 
@@ -267,7 +310,6 @@ def probe_tracks(ctx, path, br_cache=None, estimate=True):
                     "title_raw": title, "codec": codec, "forced": forced, "is_default": is_default, "is_sdh": is_sdh,
                     "is_comm": is_comm_s, "frames": frames
                 })
-                s_rel += 1
 
         return {
             "audio": audio_tracks,

@@ -101,6 +101,17 @@ def main():
             def guide():
                 q("[data-wizard]").wait_for()
                 look(pg, "wizard 1")
+                for w, h in ((1366, 640), (390, 760)):           # a small notebook, a phone
+                    pg.set_viewport_size({"width": w, "height": h})
+                    pg.wait_for_timeout(250)
+                    r = pg.evaluate("""() => { const a = document.querySelector('[data-wizard-pw]').getBoundingClientRect(), f = document.querySelector('[data-wizard] .hb-modal-foot').getBoundingClientRect();
+                        return [Math.round(a.top), Math.round(a.bottom), Math.round(f.top)]; }""")
+                    seen_pw.append(r)
+                    if w == 390:
+                        look(pg, "wizard phone")
+                pg.set_viewport_size({"width": 1440, "height": 900})
+                pg.keyboard.press("Escape")                      # it comes only once: Escape does not close it
+                pg.wait_for_timeout(200)
                 q("[data-wizard-next]").click()
                 pg.wait_for_timeout(300)
                 held = q("[data-wizard-pw]").count() == 1        # without a password it does not go on
@@ -120,7 +131,9 @@ def main():
                 q("[data-wizard-check]").wait_for()
                 look(pg, "wizard 3")
                 return held and s.api("/api/auth/status")[1]["enabled"]
+            seen_pw = []
             ok("A1 the guide: the sign-in is on and wants a password, which turns it on", guide)
+            ok("A1b the field for the password is seen at once on a small notebook", lambda: (seen_pw[0][0] > 0 and seen_pw[0][1] <= seen_pw[0][2], seen_pw))
 
             def stranger():
                 ctx = b.new_context(viewport={"width": 1440, "height": 900})
@@ -185,6 +198,19 @@ def main():
                 pg.wait_for_timeout(400)
                 return closed and q("[data-film-window]").count() == 0 and pg.evaluate("TF.S.tab") == "library"
             ok("B4 the film window closes by Esc and by Back", film)
+
+            def broken():
+                pill("error")
+                pg.wait_for_timeout(450)
+                q("[data-lib-table] tbody tr", has_text="Broken").locator("button", has_text="Broken").click()
+                q("[data-film-error]").wait_for()
+                look(pg, "film broken")
+                r = q("[data-film-again]").count() == 1 and q("[data-film-error] details").count() == 1 and not q("[data-film-error] details").evaluate("e => e.open")
+                pg.keyboard.press("Escape")
+                pill("fix")
+                pg.wait_for_timeout(450)
+                return r
+            ok("B4b a damaged file: what to do, the words of the program only when asked for", broken)
 
             def overwrite():
                 q("[data-lib-table] tbody tr", has_text="Alpha").locator("input").check()
@@ -570,6 +596,51 @@ def main():
                 return len(f) == 2 and f[0]["state"] == "ready" and pg.evaluate("TF.S.tab") == "dubs", [(x["name"], x["state"], x["why"]) for x in f]
             ok("E7 a series: episodes paired, one spare file, Back returns to the list", series)
 
+            def doubtful():
+                f = next(x for x in s.api("/api/dubs")[1]["films"] if x["group"] and x["state"] == "check")
+                pg.evaluate(f"TF.go('dubs', '{f['id']}')")
+                q("[data-dub-look]").wait_for()
+                pg.wait_for_timeout(300)
+                look(pg, "dub doubtful")
+                top, n = q("[data-dub-look]").bounding_box()["y"], q("[data-look-hear]").count()
+                same = q("[data-dub-look]").inner_text().startswith(s.dub(f["id"])["sync"]["text"][:60])
+                q("[data-look-hand]").click()
+                q("[data-manual]").wait_for()
+                pg.wait_for_timeout(1200)
+                at = q("[data-sync]").bounding_box()["y"]
+                tab("dubs")
+                return top < 500 and n == 1 and same and -5 < at < 400, (top, n, same, at)
+            ok("E7a a dub that is not certain: the reason and the ways on are at the top of its page", doubtful)
+
+            def windows():
+                out = []
+                for btn, win in (("[data-add-film]", "[data-dub-add]"), ("[data-find-open]", "[data-find]")):
+                    for way in ("Escape", "Back"):
+                        q(btn).first.click()
+                        q(win).wait_for()
+                        pg.wait_for_timeout(200)
+                        pg.keyboard.press("Escape") if way == "Escape" else pg.go_back()
+                        pg.wait_for_timeout(350)
+                        out.append((q(win).count(), pg.evaluate("[TF.S.tab, TF.S.sub, (history.state || {}).layer || 0]")))
+                q("[data-add-film]").first.click()
+                q("[data-dub-add]").wait_for()
+                pg.evaluate("location.hash = '#queue'")          # a link to another page while a window is open
+                pg.wait_for_timeout(400)
+                out.append((q("[data-dub-add]").count(), ["dubs", "", 0] if pg.evaluate("TF.S.tab + location.hash") == "queue" else pg.evaluate("TF.S.tab")))
+                # a window closed by its button leaves no step behind: Back goes to the page before
+                tab("library")
+                tab("dubs")
+                q("[data-add-film]").first.click()
+                q("[data-dub-add]").wait_for()
+                lab("close", "[data-dub-add]").click()
+                pg.wait_for_timeout(400)
+                pg.go_back()
+                pg.wait_for_timeout(400)
+                last = pg.evaluate("TF.S.tab")
+                tab("dubs")
+                return all(n == 0 and where == ["dubs", "", 0] for n, where in out) and last == "library", (out, last)
+            ok("E7b windows of a page close with Escape and with Back", windows)
+
             def kinds():
                 s.api("/api/settings", {"values": {"watch": ["gap", "dts", "ac3", "roles", "subs", "clean", "style"]}})
                 s.scan()
@@ -660,6 +731,16 @@ def main():
                     fits = x.evaluate("(() => { const r = document.querySelector('[data-dub-add]').getBoundingClientRect(); return r.right <= innerWidth + 1; })()")
                     return fits
                 ok(f"F2 phone {w} px: a film with a dub, choosing files", phone_dub)
+
+                def menu():
+                    x.go_back()
+                    x.wait_for_selector("[data-dub-add]", state="detached")
+                    x.locator("[data-mmore]").tap()
+                    x.wait_for_selector("[data-more]")
+                    x.evaluate("TF.go('library')")                # another way to a page than the menu itself
+                    x.wait_for_timeout(300)
+                    return x.locator("[data-more]").count() == 0
+                ok(f"F3 phone {w} px: the menu with the other pages does not stay open", menu)
                 m.close()
             b.close()
         c.check(f"G1 {len(seen)} views without a missing text, an error, a request to the internet or a page wider than the screen", not bad, "\n     ".join(dict.fromkeys(bad)))

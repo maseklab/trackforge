@@ -6,7 +6,7 @@ project uses Semantic Versioning.
 
 ### Added
 - **Web application in Docker** (English and Czech, amd64 and arm64), see [docs/web.md](docs/web.md).
-- **Dubbing on the web:** a film or a whole series gets audio and subtitles from another copy. It is measured by itself, with a graph of the measured places, samples to listen to anywhere in the film and a setting by hand frame by frame; the finished films are made in a queue.
+- **Dubbing on the web:** a film or a whole series gets audio and subtitles from another copy. It is measured by itself, with a graph of the measured places, samples to listen to anywhere in the film and a setting by hand frame by frame; the finished films are made in a queue. Measuring an ordinary dub reads only a small part of both files, and the finished film is written once. A beginning or an end that was cut in another way is not overlooked.
 - **Dub of another cut (alpha):** when single places do not confirm the dub, both films are compared from the beginning to the end and every scene is looked for. The dub is put together from its parts, without encoding where possible; missing scenes get the original sound with forced captions, and the finished film is measured again. Worn recordings from television and unusual speeds are recognised too.
 - **Dub with nothing in common but the picture (alpha):** when music and effects of the two files differ completely, the pictures are compared from the beginning to the end, also when one of them is cut to 4:3, goes after what happens, or comes from a noisy recording. The sound is then found along the picture, because in recordings it may be earlier or later.
 - **Separate subtitles fitted to the film (alpha):** subtitles made for another version are moved into place by themselves – by the subtitles in the film, or by the voices –, of several files the best one is used and adverts are left out. What could not be confirmed is set by hand with the film playing.
@@ -21,8 +21,13 @@ project uses Semantic Versioning.
 - **New application for Windows:** the same pages directly in Windows, installed by one line. It finds or installs Python, downloads its libraries and tools, keeps running next to the clock and updates itself; a version that does not start is replaced by the previous one. Any single film on the computer can be worked on right away, without adding its folder, also from the menu of Explorer. See [docs/windows.md](docs/windows.md).
 
 ### Fixed
+- **A torrent that is still being seeded stays as it was.** When a film has another name on the disk (a hard link), the clean-up of its header and its conventions changed the file under both names. Such a film now gets a copy of its own first.
 - **Another episode of the same series is no longer confirmed by mistake.** In short episodes the same theme, jingles and end music at the same time were enough for the check; now far more places have to fit, in every part of the film.
+- **A dub that plays beside its picture is no longer confirmed by the original in its own file.** When the sound of the two films could not be compared, the picture decided how they fit together, and a dub that fitted the original next to it passed – also when both of them were 0.3 s off. The original now has to be where the picture says.
+- **Recordings (`.ts`, `.m2ts`, `.mpg`) as the file with the dub.** Their clock does not begin at zero and their tracks come in another order, so the dub ended up half a second off, or was refused. The web application works with a lossless MKV copy of the recording (also of an MP4 that was cut without encoding); the desktop window asks for one.
+- **Chapters taken from the file with the dub are moved with it.** They kept their own times, so with a dub at another speed (PAL) they were minutes off at the end of the film.
 - DTS-HD and Atmos tracks that begin more than 5 seconds into the film are recognised, so their spare DTS core is found too.
+- Removing the fonts of ASS subtitles keeps the cover, an added AC-3 track leaves the default flag of the picture alone, languages written like `cs-CZ` are understood, and a film whose name begins with `@` can be processed.
 
 ## [0.35.1] - 2026-12-31
 

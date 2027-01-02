@@ -10,6 +10,7 @@ import time
 from dataclasses import asdict
 
 from ..context import Cancelled, ToolError, part_path
+from ..mux import replace_file
 from ..probe import safe_float
 from .model import CHECK_TOL_OTHER, CHECK_TOL_VIDEO, EDGE_MAX, IGNORED_FORMAT_TAGS, VIDEO_NORMALIZE, DtsError, MergeResult
 from .control import SHIFTED, accepted, assess, proposal_of
@@ -251,7 +252,7 @@ def merge_file(ctx, path, in_place=False, suffix=".dts_slouceno", edge_max=EDGE_
         ctx.check()
 
         # 5) place the result
-        os.replace(tmp_mkv, out_final)
+        replace_file(tmp_mkv, out_final)
         tmp_mkv = None
         res.out_path = out_final
         res.size_after = os.path.getsize(out_final)

@@ -54,6 +54,18 @@ def units(c):
     r = cuts.turn(eyes(0.03, 0.3), 1.0, 0.0, 2.0, 16.0, 19.0)
     c.check("A5 a picture that stands still does not say where", r and not r["sure"], str(r))
 
+    # places of four parts that lean by so many ppm, each scene a little off, a step hidden in one of them
+    def leaning(ppm):
+        out = []
+        for a, b in ((8, 95), (118, 190), (190, 262), (266, 352)):
+            x = np.arange(a + 2.0, b - 2, 2.0)
+            y = ppm * 1e-6 * (x - (a + b) / 2) + 0.02 * rng.normal(size=len(x) // 3 + 1).repeat(3)[:len(x)] + 0.006 * rng.normal(size=len(x)) + 0.08 * ((x > 232) & (x < 262))
+            out.append([(float(u), float(v), 20.0) for u, v in zip(x, y)])
+        return out
+    got = {p: seen.lean(leaning(p)) for p in (-976, 0, 600)}
+    c.check("A6 the speed from places of short parts, whatever is hidden in them: " + ", ".join(f"{p:+d} → {s * 1e6:+.0f} ± {u * 1e6:.0f} ppm" for p, (s, u) in got.items()),
+            all(abs(s * 1e6 - p) < 2 * u * 1e6 < 1000 for p, (s, u) in got.items()) and seen.lean([]) == (0.0, 1.0), str(got))
+
 
 def main():
     a = args(__doc__)
@@ -92,6 +104,20 @@ def main():
     c.check("B4 the scenes end where the picture is cut, the advert and what was before the film are left out", len(at) == 4 and all(abs(x[0] - y) < 0.07 for x, y in zip((at[0], at[1], at[3]), (M.TV[0][1], M.TV[1][1], M.TV[2][1])))
             and at[2][1] == "sound" and abs(at[2][0] - M.STEP_AT) < 4.0 and abs(m.parts[0].a - M.TV[0][0]) < 0.3, str(at))
 
+    # The few key pictures can say a wrong speed (it happened on another computer): the second reading has to put it right
+    from trackforge_core.align import search, seen as eye
+    real, wrong = search.slope, {}
+    for ppm in (-976, 700):
+        answers = [(ppm * 1e-6, 1e-6), (0.0, 1e-4)]
+        search.slope = lambda way, tempo, a=answers: a.pop(0) if a else real(way, tempo)        # noqa: B023
+        try:
+            r, _common = eye.find(ctx, good, pair.dub, w, (pair.fps_good, pair.fps_dub), pair.duration_good, pair.duration_dub)
+        finally:
+            search.slope = real
+        wrong[ppm] = (r.tempo / M.PAL_TEMPO - 1) * 1e6, max((abs(p.delay - x[2]) * 1000 for p, x in zip(r.parts, M.TV)), default=999), len(r.parts)
+    c.check("B5 a speed that is a thousandth off after the first look is put right: " + ", ".join(f"{k:+d} → {v[0]:+.1f} ppm, parts within {v[1]:.0f} ms" for k, v in wrong.items()),
+            all(abs(v[0]) < 0.1 and v[1] < 6 and v[2] == len(M.TV) for v in wrong.values()), str(wrong))
+
     # ------------------------------------------------------------------------- C the film
     out = os.path.join(w, "tv.mkv")
     e = plan.build(pair.tracks_good, pair.tracks_dub, plan.Conventions(order=["cze", "eng"]), plan.Wanted(dub_audio=["cze"], dub_subs=[]))
@@ -116,13 +142,18 @@ def main():
     c.check("E the sound has enough in common: the map is made by it, the cut by the picture", r["status"] == "verified" and r["via"] == "direct" and len(m.parts) == 2 and j.by == "picture" and abs(j.early - M.SCAN[0][1]) < 0.05
             and max(abs(p.delay - x[2]) for p, x in zip(m.parts, M.SCAN)) < 0.004, str((r["status"], r["message"], [(p.a, p.b, p.delay) for p in m.parts], j)))
 
+    r, m = whole("swap")
+    at = [(round(p.a, 2), round(p.b, 2), round(p.delay, 3)) for p in m.parts]
+    c.check("E2 an advert in the place of a scene, something else before and after: two parts, every edge to a picture or two, and nobody has to be asked", r["status"] == "verified" and len(at) == 2
+            and all(max(abs(p[0] - x[0]), abs(p[1] - x[1])) < 0.1 and abs(p[2] - x[2]) < 0.004 for p, x in zip(at, M.SWAP)) and m.joins[0].by == "picture", str((r["status"], r["message"], at, M.SWAP)))
+
     # ------------------------------------------------------------------------- F another film
     r, m = whole("other")
     c.check("F1 another film from the same rooms, with the same beginning, is another film", r["status"] == "not_found" and not m.parts, str((r["status"], r["message"])))
     rc, r, err = cli("map", good, os.path.join(d, "tv.mkv"), "--no-picture")
     r = r["tracks"][0] if r else {}
     c.check("F2 the recording without the pictures, on the command line: nothing found", rc == 0 and r.get("status") == "not_found" and r["via"] == "direct" and r["reason_text"], err[-300:] or str(r)[:300])
-    c.check("F3 the sources are as they were", sorted(x for x in os.listdir(d) if x.endswith(".mkv")) == ["good.mkv", "other.mkv", "pan.mkv", "scan.mkv", "tv.mkv"])
+    c.check("F3 the sources are as they were", sorted(x for x in os.listdir(d) if x.endswith(".mkv")) == ["good.mkv", "other.mkv", "pan.mkv", "scan.mkv", "swap.mkv", "tv.mkv"])
     return c.done()
 
 

@@ -24,9 +24,16 @@ def wanted():
     return [x for x in settings.langs() if x not in ("orig", "*")]
 
 
+_without = {"key": None, "films": []}
+
+
 def without():
-    """Films of the library without a dub: [(path, seconds, [languages])]"""
+    """Films of the library without a dub: [(path, seconds, [languages])]. The window asks every few seconds: a big library is read again only
+    when something in it has changed."""
     langs = set(wanted())
+    key = (live.revs()["library"], tuple(sorted(langs)))
+    if _without["key"] == key:
+        return _without["films"]
     with read() as s:
         rows = s.query(Film.path, Film.duration, Film.look).filter(Film.state != "error", Film.fixed_out == "", Film.quick.isnot(True)).all()
     out = []
@@ -34,6 +41,7 @@ def without():
         have = [a["lang"] for a in ((look or {}).get("tracks") or {}).get("audio", [])]
         if have and not langs & set(have):
             out.append((path, seconds or 0.0, have))
+    _without.update(key=key, films=out)
     return out
 
 

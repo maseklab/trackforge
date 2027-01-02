@@ -78,6 +78,12 @@ T.check("B3 without empty lines, with a number as the words", n == 3 and [e[3] f
 retime.move(put("old.srt", media.srt([(10, 11, "Příliš žluťoučký kůň")]).replace("\n", "\r\n"), "cp1250"), p("old_new.srt"), al)
 retime.move(put("wide.srt", media.srt([(10, 11, "Příliš žluťoučký kůň")]), "utf-16"), p("wide_new.srt"), al)
 T.check("B4 Windows-1250 and UTF-16 become UTF-8", all("Příliš žluťoučký kůň" in open(p(f), encoding="utf-8").read() for f in ("old_new.srt", "wide_new.srt")))
+T.check("B4b … and the words are also seen where the kind of a track is found out", all([e[3] for e in subs.text_events(p(f))] == ["Příliš žluťoučký kůň"] for f in ("old.srt", "wide.srt")),
+        [subs.text_events(p(f)) for f in ("old.srt", "wide.srt")])
+vtt = ("WEBVTT - titulky\n\nSTYLE\n::cue { color: red }\n\nNOTE Přeložil\nněkdo jiný\n\nprvní\n00:10.000 --> 00:12.000 line:0\n<c.yellow>Jedna</c>\ndva\n\nNOTE nikdy na obrazovce\n\n"
+       "druhý\n01:00:20.500 --> 01:00:22.000\n- <v Eva>Tři</v>\n")
+got = retime.text_blocks(put("web.vtt", vtt))
+T.check("B6 WebVTT: notes, styles and names of captions are not in the words", got == [(10.0, 12.0, "", ["Jedna", "dva"]), (3620.5, 3622.0, "", ["- Tři"])], got)
 T.check("B5 nothing left = nothing is written", retime.move(put("none.srt", media.srt([(205, 206, "x")])), p("none_new.srt"), al) == 0 and not os.path.exists(p("none_new.srt")))
 
 # --- C ASS

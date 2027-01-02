@@ -284,7 +284,9 @@ def main():
         if port and not quiet and not front():
             show(port)
         return 0
-    trial = None                                                # the version being tried for the first time
+    old, trial = E.trial_left() or ("", None)                    # the version being tried for the first time
+    if trial:
+        note(f"{trial} has not started yet, {old} can still come back")
     falls = []
     rebuilt = ran = False
     while True:
@@ -292,9 +294,11 @@ def main():
             old, trial = E.version(E.path_of("app")), E.staged()
             note(f"exchange {old} -> {trial}")
             try:
+                E.trial_begins(old, trial)
                 E.exchange()
             except OSError as e:
                 note(f"the exchange failed: {e}")
+                E.trial_ends()
                 E.write_json(os.path.join(E.home(), "update_result.json"), {"ok": False, "from": old, "to": trial, "why": "exchange", "detail": str(e)[:300], "at": time.time()})
                 trial = None
         app = E.path_of("app")
@@ -345,6 +349,7 @@ def main():
         note(f"{E.version(app)} runs on port {port}")
         if trial:
             E.write_json(os.path.join(E.home(), "update_result.json"), {"ok": True, "from": old, "to": trial, "at": time.time()})
+        E.trial_ends()
         if not quiet:
             show(port)
         quiet = True                                            # the next start is not the user's
@@ -367,6 +372,7 @@ def back(old, new, why, detail):
     note(f"{new} did not start ({why}), {old} is put back: {detail}")
     E.write_json(os.path.join(E.home(), "update_result.json"), {"ok": False, "from": old, "to": new, "why": why, "detail": detail[-800:], "at": time.time()})
     E.go_back()
+    E.trial_ends()
 
 
 if __name__ == "__main__":

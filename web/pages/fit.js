@@ -116,8 +116,8 @@
     mounted() { this.tg = Math.round(this.d.films[0].duration * 0.1); this.tb = this.where(this.tg); this.show('good'); this.show('dub'); this.tell(); },
     methods: {
       clock,
-      tell() { this.$emit('change', { tempo: this.tempo, delay_ms: Number(this.delay) || 0 }); },
-      where(tg) { return Math.max(0, (tg - this.delay / 1000) * this.tempo); },
+      tell() { if (this.tempo > 0.5 && this.tempo < 2) this.$emit('change', { tempo: Number(this.tempo), delay_ms: Number(this.delay) || 0 }); },
+      where(tg) { return Math.max(0, (tg - (Number(this.delay) || 0) / 1000) * (this.tempo > 0.5 && this.tempo < 2 ? Number(this.tempo) : 1)); },
       move(side, by) { this[side === 'good' ? 'tg' : 'tb'] = Math.max(0, (side === 'good' ? this.tg : this.tb) + by); this.show(side); },
       type(side, ev) { const v = seconds(ev.target.value); if (v !== null) { this[side === 'good' ? 'tg' : 'tb'] = v; this.show(side); } },
       show(side) {
@@ -131,7 +131,10 @@
         }, 120);
       },
       follow() { this.tb = this.where(this.tg); this.show('dub'); },
-      same() { this.delay = Math.round((this.tg - this.tb / this.tempo) * 1000); toast(t('man_set', this.delay)); },
+      same() {
+        if (!(this.tempo > 0.5 && this.tempo < 2)) this.tempo = 1;             // the field was emptied
+        this.delay = Math.round((this.tg - this.tb / this.tempo) * 1000); toast(t('man_set', this.delay));
+      },
       point() {
         this.points = [...this.points.filter(p => Math.abs(p.tg - this.tg) > 60), { tg: this.tg, tb: this.tb }].slice(-2).sort((a, b) => a.tg - b.tg);
         if (this.points.length < 2) { this.same(); return toast(t('man_point1')); }

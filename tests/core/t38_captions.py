@@ -115,6 +115,21 @@ for what, film, args in (("B", FILM, (TRACKS["subs"],)), ("C", SILENT, ([],))):
     foreign = put(f"{what}_other.srt", S.srt(M.captions(M.said(99), 3)))
     f = cap.fit_files(ctx, film, DUR, *args, [foreign], SOUND, p("voices.npy"))[foreign]
     ck(f"{what}9 subtitles of another film are refused", f["status"] == "not_found" and not f["parts"], f["status"], f["sure"])
+few = {}
+for name, rows in (("right", M.other(CZ, off=-3.2)[0]), ("other", M.captions(M.said(99), 3))):
+    for n, pick in enumerate(((3, 30, 57, 80), (10, 22, 41, 66, 90), (5, 48, 52, 75, 99))):
+        q = put(f"few_{name}{n}.srt", S.srt([rows[i] for i in pick if i < len(rows)]))
+        few[name, n] = cap.fit_files(ctx, FILM, DUR, TRACKS["subs"], [q], SOUND, p("voices.npy"))[q]
+ck("B10 four or five captions (forced ones): found and left to a person to look at, never verified; those of another film are refused",
+        all(few["right", n]["status"] == "unverified" and len(few["right", n]["parts"]) == 1 and abs(few["right", n]["parts"][0]["delay"] - 3.2) < 0.15 for n in range(3))
+        and all(few["other", n]["status"] == "not_found" for n in range(3)), {k: (v["status"], v["sure"], v["parts"]) for k, v in few.items()})
+real = cap.from_index
+cap.from_index = lambda _c, _f, tracks, _w: {t["mkv_id"]: [(n * 10.0, n * 10.0 + 2) for n in range(10)] for t in tracks[:1]}
+try:
+    told = cap.spans_of_film(ctx, FILM, TRACKS["subs"], W)
+finally:
+    cap.from_index = real
+ck("B11 only a track of ten captions is in the index: the others are read from the film", len(told) >= 3 and max(len(x) for x in told.values()) > 80, {k: len(v) for k, v in told.items()})
 ck("C10 the film is listened to only once", os.path.exists(p("voices.npy")) and 30000 < os.path.getsize(p("voices.npy")) < 200000)
 
 # --- D
