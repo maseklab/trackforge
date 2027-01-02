@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 from webcheck import REPO, Checker, Client, Server, args, ensure_gap_media, free_port
 
-HBC_SECURITY = "b9a93d6c1fe7f2e3ca87ffb339071a22231bce728f8b19a279711d83da73b715"     # security.py of HB Cluster 2.18.0
+HBC_SECURITY = "e1f51722a0ac6f3a290de03c0a1e36fb4a1ec16f36b46f836a742741ffff2372"     # security.py of HB Cluster 2.20.0-dev.16
 PW = "correct horse battery"
 
 

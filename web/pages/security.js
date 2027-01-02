@@ -1,4 +1,5 @@
-// Settings → Security: sign-in, devices, passkeys, network. The same options, texts and behaviour as in HB Cluster.
+// Settings → Security: sign-in, devices, passkeys, network – the same options, texts and behaviour as in HB Cluster. And what belongs to TrackForge so far:
+// names the pages answer under without a password, and keys for programs.
 (() => {
   const { t, api, toast, S } = TF;
   const list = x => String(x || '').split(/[\s,;]+/).map(y => y.trim()).filter(Boolean);
@@ -20,6 +21,80 @@
     const s = String(ua || ''), os = /Android/i.test(s) ? 'Android' : /iPhone/i.test(s) ? 'iPhone' : /iPad/i.test(s) ? 'iPad' : /Windows/i.test(s) ? 'Windows' : /Mac OS X|Macintosh/i.test(s) ? 'macOS' : /CrOS/i.test(s) ? 'ChromeOS' : /Linux/i.test(s) ? 'Linux' : '';
     const br = /Edg\//.test(s) ? 'Edge' : /OPR\//.test(s) ? 'Opera' : /Firefox\//.test(s) ? 'Firefox' : /SamsungBrowser/.test(s) ? 'Samsung Internet' : /Chrome\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : '';
     return [br, os].filter(Boolean).join(' · ') || t('sec_device_unknown');
+  };
+
+  // one line of text to be taken away
+  TF.parts['tf-copy'] = {
+    props: { text: String },
+    data: () => ({ done: false }),
+    methods: { async put() { await TF.copy(this.text); this.done = true; setTimeout(() => { this.done = false; }, 1500); } },
+    template: `<div class="flex items-start gap-2"><code class="hb-well flex-1 min-w-0 px-3 py-2 text-xs font-mono text-ink break-all select-all">{{ text }}</code><tf-sq :icon="done ? 'check' : 'copy'" :label="t(done ? 'toast_copied' : 'copy')" @click="put"></tf-sq></div>`,
+  };
+
+  // names the pages may be opened under while nobody is asked for a password
+  TF.parts['tf-names'] = {
+    data: () => ({ name: '' }),
+    computed: { n() { return (this.S.security || {}).names || { allowed: [], fixed: [], waiting: [] }; } },
+    methods: {
+      async act(action, name) {
+        const r = await api('/api/v2/security/names', { action, name });
+        if (!r.ok) return toast(t(r.data.detail === 'bad_name' ? 'err_bad_name' : 'toast_failed'), 'warn');
+        this.S.security = r.data.security;
+        if (action === 'allow') { this.name = ''; toast(t('toast_saved')); }
+      },
+    },
+    template: `
+<div class="space-y-2.5 border-t border-line pt-4" data-sec-names><div><div class="flex items-center"><div class="hb-title">{{ t('sec_names_title') }}</div><tf-q k="sec_names_desc"></tf-q></div><tf-help k="sec_names_desc"></tf-help></div>
+  <p v-if="n.any" class="text-xs text-warn-text">{{ t('sec_names_any') }}</p>
+  <template v-else><div v-if="n.waiting.length" class="hb-well !border-warn p-3.5 space-y-3"><p class="text-xs text-warn-text">{{ t('sec_names_wait') }}</p>
+      <div v-for="w in n.waiting" :key="w.name" class="flex items-center gap-2 flex-wrap" :data-name-wait="w.name"><div class="flex-1 min-w-[12rem]"><div class="text-sm font-bold text-ink font-mono break-all">{{ w.name }}</div><div class="text-[11px] text-mute">{{ t('sec_name_asked', when(w.at), w.ip) }}</div></div>
+        <button type="button" class="hb-btn hb-btn-s hb-btn-pri" @click="act('allow', w.name)">{{ t('sec_name_allow') }}</button><button type="button" class="hb-btn hb-btn-s hb-btn-sec" @click="act('dismiss', w.name)">{{ t('sec_name_dismiss') }}</button></div></div>
+    <div class="flex flex-wrap items-center gap-2"><span v-if="!n.allowed.length && !n.fixed.length" class="text-xs text-mute">{{ t('sec_names_none') }}</span><span v-for="x in n.fixed" :key="'f' + x" class="hb-chip !h-8 !px-2.5 !text-xs font-mono">{{ x }}</span>
+      <span v-for="x in n.allowed" :key="x" class="hb-chip hb-chip-accent !h-8 !px-2.5 !text-xs gap-1.5 font-mono">{{ x }}<button type="button" class="cursor-pointer px-1 py-1" @click="act('drop', x)" :aria-label="t('sec_name_drop', x)"><tf-ico n="x" c="w-3.5 h-3.5"></tf-ico></button></span>
+      <form class="flex gap-2" @submit.prevent="name && act('allow', name)"><input type="text" v-model.trim="name" class="hb-field w-52" placeholder="trackforge.example.org" spellcheck="false" autocapitalize="off" :aria-label="t('sec_name_add')"><button type="submit" class="hb-btn hb-btn-sec" :disabled="!name">{{ t('sec_name_add') }}</button></form></div></template></div>`,
+  };
+
+  // keys for programs: a key is seen once, when it is made
+  TF.parts['tf-keys'] = {
+    data: () => ({ keys: [], name: '', level: 'look', fresh: '', how: false, busy: false }),
+    computed: {
+      guide() { return `https://github.com/maseklab/trackforge/blob/${/-dev/.test(S.version) ? 'dev' : 'main'}/docs/${S.lang === 'cs' ? 'cs/' : ''}agent.md`; },       // of this version
+      bearer() { return 'Authorization: Bearer ' + (this.fresh || t('sec_key_here')); },
+      ways() {
+        const at = location.origin;
+        return [['code', [`claude mcp add --transport http trackforge ${at}/mcp --header "${this.bearer}"`]], ['mcp', [`${at}/mcp`, this.bearer]], ['http', [`curl -H "${this.bearer}" ${at}/api/ext/v1/status`]]];
+      },
+    },
+    mounted() { this.load(); },
+    methods: {
+      async load() { const r = await api('/api/v2/security/keys'); if (r.ok) this.keys = r.data.keys; },
+      async add() {
+        this.busy = true;
+        const r = await api('/api/v2/security/keys', { name: this.name, level: this.level });
+        this.busy = false;
+        if (!r.ok) return TF.fail(r);
+        Object.assign(this, { keys: r.data.keys, fresh: r.data.secret, name: '', level: 'look' });
+      },
+      async drop(x) {
+        if (!TF.confirmed('key' + x.id)) return;
+        const r = await api('/api/v2/security/keys/' + encodeURIComponent(x.id), undefined, 'DELETE');
+        if (r.ok) { this.keys = r.data.keys; if (this.fresh.startsWith(x.begins)) this.fresh = ''; toast(t('toast_key_gone')); } else this.load();
+      },
+    },
+    template: `
+<div class="hb-card hb-grp" data-sec-keys><div><div class="hb-grp-h"><tf-ico n="key"></tf-ico>{{ t('sec_keys_title') }}<span class="hb-tag">ALFA</span><tf-q k="sec_keys_desc"></tf-q></div><tf-help k="sec_keys_desc"></tf-help></div>
+  <p v-if="!(S.security || {}).enabled" class="hb-help">{{ t('sec_keys_open') }}</p>
+  <div class="hb-well divide-y divide-line"><div v-for="x in keys" :key="x.id" class="px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap" :data-key="x.name"><div class="min-w-0"><div class="text-xs font-bold text-ink flex gap-2 flex-wrap items-center">{{ x.name }}<span class="hb-chip" :class="x.level === 'replace' ? 'hb-chip-warn' : 'hb-chip-accent'">{{ t('sec_key_' + x.level) }}</span></div><div class="text-[11px] text-mute"><span class="font-mono">{{ x.begins }}…</span> · {{ x.used ? t('sec_key_used', when(x.used), x.ip) : t('sec_key_unused') }}</div></div>
+      <button type="button" class="hb-btn hb-btn-s hb-btn-danger" :class="S.arm === 'key' + x.id ? 'is-armed hb-pulse' : ''" @click="drop(x)">{{ t(S.arm === 'key' + x.id ? 'sec_key_confirm' : 'sec_key_drop') }}</button></div><div v-if="!keys.length" class="p-3 text-xs text-mute">{{ t('sec_keys_none') }}</div></div>
+  <div v-if="fresh" class="hb-well !border-ok p-3.5 space-y-2.5" data-key-new><p class="text-xs font-bold text-ok-text">{{ t('sec_key_once') }}</p><tf-copy :text="fresh"></tf-copy></div>
+  <form class="flex flex-wrap items-end gap-2" @submit.prevent="add"><label class="text-xs text-mute font-semibold space-y-1 w-full sm:w-52"><span>{{ t('sec_key_name_lbl') }}</span><input type="text" v-model.trim="name" maxlength="40" class="hb-field w-full" placeholder="Claude"></label>
+    <label class="text-xs text-mute font-semibold space-y-1 w-full sm:w-auto"><span>{{ t('sec_key_level_lbl') }}</span><select v-model="level" class="hb-field w-full"><option v-for="x in ['look', 'work', 'replace']" :key="x" :value="x">{{ t('sec_key_' + x) }}</option></select></label>
+    <button type="submit" class="hb-btn hb-btn-pri" :disabled="busy"><tf-ico n="key"></tf-ico>{{ t('sec_key_new') }}</button></form>
+  <div v-if="keys.length" class="border-t border-line pt-4 space-y-3.5"><button type="button" class="hb-title flex items-center gap-2 cursor-pointer" :aria-expanded="how || !!fresh" @click="how = !(how || fresh)" data-key-how>{{ t('sec_key_how') }}<tf-ico :n="how || fresh ? 'chevron-up' : 'chevron-down'"></tf-ico></button>
+    <template v-if="how || fresh"><div class="space-y-1.5"><div class="text-xs font-bold text-soft">{{ t('sec_key_ext') }}</div><p class="hb-help">{{ t('sec_key_ext_d') }}</p><a href="/api/v2/security/keys/extension" download class="hb-btn hb-btn-sec w-fit"><tf-ico n="download"></tf-ico>{{ t('sec_key_ext_btn') }}</a></div>
+      <div v-for="w in ways" :key="w[0]" class="space-y-1.5"><div class="text-xs font-bold text-soft">{{ t('sec_key_' + w[0]) }}</div><tf-copy v-for="x in w[1]" :key="x" :text="x"></tf-copy></div>
+      <a :href="guide" target="_blank" rel="noopener" class="text-xs text-accent-text hover:underline">{{ t('sec_key_docs') }}</a></template></div>
+</div>`,
   };
 
   TF.parts['tf-security'] = {
@@ -107,7 +182,9 @@
         <label class="flex items-center gap-2 text-xs text-soft w-fit cursor-pointer"><input type="checkbox" class="hb-check" v-model="f.others">{{ t('sec_logout_others_lbl') }}</label><button type="submit" class="hb-btn hb-btn-sec" :disabled="busy"><tf-ico n="key"></tf-ico>{{ t('sec_change_btn') }}</button></form>
       <form class="space-y-2.5 border-t border-line pt-4" @submit.prevent="off"><div class="hb-title !text-bad-text">{{ t('sec_disable_title') }}</div><p class="hb-help">{{ t('sec_disable_desc') }}</p><div class="flex flex-wrap gap-2"><input type="password" autocomplete="current-password" v-model="f.off" class="hb-field w-full sm:w-64" :placeholder="t('sec_pw_current_lbl')" :aria-label="t('sec_pw_current_lbl')"><button type="submit" class="hb-btn hb-btn-danger" :class="S.arm === 'sec_off' ? 'is-armed hb-pulse' : ''" :disabled="busy">{{ t(S.arm === 'sec_off' ? 'sec_confirm_disable' : 'sec_disable_btn') }}</button></div></form>
     </template>
-    <p class="hb-help">{{ t('sec_reset_hint') }}</p></div>
+    <p class="hb-help">{{ t('sec_reset_hint') }}</p><tf-names v-if="!i.enabled || i.home_bypass"></tf-names></div>
+
+  <tf-keys></tf-keys>
 
   <div v-if="showNet" class="hb-card hb-grp hb-adv" data-adv="secnet"><button type="button" class="hb-grp-h w-full cursor-pointer" :aria-expanded="openNet || dirty" @click="openNet = !openNet"><tf-ico n="server"></tf-ico><span class="flex-1 text-left">{{ t('sec_card_network') }}<span v-if="dirty" class="text-warn-text"> · {{ t('sec_net_unsaved') }}</span></span><tf-ico :n="openNet || dirty ? 'chevron-up' : 'chevron-down'"></tf-ico></button>
     <template v-if="openNet || dirty">

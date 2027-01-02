@@ -162,6 +162,7 @@ either way.
 | `PUID`, `PGID` | user and group of the films |
 | `TZ` | time zone, e.g. `Europe/Prague` |
 | `TRACKFORGE_PORT` | port of the web, `8484` |
+| `TRACKFORGE_ALLOWED_NAMES` | names the pages may be opened under without a password, e.g. `trackforge.example.org` (see [Sign-in](#sign-in)) |
 | `TRACKFORGE_TEMP` | another folder for temporary files (the audio tracks of the film being repaired; otherwise `/data/temp`) |
 
 ## What is safe
@@ -177,6 +178,12 @@ either way.
 
 It is recommended, not required; the same as in HB Cluster. *Settings → Security* has the password, remembered devices, passkeys (over
 HTTPS) and *no password at home*. Pages of other websites cannot control TrackForge even without a password.
+
+**Without a password** the pages open only under an IP address, a name from your network (`nas`, `nas.local`) and the names you allow. A foreign
+website could otherwise have its own name lead to your server and read the library in your browser. When you open TrackForge through a domain,
+the page says so the first time: open it by its IP address and press *Allow* in *Settings → Security*. With a password the name does not matter.
+
+**Other programs and AI agents** come with a key of their own, see [Programs and AI agents](agent.md).
 
 **Forgotten password:** create an empty file `reset_admin_password` in the folder connected as `/data`. Within 10 seconds the sign-in is
 switched off.

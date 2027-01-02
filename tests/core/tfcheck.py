@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 import types
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -16,12 +17,34 @@ if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
 
+def annotate(test, fails):
+    """On GitHub the reason of a failure is shown on the page of the run (readable without logging in)."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for fl in fails[:5]:
+            text = fl[:900].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title={test}::{text}", flush=True)
+
+
+def one_path(p):
+    """The same name for the same file, whatever slashes it was written with (on GitHub the working folder of Windows has both)."""
+    return os.path.normcase(os.path.realpath(p))
+
+
 class Checker:
     def __init__(self, name):
         self.name = name
         self.ok = self.fail = self.skipped = 0
         self.t0 = time.time()
         self.failed = []
+        self.said = []
+        if not os.environ.get("TF_RUN_ALL"):              # run_all reads the output and says it itself
+            sys.excepthook = self._ended
+
+    def _ended(self, kind, error, trace):
+        """The test ended by an exception: on GitHub its last lines have to be seen as well."""
+        lines = traceback.format_exception(kind, error, trace)
+        sys.stderr.write("".join(lines))
+        annotate(self.name, [*self.said[-4:], "".join(lines[-3:])])
 
     def check(self, label, cond, detail=""):
         if cond:
@@ -30,7 +53,8 @@ class Checker:
         else:
             self.fail += 1
             self.failed.append(label)
-            print(f"FAIL {label}" + (f" – {detail}" if detail else ""), flush=True)
+            self.said.append(f"FAIL {label}" + (f" – {detail}" if detail else ""))
+            print(self.said[-1], flush=True)
         return bool(cond)
 
     def skip(self, label, why):
@@ -42,6 +66,8 @@ class Checker:
 
     def done(self):
         print(f"== {self.name}: OK={self.ok} FAIL={self.fail} SKIP={self.skipped} t={time.time() - self.t0:.0f}s", flush=True)
+        if not os.environ.get("TF_RUN_ALL"):
+            annotate(self.name, self.said)
         return 1 if self.fail else 0
 
 

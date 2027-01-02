@@ -13,7 +13,7 @@ import subprocess
 import numpy as np
 
 from t30_upkeep import make as film_with_everything
-from tfcheck import Checker, args, ensure_clean_media, ensure_subs_media, media_env, media_tool
+from tfcheck import Checker, args, ensure_clean_media, ensure_subs_media, media_env, media_tool, one_path
 
 from trackforge_core import Ctx, clean, finish, mux, tags, upkeep
 from trackforge_core.context import Cancelled
@@ -33,7 +33,7 @@ class Seen(Ctx):
         return super().run(cmd, *a, **k)
 
     def films(self, folder):
-        made = [c for c in self.commands if "mkvmerge" in os.path.basename(c[0]) and "-o" in c and os.path.dirname(c[c.index("-o") + 1]) == folder]
+        made = [c for c in self.commands if "mkvmerge" in os.path.basename(c[0]) and "-o" in c and one_path(os.path.dirname(c[c.index("-o") + 1])) == one_path(folder)]
         return len(made) + self.events_.count("work.copy")
 
 

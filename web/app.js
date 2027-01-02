@@ -86,10 +86,7 @@
   for (const [name, c] of Object.entries(TF.pages)) app.component('tf-page-' + name, c);
   app.config.errorHandler = e => { console.error(e); TF.toast(String(e && e.message || e), 'error'); };
 
-  const from = TF.fromHash() || (history.state && TF.menu.some(m => m.id === history.state.tab) ? history.state : null);
-  TF.S.tab = from ? from.tab : 'dubs';
-  TF.S.sub = from ? from.sub || '' : '';
-  history.replaceState({ tab: TF.S.tab, sub: TF.S.sub }, '', '/');
+  TF.arrive(TF.fromHash() || (history.state && TF.menu.some(m => m.id === history.state.tab) ? history.state : { tab: 'dubs' }));
   // the first Escape empties a field with a search; the guide of the first start stays open, it comes only once
   document.addEventListener('keydown', e => {
     const at = document.activeElement;

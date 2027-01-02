@@ -22,13 +22,15 @@ import subprocess
 import sys
 import time
 
+from tfcheck import annotate
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = ["t01_units", "t02_roles_synthetic", "t03_sync_synthetic", "t04_cli_probe", "t05_dts", "t06_gui_smoke",
          "t07_measure", "t08_control", "t09_fallback", "t13_toolset", "t14_mux", "t15_clean", "t17_gap", "t18_added", "t19_repair", "t21_subs", "t23_release", "t30_upkeep",
          "t34_retime", "t35_align", "t36_parts", "t38_captions", "t42_own", "t45_episodes", "t47_ocr", "t49_picture", "t50_health", "t52_start", "t53_once"]
 # tests/web, the web application
-WEB = ["t25_server", "t26_queue", "t27_results", "t31_dubs", "t32_repairs", "t33_desktop", "t37_map", "t39_caps", "t43_own", "t44_container", "t46_find", "t48_read", "t51_tools", "t28_browser", "t29_look"]
+WEB = ["t25_server", "t26_queue", "t27_results", "t31_dubs", "t32_repairs", "t33_desktop", "t37_map", "t39_caps", "t43_own", "t44_container", "t46_find", "t48_read", "t51_tools", "t54_doors", "t55_agent", "t28_browser", "t29_look"]
 
 
 def web_missing(test):
@@ -41,14 +43,6 @@ def web_missing(test):
     if test in ("t28_browser", "t33_desktop", "t51_tools") and not os.path.exists(os.path.join(REPO, "web", "vendor", "vue.js")):
         return "web/vendor is not built (npm ci && npm run build)"
     return ""
-
-
-def annotate(test, fails):
-    """On GitHub the reason of a failure is shown on the page of the run (readable without logging in)."""
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        for fl in fails[:5]:
-            text = fl[:900].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-            print(f"::error title={test}::{text}", flush=True)
 
 
 def use_tools(mode, work):
@@ -103,7 +97,7 @@ def main():
         script = os.path.join(REPO, "tests", "web" if t in WEB else "core", t + ".py")
         more = ["--shots", a.shots] if a.shots and t in ("t28_browser", "t33_desktop") else []
         r = subprocess.run([sys.executable, script] + extra + more, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace", env={**os.environ, "TF_RUN_ALL": "1"})
         out = r.stdout + r.stderr
         with open(os.path.join(a.work, t + ".txt"), "w", encoding="utf-8") as fh:
             fh.write(out)

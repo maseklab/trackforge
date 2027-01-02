@@ -155,6 +155,7 @@ Nic jiného TrackForge otevřít nemůže.
 | `PUID`, `PGID` | uživatel a skupina filmů |
 | `TZ` | časové pásmo, třeba `Europe/Prague` |
 | `TRACKFORGE_PORT` | port webu, `8484` |
+| `TRACKFORGE_ALLOWED_NAMES` | názvy, pod kterými se stránky otevřou i bez hesla, třeba `trackforge.example.org` (viz [Přihlášení](#přihlášení)) |
 | `TRACKFORGE_TEMP` | jiná složka pro dočasné soubory (zvukové stopy právě opravovaného filmu; jinak `/data/temp`) |
 
 ## Co je bezpečné
@@ -170,6 +171,12 @@ Nic jiného TrackForge otevřít nemůže.
 
 Je doporučené, ne povinné, stejně jako v HB Clusteru. V *Nastavení → Zabezpečení* je heslo, zapamatovaná zařízení, passkeys (přes HTTPS)
 a *doma bez hesla*. Cizí webové stránky TrackForge neovládnou ani bez hesla.
+
+**Bez hesla** se stránky otevřou jen přes IP adresu, pod názvem z vaší sítě (`nas`, `nas.local`) a pod názvy, které povolíte. Cizí web by si jinak
+mohl nasměrovat svůj název na váš server a knihovnu si ve vašem prohlížeči přečíst. Když otevíráte TrackForge přes doménu, stránka vám to poprvé
+řekne: otevřete ho přes IP adresu a v *Nastavení → Zabezpečení* stiskněte *Povolit*. S heslem na názvu nezáleží.
+
+**Jiné programy a AI agenti** se připojují vlastním klíčem, viz [Programy a AI agenti](agent.md).
 
 **Zapomenuté heslo:** ve složce připojené jako `/data` vytvořte prázdný soubor `reset_admin_password`. Do 10 sekund se přihlášení vypne.
 

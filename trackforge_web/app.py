@@ -13,7 +13,7 @@ from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import bench, browse, config, container, db, dubs, finder, jobs, library, listen, live, logs, settings, signin, storage, texts, tools
+from . import agent, bench, browse, config, container, db, dubs, finder, jobs, library, listen, live, logs, programs, settings, signin, storage, texts, tools
 
 STARTED = time.time()
 
@@ -42,6 +42,7 @@ async def lifespan(_app):
 
 
 def start():
+    agent.STOP.clear()
     db.init()
     settings.load()
     logs.start()
@@ -58,6 +59,7 @@ def start():
 
 def stop():
     logs.say("log_stop")
+    agent.STOP.set()
     library.CHECK.stop(leaving=True)
     finder.SEARCH.stop()
     dubs.WORK.end()
@@ -94,6 +96,7 @@ app = FastAPI(title="TrackForge", version=config.VERSION, docs_url=None, redoc_u
 app.router.route_class = _Route
 app.middleware("http")(signin.middleware)
 app.include_router(signin.router)
+app.include_router(programs.router)
 if config.DESKTOP:
     from . import desktop
     app.include_router(desktop.router)
@@ -159,7 +162,7 @@ def state(request: Request, hidden: int = 0):
     c = _counts()
     return {"version": config.VERSION, "build": BUILD, "now": time.time(), "started": STARTED, "revs": live.revs(), "settings": settings.all_values(),
             "library": c["library"], "jobs": c["jobs"], "dubs": c["dubs"], "check": library.CHECK.view, "tools": tools.describe(), "storage": storage.view(),
-            "log_last": logs.last(), "security": signin.SEC.summary(request), "session": bool(signin.SEC.session_for(request)) if signin.SEC.enabled else False,
+            "log_last": logs.last(), "security": signin.summary(request), "session": bool(signin.SEC.session_for(request)) if signin.SEC.enabled else False,
             "frozen": sum(1 for v in live.jobs.values() if v.get("paused")), "desktop": desktop.state(request, hidden) if config.DESKTOP else None,
             "container": container.view(hidden) if container.ON else None}
 

@@ -749,7 +749,7 @@ def job_view(j, full=False):
     d = {"id": j.id, "kind": j.kind or "fix", "film_id": j.film_id, "dub_id": j.dub_id or 0, "name": j.name, "folder": j.folder, "status": j.status, "fixes": j.fixes, "in_place": j.in_place,
          "tool": (j.opts or {}).get("tool") or "", "said": bench.said(j.opts), "confirmed": bool(j.accept), "found": j.findings or {}, "attempts": j.attempts, "info": j.info, "created": j.created, "started": j.started,
          "finished": j.finished, "seconds": j.seconds, "outcome": j.outcome, "reason": reason_text(j.reason, j.detail), "size_before": j.size_before,
-         "size_after": j.size_after, "out_name": os.path.basename(j.out_path) if j.out_path else ""}
+         "size_after": j.size_after, "out_name": os.path.basename(j.out_path) if j.out_path else "", "by": j.by or ""}
     if v and j.status == "RUNNING":
         d.update(progress_view(v), step=step_text(v["step"]), aside=j.id in QUEUE.aside)
     if full:

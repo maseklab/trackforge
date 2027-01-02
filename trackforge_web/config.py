@@ -220,6 +220,15 @@ def shown(path):
     return os.path.relpath(path, base).replace(os.sep, "/") if _under(path, base) else path
 
 
+def real(path):
+    """The other way round: a path as the pages show it. None = there is nothing like that."""
+    parts = [x for x in str(path or "").replace("\\", "/").split("/") if x]
+    if not parts:
+        return None
+    some = [os.path.join(r["path"], *parts[1:]) for r in listed() if r["name"].lower() == parts[0].lower()] if DESKTOP else [os.path.join(b, *parts) for b in (MEDIA, SOURCES)]
+    return next((p for p in map(readable, some) if p and os.path.exists(p)), None)
+
+
 def shown_dir(path):
     """The same for the folder of a film; "" when it lies directly in the only folder there is."""
     d = os.path.dirname(path)

@@ -45,7 +45,7 @@
     },
     template: `
 <div class="hb-modal-ov" role="dialog" aria-modal="true" @click.self="close"><div v-if="d" class="hb-card hb-modal hb-modal-m space-y-4" data-job-window>
-  <div class="hb-modal-head flex items-start gap-3"><div class="min-w-0 flex-1"><div class="flex items-center gap-2 flex-wrap"><span class="hb-chip font-mono">ID:{{ d.id }}</span><span v-if="d.outcome" class="hb-chip" :class="{ fixed: 'hb-chip-ok', waiting: 'hb-chip-warn', kept: '', nothing: '' }[d.outcome]">{{ t(dub && d.outcome === 'fixed' ? 'out_made' : 'out_' + d.outcome) }}</span></div>
+  <div class="hb-modal-head flex items-start gap-3"><div class="min-w-0 flex-1"><div class="flex items-center gap-2 flex-wrap"><span class="hb-chip font-mono">ID:{{ d.id }}</span><span v-if="d.outcome" class="hb-chip" :class="{ fixed: 'hb-chip-ok', waiting: 'hb-chip-warn', kept: '', nothing: '' }[d.outcome]">{{ t(dub && d.outcome === 'fixed' ? 'out_made' : 'out_' + d.outcome) }}</span><span v-if="d.by" class="hb-dev is-info" :data-tip-text="t('by_tip', d.by)" data-by><tf-ico n="key" c="w-3 h-3"></tf-ico>{{ d.by }}</span></div>
     <div class="text-base font-black text-strong break-words mt-1.5">{{ d.name }}</div><div class="text-[11px] text-mute font-mono break-all mt-0.5">{{ d.path }}</div></div><tf-sq icon="x" :label="t('close')" @click="close"></tf-sq></div>
 
   <template v-if="editable"><section v-if="!d.tool && (d.fixes.length > 1 || fixes.length > 1)" class="hb-well p-4 space-y-3"><div class="hb-title">{{ t('job_what') }}</div>

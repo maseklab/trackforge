@@ -29,10 +29,7 @@
       bottom() { if (this.k.follow) this.$nextTick(() => { const b = this.$refs.box; if (b) b.scrollTop = b.scrollHeight; }); },
       time(ts) { return new Date(ts * 1000).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }); },
       async copy() {
-        const text = this.view.map(r => `${new Date(r.ts * 1000).toLocaleString()} ${r.msg}`).join('\n');
-        try { await navigator.clipboard.writeText(text); } catch (e) {
-          const a = document.createElement('textarea'); a.value = text; document.body.appendChild(a); a.select(); document.execCommand('copy'); a.remove();
-        }
+        await TF.copy(this.view.map(r => `${new Date(r.ts * 1000).toLocaleString()} ${r.msg}`).join('\n'));
         this.copied = true; setTimeout(() => { this.copied = false; }, 1500);
       },
       download() { location.href = `/api/logs/download?days=${this.k.period || 1}`; },

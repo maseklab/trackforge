@@ -1,4 +1,5 @@
 """SQLite database: films of the library, jobs, settings. One process writes, one write at a time."""
+import contextvars
 import os
 import re
 import sqlite3
@@ -12,6 +13,7 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 from . import config
 
 Base = declarative_base()
+who = contextvars.ContextVar("who", default="")       # the key of the program that is being served (agent.py), "" = a person: kept with what it has set
 
 
 class Setting(Base):
@@ -102,6 +104,7 @@ class Job(Base):
     size_after = Column(BigInteger, default=0)
     parts = Column(JSON, default=list)            # unfinished files of this job, removed after a failure
     placing = Column(JSON, default=dict)          # the last step has begun: {part, out, size}
+    by = Column(String, default=lambda: who.get())          # the program that has set it
 
 
 class Dub(Base):
@@ -127,6 +130,7 @@ class Dub(Base):
     out_path = Column(String, default="")
     done_at = Column(Float, default=0.0)
     created = Column(Float, default=0.0)
+    by = Column(String, default=lambda: who.get())                     # the program that has added it
 
 
 class DubGroup(Base):

@@ -1,3 +1,5 @@
-# Tests of the web application: the browser, and a check for forgotten names
+# Tests of the web application: the browser, a check for forgotten names, and the official client of the Model Context Protocol (t55)
 playwright>=1.45
 pyflakes
+mcp>=2.3
+jsonschema

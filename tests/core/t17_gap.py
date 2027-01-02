@@ -19,7 +19,7 @@ import sys
 import zipfile
 
 import t14_mux as t14
-from tfcheck import REPO, Checker, args, cli, denied, ensure_gap_media, media_env
+from tfcheck import REPO, Checker, args, cli, denied, ensure_gap_media, media_env, one_path
 
 from trackforge_core import gap, mux
 from trackforge_core.context import Cancelled, Ctx, ToolError
@@ -427,7 +427,7 @@ def main():
     finally:
         gap.shutil.disk_usage = real
     c.check("G5 the result goes to another folder: the place is counted and the unfinished file lies there, not beside the film", r.status == "fixed" and os.listdir(elsewhere) == ["film.mkv"]
-            and set(asked) == {elsewhere} and [os.path.dirname(e["path"]) for e in ev if e["code"] == "file.part"] == [elsewhere], f"{asked} {ev}")
+            and {one_path(p) for p in asked} == {one_path(elsewhere)} and [one_path(os.path.dirname(e["path"])) for e in ev if e["code"] == "file.part"] == [one_path(elsewhere)], f"{asked} {ev}")
     twice = os.path.join(outd, "two_originals.mkv")
     again = str(next(s.mkv_id for s in gap.starts(Ctx(), film) if s.codec == "dts"))
     rc = subprocess.run(["mkvmerge", "-q", "-o", twice, film, "--no-video", "--audio-tracks", again, "--no-global-tags", film], stdout=subprocess.DEVNULL).returncode

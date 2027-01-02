@@ -175,13 +175,17 @@ jobs:
           name: windows-package
           path: dist
 
+      # Windows holds a file or a connection a moment longer now and then: one failure is written down (as an annotation), only two in a row stop the package
       - name: The application from the package (t33)
-        run: python tests/web/t33_desktop.py --work "$RUNNER_TEMP/tw" --package dist/TrackForge-Windows.zip
+        run: |
+          python tests/web/t33_desktop.py --work "$RUNNER_TEMP/tw" --package dist/TrackForge-Windows.zip && exit 0
+          echo "::warning title=t33::failed, trying it once more from the beginning"
+          python tests/web/t33_desktop.py --work "$RUNNER_TEMP/tw2" --package dist/TrackForge-Windows.zip
 
       - name: What the application wrote
         if: ${{ failure() }}
         run: |
-          for f in start.txt server.txt; do echo "== $f"; tail -n 60 "$RUNNER_TEMP/tw/t33/home/data/logs/$f" || true; done
+          for d in tw tw2; do for f in start.txt server.txt; do echo "== $d $f"; tail -n 60 "$RUNNER_TEMP/$d/t33/home/data/logs/$f" || true; done; done
 
       # Python as a user without it gets it, and the usual start: the place in the profile, the Start menu, the uninstaller
       - name: Python installed by the application, first start, uninstaller

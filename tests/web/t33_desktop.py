@@ -165,6 +165,24 @@ class App:
         return False
 
 
+def soon(c, what, wait=15):
+    """Windows may keep a file open for a moment after the work with it has ended (an antivirus program does), and it throws away an answer that came before the
+    whole question was read. Then once more, and the test says for how long."""
+    t0, kind = time.time(), ""
+    while True:
+        try:
+            r = what()
+        except OSError as e:
+            kind = type(e).__name__
+            if time.time() - t0 > wait:
+                raise
+            time.sleep(0.2)
+        else:
+            if kind:
+                c.info(f"{kind}: it went only after {time.time() - t0:.1f} s")
+            return r
+
+
 def quick(c, s, gap):
     """A film is finished somewhere, something in it is still to be changed, and then it is moved: nothing of it belongs to the library."""
     away = os.path.join(s.dir, "Práce", "hotové")
@@ -199,7 +217,7 @@ def quick(c, s, gap):
     s.api("/api/bench/gap/queue", {"place": film, "in_place": False})
     idle("jobs")
     c.check("G4 the result is a new file next to it, and that one is not in the library either", sorted(os.listdir(away)) == ["Rychlý.fixed.mkv", "Rychlý.mkv", "další"] and all_() == n, (os.listdir(away), all_(), n))
-    os.remove(os.path.join(away, "Rychlý.fixed.mkv"))
+    soon(c, lambda: os.remove(os.path.join(away, "Rychlý.fixed.mkv")))
     before = os.stat(film).st_mtime_ns
     s.api("/api/bench/gap/check", {"place": film})
     idle()
@@ -207,7 +225,7 @@ def quick(c, s, gap):
     idle("jobs")
     c.check("G5 or the file itself, when it is asked for", x[1].get("added") == 1 and sorted(os.listdir(away)) == ["Rychlý.mkv", "další"] and os.stat(film).st_mtime_ns != before, (x, os.listdir(away)))
     moved = os.path.join(os.path.realpath(s.dir), "Práce", "Rychlý.mkv")            # as the application writes it: on Windows never with both slashes
-    os.replace(film, moved)
+    soon(c, lambda: os.replace(film, moved))
     time.sleep(5.2)                                                  # the list is tidied at most once in five seconds
     s.api("/api/bench")
     time.sleep(1)
@@ -377,9 +395,9 @@ def main():
         c.check("B3 a second start only shows the running one and ends", q.returncode == 0 and s.running()["pid"] == first)
         c.check("B4 it answers only to this computer", s.desk()[1]["lan"] is False and (WIN or f"127.0.0.1:{r['port']}" in subprocess.run(["sh", "-c", "ss -ltn 2>/dev/null || cat /dev/null"], capture_output=True, text=True).stdout or not shutil.which("ss")))
 
-        foreign = s.api("/api/desktop/folders", {"path": s.dir}, headers={"Host": f"evil.example:{r['port']}", "Sec-Fetch-Site": "same-origin"})
+        foreign = [soon(c, lambda: s.api("/api/desktop/folders", {"path": s.dir}, headers={"Host": f"evil.example:{r['port']}", **more})) for more in ({"Sec-Fetch-Site": "same-origin"}, {})]
         seen = [s.api("/api/state", headers={"Host": h})[1]["desktop"]["here"] for h in (f"localhost:{r['port']}", f"127.0.0.1:{r['port']}", "evil.example")]
-        c.check("B5 a page from the internet whose name leads to this computer connects no folder of the disk", foreign[0] == 403 and foreign[1].get("detail") == "only_here" and s.desk()[1]["folders"] == []
+        c.check("B5 a page from the internet whose name leads to this computer connects no folder of the disk", [(x[0], x[1].get("detail")) for x in foreign] == [(403, "unknown_name"), (403, "only_here")] and s.desk()[1]["folders"] == []
                 and seen == [True, True, False], (foreign, seen))
 
         # --- C
@@ -518,8 +536,8 @@ def main():
         # the exchange was interrupted: 0.99.0-dev.3, which does not start, is already in its place
         app, old, new = (os.path.join(s.root, n) for n in ("app", "app.old", "app.new"))
         shutil.rmtree(old, ignore_errors=True)
-        os.rename(app, old)
-        os.rename(new, app)
+        soon(c, lambda: os.rename(app, old))
+        soon(c, lambda: os.rename(new, app))
         with open(os.path.join(s.home, "trial.json"), "w", encoding="utf-8") as fh:
             json.dump({"from": "0.99.0-dev.2", "to": "0.99.0-dev.3"}, fh)
         r = s.start("--background")
@@ -541,7 +559,7 @@ def main():
                 and not os.path.exists(new), (r, u, os.listdir(s.root)))
         s.desk("/do", {"action": "quit"})
         s.gone()
-        os.remove(old)
+        soon(c, lambda: os.remove(old))
         spec = importlib.util.spec_from_file_location("tfenv_app", os.path.join(app, "windows", "tfenv.py"))
         env = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(env)

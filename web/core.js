@@ -52,6 +52,7 @@
       const d = await r.clone().json().catch(() => ({}));
       if (d.detail === 'auth_required') location.href = '/login';
     }
+    if (r.status === 403 && (await r.clone().json().catch(() => ({}))).detail === 'unknown_name') location.reload();      // the server explains it instead of the page
     return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
   };
   let nid = 0;
@@ -59,6 +60,12 @@
     const id = ++nid;
     S.toasts.push({ id, msg, type });
     setTimeout(() => { S.toasts = S.toasts.filter(x => x.id !== id); }, type === 'info' ? 3500 : 6000);
+  };
+  // a page over plain HTTP has no clipboard, there the old way
+  TF.copy = async text => {
+    try { await navigator.clipboard.writeText(text); } catch (e) {
+      const a = document.createElement('textarea'); a.value = text; document.body.appendChild(a); a.select(); document.execCommand('copy'); a.remove();
+    }
   };
   TF.fail = r => TF.toast(TF.t(r.status ? 'toast_failed' : 'toast_offline'), 'error');
 
@@ -136,13 +143,20 @@
     const n = (e.state || {}).layer || 0;
     if (layers.length > n) { while (layers.length > n) layers.pop().close(); if (e.state) return; }          // without a state it is a link with #: on to its page
     S.film = 0; S.job = 0; S.words = 0;
-    const st = e.state || TF.fromHash();
-    if (st) { S.tab = st.tab; S.sub = st.sub || ''; }
-    if (!e.state) history.replaceState({ tab: S.tab, sub: S.sub }, '', '/');   // a link with # on an open page: the address is clean again
+    const link = e.state ? null : TF.fromHash();
+    if (link) return TF.arrive(link);                       // a link with # on an open page
+    if (e.state) { S.tab = e.state.tab; S.sub = e.state.sub || ''; } else history.replaceState({ tab: S.tab, sub: S.sub }, '', '/');
   });
   TF.fromHash = () => {
     const [tab, sub] = location.hash.slice(1).split('/');
     return TF.menu.some(m => m.id === tab) ? { tab, sub: sub || '' } : null;
+  };
+  // a link with a number opens it: #library/12 a film, #queue/12 and #done/12 a job (programs give such links, agent.py); the address is clean again
+  TF.arrive = st => {
+    const id = Number(st.sub) || 0, win = { library: 'film', queue: 'job', done: 'job' }[st.tab];
+    S.tab = st.tab; S.sub = win ? '' : st.sub || '';
+    history.replaceState({ tab: S.tab, sub: S.sub }, '', '/');
+    if (win && id) TF.openWindow(win, id);
   };
   // from a label anywhere to the job it is about: Queue or Completed, there it flashes
   TF.reveal = (id, done) => {

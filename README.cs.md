@@ -98,6 +98,7 @@ FFmpeg a MKVToolNix (záložka Cesty a Nastavení).
 - **[Jádro a příkazová řádka](docs/cs/core.md)** – `trackforge_core`: příkazy, pole JSON, kódy výsledků.
 - **[Webová aplikace (Docker)](docs/cs/web.md)** – vývojová verze: dabing k filmům i seriálům, nástroje na jednotlivé úpravy, kontrola a opravy vaší knihovny.
 - **[Aplikace pro Windows](docs/cs/windows.md)** – totéž přímo ve Windows, s instalací jedním řádkem.
+- **[Programy a AI agenti](docs/cs/agent.md)** – klíč pro jiné programy, akce přes HTTP i MCP (alfa).
 - **[Historie změn](CHANGELOG.md)** (anglicky)
 
 ## Soukromí

@@ -1121,7 +1121,7 @@ def view(d, job=None):
            "state": st, "why": texts.tr("dub_why_" + why) if why else "", "why_code": why, "text": headline(d) if st not in ("reading", "error") and why not in ("no_audio", "nothing_added", "no_reference") else "", "error": d.error,
            "size": info.get("size", 0), "duration": info.get("duration_good", 0), "edited": bool(d.edited), "in_place": over(d),
            "job": {"id": job.id, "status": job.status, "reason": _job_reason(job)} if job is not None and job.status != "COMPLETED" else None,
-           "out": os.path.basename(d.out_path) if d.out_path else "", "done_at": d.done_at, "stretch": bool((d.sync or {}).get("stretch")), "parts": _count_parts(d),
+           "out": os.path.basename(d.out_path) if d.out_path else "", "done_at": d.done_at, "stretch": bool((d.sync or {}).get("stretch")), "parts": _count_parts(d), "by": d.by or "",
            "repaired": any(a.get("repaired") for a in (d.sync or {}).get("added") or []),
            "poor": next((q["text"] for q in (quality_of(d, e) for e in d.plan or [] if e["include"]) if q and q["grade"] == "poor"), "")}
     out.update(summary(d) if d.plan else {"audio": [], "subs": []}, dub_name=os.path.basename(d.dub or ""))

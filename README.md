@@ -99,6 +99,7 @@ FFmpeg and MKVToolNix can be used instead (Settings tab).
 - **[Core & command line](docs/core.md)** – `trackforge_core`: commands, JSON fields, result codes.
 - **[Web application (Docker)](docs/web.md)** – development version: dubs for films and series, tools for single jobs, check and repairs of your library.
 - **[Application for Windows](docs/windows.md)** – the same directly in Windows, installed by one line.
+- **[Programs and AI agents](docs/agent.md)** – a key for other programs, actions by HTTP and by MCP (alpha).
 - **[Changelog](CHANGELOG.md)**
 
 ## Privacy
